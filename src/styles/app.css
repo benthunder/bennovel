@@ -24,6 +24,7 @@ a:hover { color: var(--color-accent-800); }
 input[type='range'] { accent-color: var(--color-accent); width: 100%; }
 
 @keyframes nxspin { to { transform: rotate(360deg); } }
+@keyframes nxpulse { 50% { opacity: .25; } }
 @keyframes nxup { from { transform: translateY(40px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 /* — shell — */

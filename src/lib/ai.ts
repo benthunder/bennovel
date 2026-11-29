@@ -96,6 +96,21 @@ export async function aiTranslateChapter(user: string, novelId: number, index: n
   }
 }
 
+/** Paragraphs selected in the reader, translated at once: in the order sent, and whether they replaced the chapter's AI text. */
+export interface AiPassage { positions: number[]; paragraphs: string[]; saved: boolean }
+
+/**
+ * Translates whole paragraphs of chapter `index` right away from the original. `shown`:
+ * their places in the list the reader shows, the AI text's (`fromAi`) or the raw text's.
+ */
+export async function aiTranslatePassage(user: string, novelId: number, index: number, c: AiChoice, shown: number[], fromAi: boolean) {
+  try {
+    return await invoke<AiPassage>('ai_translate_passage', { user, novelId, index, lang: c.lang, style: styleArg(c.style), glossary: c.dict, shown, fromAi });
+  } catch (e) {
+    throw new AiFailure(e);
+  }
+}
+
 /** How far a chapter translated now is: parts back from the LLM of all its parts. */
 export interface AiChapterProgress { novelId: number; index: number; done: number; total: number }
 
