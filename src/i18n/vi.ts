@@ -140,6 +140,8 @@ export const vi: Record<MessageKey, string> = {
 
   // reader
   'reader.tools': 'Công cụ đọc',
+  'reader.fullscreen': 'Toàn màn hình',
+  'reader.exitFullscreen': 'Thoát toàn màn hình',
   'reader.viewLang': 'Ngôn ngữ đọc',
   'reader.viewAi': 'bản AI',
   'reader.raw': 'Raw',

@@ -1,0 +1,108 @@
+import { expect, test, type Page } from '@playwright/test';
+
+// The next chapter comes in while the reader scrolls down. It used to lay out all of its
+// paragraphs (300 here) in one frame: on a 4x slower CPU that frame took ~110-160 ms and
+// the scroll stopped for it. Now it comes in a few paragraphs a frame (~30-40 ms at worst).
+
+async function openLongBook(page: Page) {
+  await page.addInitScript(() => {
+    localStorage.setItem('bennovel.onboarded', 'true');
+    localStorage.setItem('bennovel.uiLang', JSON.stringify('en'));
+    Object.defineProperty(Navigator.prototype, 'onLine', { get: () => false });
+    const sections = Array.from({ length: 40 }, (_, s) => ({ label: null, pages: [s * 10 + 1, s * 10 + 10] }));
+    const imported = {
+      novelId: 1, title: 'Long Book', author: null, description: '', lang: 'en', format: 'pdf', sourceName: 'long.pdf', chapterCount: sections.length,
+      createdAt: '2026-10-01T00:00:00.000Z', lastRead: { index: 0, progress: 0, lastReadAt: new Date().toISOString() }
+    };
+    const book = { id: 7, format: 'pdf', title: 'Long Book', sections, pageImages: true };
+    const sentence = 'The rain kept falling over the old harbour while the lanterns swung in the wind and nobody spoke. ';
+    const w = window as unknown as Record<string, unknown>;
+    w.isTauri = true;
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
+    let next = 1;
+    const calls: unknown[] = [];
+    w.__fullscreenCalls = calls;
+    w.__TAURI_INTERNALS__ = {
+      transformCallback: () => next++,
+      unregisterCallback: () => undefined,
+      convertFileSrc: (p: string, proto: string) => `${proto}://localhost/${p}`,
+      invoke: async (cmd: string, args: Record<string, unknown>) => {
+        switch (cmd) {
+          case 'take_opened_files': return [];
+          case 'library_list': return [imported];
+          case 'library_detail': return { book: imported, sections };
+          case 'library_open': return { book, novelId: 1, lang: 'en', index: 0, progress: 0 };
+          case 'book_section':
+            return { index: args.index, paragraphs: Array.from({ length: 300 }, (_, i) => `${i + 1}. ${sentence.repeat(4)}`) };
+          case 'replace_rules_get': return [{ from: 'harbour', to: 'harbor' }, { from: 'lanterns', to: 'lamps' }];
+          case 'plugin:event|listen': return 1;
+          case 'set_fullscreen': calls.push(args.on); return null;
+          default: return null;
+        }
+      }
+    };
+  });
+  await page.goto('/');
+  await page.getByText('Long Book').filter({ visible: true }).first().click();
+  await page.getByRole('button', { name: /Continue/ }).filter({ visible: true }).first().click();
+  await expect(page.locator('[data-part="0"] p').first()).toBeVisible();
+
+}
+
+test('the next chapter comes in without stopping the scroll', async ({ page }, info) => {
+  test.skip(info.project.name !== 'phone', 'one device is enough');
+  await openLongBook(page);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  const r = await page.evaluate(async () => {
+    const el = document.querySelector<HTMLElement>('.nx-scroll')!;
+    const start = el.scrollHeight;
+    const frames: number[] = [];
+    let last = performance.now();
+    // Down to the end of the first chapter and into the next one.
+    while (el.scrollTop < start + 2000 && frames.length < 3000) {
+      el.scrollTop += 120;
+      await new Promise(r => requestAnimationFrame(r));
+      const now = performance.now();
+      frames.push(now - last);
+      last = now;
+    }
+    return { worst: Math.round(Math.max(...frames)), parts: document.querySelectorAll('[data-part][data-ready]').length };
+  });
+  console.log('next chapter', JSON.stringify(r));
+  expect(r.parts).toBeGreaterThan(1);
+  expect(r.worst).toBeLessThan(90);
+});
+
+test('the full-screen button hides the bars and the header, and gives them back', async ({ page }) => {
+  await openLongBook(page);
+  const calls = () => page.evaluate(() => (window as unknown as { __fullscreenCalls: boolean[] }).__fullscreenCalls.slice());
+  const chrome = page.getByTestId('reader-chrome');
+  const showHeader = async () => {
+    // At the top of the book the header always shows.
+    await page.evaluate(() => { document.querySelector('.nx-scroll')!.scrollTop = 0; });
+    await page.waitForTimeout(100);
+    // Already there: a tap on the text.
+    if (await chrome.getAttribute('data-hidden') === 'true') await page.locator('[data-part="0"] p').first().dispatchEvent('click');
+    await expect(chrome).toHaveAttribute('data-hidden', 'false');
+  };
+  await showHeader();
+  await page.getByLabel('Full screen', { exact: true }).click();
+  await expect(chrome).toHaveAttribute('data-hidden', 'true');
+  await expect.poll(calls).toContain(true);
+  // A tap on the text brings the header back, with the button to leave.
+  await page.locator('[data-part="0"] p').first().dispatchEvent('click');
+  await expect(chrome).toHaveAttribute('data-hidden', 'false');
+  await page.getByLabel('Exit full screen').click();
+  await expect.poll(async () => (await calls()).at(-1)).toBe(false);
+  await expect(page.getByLabel('Full screen', { exact: true })).toBeVisible();
+
+  // Remembered: the next time the reader opens full screen, and leaving it gives the bars back.
+  await showHeader();
+  await page.getByLabel('Full screen', { exact: true }).click();
+  await showHeader();
+  await chrome.getByLabel('Back').click();
+  await expect.poll(async () => (await calls()).at(-1)).toBe(false);
+  await page.getByRole('button', { name: /Continue/ }).filter({ visible: true }).first().click();
+  await expect.poll(async () => (await calls()).at(-1)).toBe(true);
+});
