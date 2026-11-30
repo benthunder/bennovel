@@ -138,6 +138,8 @@ export const en = {
 
   // reader
   'reader.tools': 'Reading tools',
+  'reader.fullscreen': 'Full screen',
+  'reader.exitFullscreen': 'Exit full screen',
   'reader.viewLang': 'Reading language',
   'reader.viewAi': 'AI version',
   'reader.raw': 'Raw',
@@ -364,6 +366,9 @@ export const en = {
   'wiki.retrKept': 'Now {name}; {n} translated paragraphs fixed.',
   'wiki.retrDone': 'Kept: {name}.',
   'reader.retranslate': 'Translate again',
+  'reader.passage': 'Translate paragraph',
+  'reader.passageBusy': 'Translating the selected paragraphs…',
+  'reader.passageTemp': 'This chapter has no {lang} translation yet: the paragraphs are shown for now, not saved.',
   'adv.title': 'Advanced settings',
   'adv.threads': 'Translation threads at once',
   'adv.threadsShort': '{n} threads',

@@ -1,6 +1,6 @@
 [package]
 name = "bennovel"
-version = "0.34.14"
+version = "0.34.15"
 description = "BenNovel — novel reader"
 edition = "2021"
 
@@ -31,6 +31,7 @@ djvu-rs = { version = "0.41.0", features = ["mmap"] }
 rusqlite = { version = "0.40.2", features = ["bundled", "blob", "backup"] }
 flate2 = "1"
 tauri-plugin-folder-picker = { path = "plugins/folder-picker" }
+tauri-plugin-system-bars = { path = "plugins/system-bars" }
 tauri-plugin-background-work = { path = "plugins/background-work" }
 tauri-plugin-deep-link = "2"
 tauri-plugin-opener = "2"

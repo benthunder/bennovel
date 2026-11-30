@@ -1,0 +1,14 @@
+[package]
+name = "tauri-plugin-system-bars"
+version = "0.1.0"
+description = "Hides and shows the Android status and navigation bars for full-screen reading (BenNovel)"
+edition = "2021"
+links = "tauri-plugin-system-bars"
+publish = false
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+tauri-plugin = { version = "2.7.1", features = ["build"] }

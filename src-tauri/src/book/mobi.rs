@@ -394,6 +394,8 @@ fn read_ncx_entries(
                 continue;
             };
             match out.last_mut() {
+                // The same title again is the same chapter.
+                Some(last) if last.label.to_lowercase() == label.to_lowercase() => {}
                 Some(last) if last.pos == pos => last.label = label,
                 Some(last) if last.pos > pos => {}
                 _ => out.push(NcxEntry { pos, label }),
@@ -629,6 +631,8 @@ pub(crate) mod tests {
         let ncx = ncx_records(&[
             (starts[0], "Quyển 1"),
             (starts[0], "Chương 1"),
+            // Listed twice: the second entry points just past the title.
+            (starts[0] + 30, "Chương 1"),
             (starts[1], "Chương 2"),
             (starts[2], "Chương 3"),
         ]);

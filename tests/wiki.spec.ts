@@ -91,6 +91,11 @@ async function nativeApp(page: Page) {
             if (Number(w.__sectionFails) > 0) { w.__sectionFails = Number(w.__sectionFails) - 1; throw 'book 9 is not open'; }
             if (w.__minh) return { index: args.index, paragraphs: ['Nếu nhìn theo cách đó, Goo Jong-myung hẳn phải thuộc hệ Minh.', 'Đại Thánh cúi đầu gật gù.'] };
             return { index: args.index, paragraphs: ['林动 看着 道宗 的 人。', '动少 笑了。', '萧炎 走了过来。'] };
+          case 'ai_translate_passage': {
+            const shown = args.shown as number[];
+            const vi = ['Lâm Động nhìn người của Đạo Tông.', 'Động thiếu cười.', 'Tiêu Viêm bước tới.'];
+            return new Promise(done => setTimeout(() => done({ positions: shown, paragraphs: shown.map(k => vi[k]), saved: false }), 400));
+          }
           case 'wiki_search': return wiki.entries.filter(e => e.kind === 'faction');
           case 'wiki_set_auto': wiki.auto = Boolean(args.auto); return null;
           case 'wiki_missing': return Number(w.__missing ?? 0);
@@ -702,6 +707,50 @@ test('words selected in a chapter are translated again and become a wiki entry',
     keep: { uid: null, raw: '萧炎', name: 'Tiêu Viêm', kind: 'character', old: ['萧炎'] }
   });
   await expect(sheet.locator('[data-merge-check="none"]')).toHaveCount(1);
+});
+
+test('a sentence selected in a chapter translates its whole paragraphs at once', async ({ page }, info) => {
+  await nativeApp(page);
+  await page.goto('/');
+  await page.getByText('Võ Động Càn Khôn').filter({ visible: true }).first().click();
+  await page.getByRole('button', { name: /Bắt đầu đọc|Đọc tiếp/ }).filter({ visible: true }).first().click();
+  const first = page.locator('[data-part="0"]');
+  await expect(first.getByText('萧炎 走了过来。')).toBeVisible();
+  // From the middle of the first paragraph to the middle of the second: both, whole.
+  await first.evaluate(part => {
+    const ps = part.querySelectorAll('p[data-i]');
+    // The last text of the first paragraph (its names are links), the first of the second.
+    const texts = (p: Element) => { const w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT); const out: Text[] = []; while (w.nextNode()) out.push(w.currentNode as Text); return out; };
+    const r = document.createRange();
+    r.setStart(texts(ps[0]).at(-1)!, 1);
+    r.setEnd(texts(ps[1]).at(-1)!, 1);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+  });
+  // No button for words: the selection is a passage.
+  await expect(page.locator('[data-reader-retranslate]')).toHaveCount(0);
+  await expect(first.locator('p[data-passage="waiting"]')).toHaveCount(2);
+  await page.screenshot({ path: `test-results/wiki-${info.project.name}-passage-waiting.png` });
+  await expect(first.locator('p[data-i="0"]')).toHaveText('Lâm Động nhìn người của Đạo Tông.');
+  await expect(first.locator('p[data-i="1"]')).toHaveText('Động thiếu cười.');
+  await expect(first.locator('p[data-i="2"]')).toHaveText('萧炎 走了过来。');
+  expect((await calls(page)).filter(c => c.cmd === 'ai_translate_passage').map(c => c.args)).toEqual([
+    expect.objectContaining({ novelId: 1, index: 0, shown: [0, 1], fromAi: false })
+  ]);
+  await page.screenshot({ path: `test-results/wiki-${info.project.name}-passage-done.png` });
+
+  // Words: the paragraph's button translates the one they are in.
+  await first.locator('p[data-i="2"]').evaluate(p => {
+    const r = document.createRange();
+    r.setStart(p.firstChild!, 0);
+    r.setEnd(p.firstChild!, 2);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+  });
+  await page.locator('[data-reader-passage]').click();
+  await expect(first.locator('p[data-i="2"]')).toHaveText('Tiêu Viêm bước tới.');
 });
 
 test('levels are ordered lowest first per ladder, by hand or by the AI', async ({ page }, info) => {

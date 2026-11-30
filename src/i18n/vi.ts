@@ -140,6 +140,8 @@ export const vi: Record<MessageKey, string> = {
 
   // reader
   'reader.tools': 'Công cụ đọc',
+  'reader.fullscreen': 'Toàn màn hình',
+  'reader.exitFullscreen': 'Thoát toàn màn hình',
   'reader.viewLang': 'Ngôn ngữ đọc',
   'reader.viewAi': 'bản AI',
   'reader.raw': 'Raw',
@@ -366,6 +368,9 @@ export const vi: Record<MessageKey, string> = {
   'wiki.retrKept': 'Đã đổi thành {name}, sửa {n} đoạn đã dịch.',
   'wiki.retrDone': 'Đã giữ: {name}.',
   'reader.retranslate': 'Dịch lại',
+  'reader.passage': 'Dịch đoạn',
+  'reader.passageBusy': 'Đang dịch đoạn đã chọn…',
+  'reader.passageTemp': 'Chương này chưa có bản dịch {lang}: đoạn dịch chỉ hiện tạm, chưa được lưu.',
   'adv.title': 'Cài đặt nâng cao',
   'adv.threads': 'Số luồng dịch cùng lúc',
   'adv.threadsShort': '{n} luồng',

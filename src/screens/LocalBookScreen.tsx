@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ChapterSheet, useSectionName } from '../components/ChapterSheet';
-import { BookOpenIcon, ChevronLeftIcon, DownloadIcon, LanguagesIcon, ListIcon, SlidersIcon, SparklesIcon } from '../components/Icons';
+import { BookOpenIcon, ChevronLeftIcon, DownloadIcon, LanguagesIcon, ListIcon, MaximizeIcon, MinimizeIcon, SlidersIcon, SparklesIcon } from '../components/Icons';
 import { ReaderChrome, ReaderStatusBar, useImmersive } from '../components/ReaderChrome';
 import { ReaderTools, type ToolsTab, type Translation } from '../components/ReaderTools';
 import { Spinner } from '../components/ui';
-import { WikiPopup, markWikiTerms, wikiTerms } from '../components/WikiPopup';
+import { WikiPopup, markWikiTerms, wikiTerms, type WikiTerms } from '../components/WikiPopup';
 import { RetranslateSheet } from '../components/WikiNameTools';
 import { applyReplaceRules, getBookRules, saveBookRules } from '../data/repository';
 import { CONTENT_LANGS, type ContentLang, type ReplaceRule } from '../data/types';
 import { useI18n } from '../i18n';
 import {
-  AI_LANGS, DEFAULT_STYLE, AiFailure, aiErrorDetail, aiTranslateBook, aiTranslateChapter, aiViewKey, getAiChapter, getAiDraft, getAiMarks, getAiStatus,
+  AI_LANGS, DEFAULT_STYLE, AiFailure, aiErrorDetail, aiTranslateBook, aiTranslateChapter, aiTranslatePassage, aiViewKey, getAiChapter, getAiDraft, getAiMarks, getAiStatus,
   onAiMoved, onWatchLive, readingLangOf, styleOf,
   type AiChoice, type AiLang, type AiMark, type AiView, type LiveWatch
 } from '../lib/ai';
@@ -18,6 +18,7 @@ import {
   bookImageUrl, closeLocalBook, getLocalSection, imageKey, importBookPath, openLibraryBook, saveLibraryProgress, trackImport, useImportStatus,
   type LibraryPlace, type LocalBook, type LocalSectionMeta
 } from '../lib/localBook';
+import { fullscreenWanted, isTauriApp, rememberFullscreen, setFullscreen } from '../lib/fullscreen';
 import { runOcr } from '../lib/ocr';
 import { load, save as store } from '../lib/storage';
 import { useAsync } from '../lib/useAsync';
@@ -34,6 +35,16 @@ const NO_RULES: ReplaceRule[] = [];
 
 /** Parts kept on screen at once; the reader adds the next one as you near the end. */
 const MAX_PARTS = 6;
+/**
+ * How near the end (in screen heights) the next part is added. Far enough ahead that it
+ * has loaded and laid out its text before the reader gets there.
+ */
+const AHEAD = 3;
+/**
+ * Paragraphs a part lays out per frame when it comes in. A whole chapter at once (hundreds
+ * of paragraphs) took one long frame (~130 ms on a mid-range phone) and the scroll froze.
+ */
+const CHUNK = 20;
 
 /**
  * Reads a book file opened from the device, or a book from the on-device library
@@ -73,6 +84,35 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   const [readPct, setReadPct] = useState(0);
   const [chromeH, setChromeH] = useState(0);
   const immersive = useImmersive(!!tools || toc);
+  // Full screen: the system bars (or the window frame) go away and so does the header; a
+  // tap or a scroll up brings the header back, with the button to leave. Remembered, so the
+  // next book opens full screen too; leaving the reader always gives the bars back.
+  const [full, setFull] = useState(fullscreenWanted);
+  const toggleFull = () => {
+    const on = !full;
+    setFull(on);
+    rememberFullscreen(on);
+    void setFullscreen(on);
+    if (on) immersive.hide();
+  };
+  useEffect(() => {
+    if (!full) return;
+    void setFullscreen(true);
+    // Android shows the bars again when the app comes back from the background.
+    const back = () => { if (document.visibilityState === 'visible') void setFullscreen(true); };
+    // A browser leaves its full-screen mode on Esc by itself; the app's window does on Esc here.
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.fullscreenElement) { setFull(false); rememberFullscreen(false); } };
+    const left = () => { if (!document.fullscreenElement && !isTauriApp()) { setFull(false); rememberFullscreen(false); } };
+    document.addEventListener('visibilitychange', back);
+    document.addEventListener('keydown', esc);
+    document.addEventListener('fullscreenchange', left);
+    return () => {
+      document.removeEventListener('visibilitychange', back);
+      document.removeEventListener('keydown', esc);
+      document.removeEventListener('fullscreenchange', left);
+      void setFullscreen(false);
+    };
+  }, [full]);
   // Library books know their language; a file opened once falls back to the reading language.
   const known = CONTENT_LANGS.find(l => l === place?.lang);
   const lang: ContentLang = known ?? app.contentLang ?? 'vi';
@@ -139,6 +179,22 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   }
   if (marksQ.status === 'failed' && !marks) setMarks(new Map());
   const [original, setOriginal] = useState<ReadonlySet<number>>(new Set());
+  // The book's wiki, loaded once for every part (it used to be loaded by each part): its
+  // names are marked in the text. `undefined` until it is in; the last one is kept while it
+  // reloads so the text doesn't lay out again without the marks.
+  const wikiQ = useAsync(() => (place ? getWiki(place.user, place.novelId) : Promise.resolve(null)), [place?.user, place?.novelId, app.aiRev]);
+  const [wiki, setWiki] = useState<Wiki | null | undefined>(place ? undefined : null);
+  const wikiNow = wikiQ.status === 'ready' ? wikiQ.data : wikiQ.status === 'failed' ? null : wiki;
+  if (wikiNow !== wiki) setWiki(wikiNow);
+  // The names to find, made once per language read (the regex over every name is costly).
+  const termsFor = useMemo(() => {
+    const byLang = new Map<string, WikiTerms>();
+    return (l: string) => {
+      let terms = byLang.get(l);
+      if (!terms) byLang.set(l, (terms = wikiTerms(wiki ?? null, l)));
+      return terms;
+    };
+  }, [wiki]);
   /** The wiki entry tapped in a chapter, with that chapter's view of the wiki. */
   const [wikiPop, setWikiPop] = useState<{ wiki: Wiki; entry: WikiEntry; lang: string; at: number; word?: string } | null>(null);
   const showOriginal = (i: number, on: boolean) => setOriginal(o => {
@@ -220,6 +276,56 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
       app.showToast(t(r.queued === 0 ? 'ai.nothing' : r.mode === 'rewrite' ? 'ai.queuedRewrite' : 'ai.queued', vars));
       setAi({ ...c, view: viewLang });
     } catch (e) {
+      aiFail(e);
+    }
+  };
+  /**
+   * Paragraphs selected in a chapter and translated at once, by chapter: each one's
+   * place in the list the chapter shows, with its translation (null while it comes).
+   * Kept for the version the chapter showed (`tag`) and its text (`rev`): another
+   * version, or a new text for the chapter, drops them.
+   */
+  const [passages, setPassages] = useState<Record<number, { tag: string; rev: number; at: ReadonlyMap<number, string | null> }>>({});
+  /** What chapter `i` shows: its AI version (the one sent to) or the raw text. */
+  const shownOf = (i: number) => {
+    const v = versionOf(i);
+    return v && !original.has(i) && !liveOf(i) ? v : null;
+  };
+  const passageTag = (i: number) => {
+    const v = shownOf(i);
+    return v ? `${v.lang}.${styleOf(v.style)}` : 'raw';
+  };
+  const editPassage = (i: number, tag: string, rev: number, edit: (at: Map<number, string | null>) => void) => setPassages(s => {
+    const was = s[i];
+    const at = new Map(was && was.tag === tag && was.rev === rev ? was.at : []);
+    edit(at);
+    return { ...s, [i]: { tag, rev, at } };
+  });
+  /**
+   * Translates paragraphs `shown` of chapter `i` (their places in what it shows) right
+   * away, whole, from the original: into the version shown, else the reading language
+   * in the last style. Each shows in place as soon as it is back; a chapter with that
+   * AI version keeps them, one without only shows them.
+   */
+  const translatePassage = async (i: number, shown: number[]) => {
+    if (!place || !shown.length) return;
+    const v = shownOf(i);
+    const c: AiChoice = v ? { lang: v.lang, style: styleOf(v.style), dict: ai?.dict ?? true } : lastChoice();
+    const tag = passageTag(i);
+    const rev = aiRev[i] ?? 0;
+    // Already on its way.
+    const busy = passages[i];
+    if (busy && busy.tag === tag && busy.rev === rev && shown.every(k => busy.at.has(k) && busy.at.get(k) === null)) return;
+    editPassage(i, tag, rev, at => shown.forEach(k => at.set(k, null)));
+    try {
+      const r = await aiTranslatePassage(place.user, place.novelId, i, c, shown, !!v);
+      editPassage(i, tag, rev, at => shown.forEach((k, n) => {
+        const text = r.paragraphs[n];
+        if (text?.trim()) at.set(k, text); else at.delete(k);
+      }));
+      if (!r.saved) app.showToast(t('reader.passageTemp', { lang: aiLangName(c.lang) }));
+    } catch (e) {
+      editPassage(i, tag, rev, at => shown.forEach(k => { if (at.get(k) === null) at.delete(k); }));
       aiFail(e);
     }
   };
@@ -317,7 +423,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
     const [a, b] = spanRef.current;
     let next: [number, number] | null = null;
     const first = partEl(a);
-    if (b < total - 1 && partEl(b)?.dataset.ready && el.scrollHeight - el.scrollTop - el.clientHeight < el.clientHeight * 1.5) {
+    if (b < total - 1 && partEl(b)?.dataset.ready && el.scrollHeight - el.scrollTop - el.clientHeight < el.clientHeight * AHEAD) {
       next = [Math.max(a, b + 2 - MAX_PARTS), b + 1];
       // The parts dropped above leave their height behind.
       for (let i = a; i < next[0]; i++) {
@@ -415,27 +521,74 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   // Watches the content's height once; the callback reads the latest render's helpers.
   const contentRef = useRef<HTMLDivElement>(null);
   /**
-   * Words selected in a chapter (a name, a term): a button by them translates them again
-   * with the sentences around them (`RetranslateSheet`). Library books only.
+   * Text selected in a chapter. Words (a name, a term): a button by them translates
+   * them again with the sentences around them (`RetranslateSheet`), and another the
+   * whole paragraph. More than that (a sentence, several paragraphs): once the selection
+   * stops moving, the whole paragraphs it touches are translated at once
+   * (`translatePassage`). Library books only.
    */
-  const [picked, setPicked] = useState<{ text: string; at: number; passage: string; x: number; y: number } | null>(null);
+  const [picked, setPicked] = useState<{ text: string; at: number; passage: string; paras: number[]; x: number; y: number } | null>(null);
   const [retr, setRetr] = useState<{ text: string; at: number; passage: string } | null>(null);
+  const translatePassageRef = useRef(translatePassage);
+  translatePassageRef.current = translatePassage;
   useEffect(() => {
     if (!place) return;
-    const onSel = () => {
+    // A finger or the mouse still down: the selection is still being made.
+    let down = false;
+    let timer: number | undefined;
+    const onDown = () => { down = true; };
+    const onUp = () => { down = false; };
+    /** The part and the paragraphs (their `data-i`) the selection touches, within the part it starts in. */
+    const read = () => {
       const sel = window.getSelection();
       const text = sel?.toString().replace(/\s+/g, ' ').trim() ?? '';
-      if (!sel || sel.isCollapsed || !text || [...text].length > 40 || !sel.rangeCount) { setPicked(null); return; }
+      if (!sel || sel.isCollapsed || !text || !sel.rangeCount) return null;
       const node = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
-      const part = node?.closest('[data-part]');
-      if (!part || !contentRef.current?.contains(part)) { setPicked(null); return; }
-      const r = sel.getRangeAt(0).getBoundingClientRect();
-      // The paragraph the words were selected in: the AI reads that one first.
-      const passage = node?.closest('p')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-      setPicked({ text, at: Number(part.getAttribute('data-part')), passage, x: r.left + r.width / 2, y: r.bottom });
+      const part = node?.closest<HTMLElement>('[data-part]');
+      if (!part || !contentRef.current?.contains(part)) return null;
+      const range = sel.getRangeAt(0);
+      const paras = [...part.querySelectorAll<HTMLElement>('p[data-i]')]
+        .filter(p => range.intersectsNode(p))
+        .map(p => Number(p.dataset.i));
+      return { sel, text, node, part, range, paras, at: Number(part.getAttribute('data-part')) };
+    };
+    const onSel = () => {
+      window.clearTimeout(timer);
+      const r = read();
+      if (!r || !r.paras.length) { setPicked(null); return; }
+      if ([...r.text].length <= 40 && r.paras.length === 1) {
+        const box = r.range.getBoundingClientRect();
+        // The paragraph the words were selected in: the AI reads that one first.
+        const passage = r.node?.closest('p')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+        setPicked({ text: r.text, at: r.at, passage, paras: r.paras, x: box.left + box.width / 2, y: box.bottom });
+        return;
+      }
+      setPicked(null);
+      const key = `${r.at}:${r.paras.join(',')}`;
+      const fire = () => {
+        if (down) { timer = window.setTimeout(fire, 300); return; }
+        const now = read();
+        if (!now || `${now.at}:${now.paras.join(',')}` !== key) return;
+        now.sel.removeAllRanges();
+        void translatePassageRef.current(now.at, now.paras);
+      };
+      timer = window.setTimeout(fire, 700);
     };
     document.addEventListener('selectionchange', onSel);
-    return () => document.removeEventListener('selectionchange', onSel);
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('pointerup', onUp, true);
+    document.addEventListener('pointercancel', onUp, true);
+    document.addEventListener('touchstart', onDown, true);
+    document.addEventListener('touchend', onUp, true);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('selectionchange', onSel);
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('pointerup', onUp, true);
+      document.removeEventListener('pointercancel', onUp, true);
+      document.removeEventListener('touchstart', onDown, true);
+      document.removeEventListener('touchend', onUp, true);
+    };
   }, [place?.novelId]);
   const onResize = useRef(() => {});
   onResize.current = () => { if (!landing.current) keep(); grow(); };
@@ -559,6 +712,10 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
         {total > 1 && (
           <button className="icon-btn icon-btn--plain" aria-label={t('book.tocAria')} title={t('book.tocAria')} onClick={() => setToc(true)}><ListIcon size={22} /></button>
         )}
+        <button className="icon-btn icon-btn--plain" aria-pressed={full} aria-label={t(full ? 'reader.exitFullscreen' : 'reader.fullscreen')}
+          title={t(full ? 'reader.exitFullscreen' : 'reader.fullscreen')} onClick={toggleFull}>
+          {full ? <MinimizeIcon size={20} /> : <MaximizeIcon size={20} />}
+        </button>
         <button className="icon-btn icon-btn--accent" aria-label={t('reader.tools')} onClick={() => setTools(o => (lay.wide && o ? null : 'reading'))}><SlidersIcon /></button>
       </ReaderChrome>
 
@@ -576,8 +733,12 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
                 return v && place ? { user: place.user, novelId: place.novelId, lang: v.lang, style: styleOf(v.style), others: (marks?.get(i)?.length ?? 1) - 1 } : null;
               })()}
               original={original.has(i)} onShowOriginal={on => showOriginal(i, on)}
+              passage={(() => {
+                const p = passages[i];
+                return p && p.tag === passageTag(i) && p.rev === (aiRev[i] ?? 0) && p.at.size ? p.at : undefined;
+              })()}
               live={liveOf(i)}
-              wiki={place ? { user: place.user, novelId: place.novelId, rev: app.aiRev } : null}
+              wiki={wiki} termsFor={termsFor} eager={landing.current?.target === i}
               onWiki={(wiki, entry, l, word) => setWikiPop({ wiki, entry, lang: l, at: i, word })}
               onTranslate={place && (versionOf(i) || !rawIsView) ? () => {
                 const v = versionOf(i);
@@ -623,12 +784,20 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
       )}
 
       {picked && place && !retr && (
-        <button type="button" data-reader-retranslate className="btn btn-primary"
-          onMouseDown={e => e.preventDefault()}
-          onClick={e => { e.stopPropagation(); setRetr({ text: picked.text, at: picked.at, passage: picked.passage }); setPicked(null); window.getSelection()?.removeAllRanges(); }}
-          style={{ position: 'fixed', zIndex: 45, left: Math.min(Math.max(8, picked.x - 70), window.innerWidth - 148), top: Math.min(picked.y + 10, window.innerHeight - 56), height: 38, padding: '0 14px', gap: 6, boxShadow: 'var(--glass-shadow)' }}>
-          <LanguagesIcon size={14} />{t('reader.retranslate')}
-        </button>
+        <div style={{ position: 'fixed', zIndex: 45, display: 'flex', gap: 8, left: Math.min(Math.max(8, picked.x - 130), window.innerWidth - 268), top: Math.min(picked.y + 10, window.innerHeight - 56) }}>
+          <button type="button" data-reader-retranslate className="btn btn-primary"
+            onMouseDown={e => e.preventDefault()}
+            onClick={e => { e.stopPropagation(); setRetr({ text: picked.text, at: picked.at, passage: picked.passage }); setPicked(null); window.getSelection()?.removeAllRanges(); }}
+            style={{ height: 38, padding: '0 14px', gap: 6, boxShadow: 'var(--glass-shadow)' }}>
+            <LanguagesIcon size={14} />{t('reader.retranslate')}
+          </button>
+          <button type="button" data-reader-passage className="btn btn-primary"
+            onMouseDown={e => e.preventDefault()}
+            onClick={e => { e.stopPropagation(); const { at, paras } = picked; setPicked(null); window.getSelection()?.removeAllRanges(); void translatePassage(at, paras); }}
+            style={{ height: 38, padding: '0 14px', gap: 6, boxShadow: 'var(--glass-shadow)' }}>
+            <SparklesIcon size={14} />{t('reader.passage')}
+          </button>
+        </div>
       )}
 
       {retr && place && (
@@ -668,7 +837,7 @@ type PartStyle = {
  * One part of the book in the long scroll: its heading, then its text. Marked `data-ready` once its content is in, so the reader knows the
  * height is real before adding the next part.
  */
-function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout, lastH, marksReady, lang, rev, viewLang, ai, original, onShowOriginal, onTranslate, wiki, onWiki, live }: {
+function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout, lastH, marksReady, lang, rev, viewLang, ai, original, onShowOriginal, onTranslate, wiki, termsFor, eager, onWiki, live, passage }: {
   bookId: number; index: number; meta: LocalSectionMeta | undefined; name: string;
   fix: (s: string) => string; st: PartStyle; color: string;
   onReady: (index: number) => void;
@@ -691,12 +860,18 @@ function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout
   onShowOriginal: (on: boolean) => void;
   /** Translates this chapter (again, when it has a version); library books only. */
   onTranslate?: () => void;
-  /** A library book's wiki: its names in this chapter are marked, as known by this chapter. */
-  wiki: { user: string; novelId: number; rev: number } | null;
+  /** The book's wiki, whose names are marked in the text; null when none, undefined while it loads. */
+  wiki: Wiki | null | undefined;
+  /** The wiki's names to find, in the language the text is in. */
+  termsFor: (lang: string) => WikiTerms;
+  /** Lay out the whole text at once: the part the reader opens at, to land in it right away. */
+  eager: boolean;
   /** `word`: the word tapped in the text, as it is written there. */
   onWiki: (wiki: Wiki, entry: WikiEntry, lang: string, word: string) => void;
   /** This chapter is read live while it is translated (`watch`): the raw text, each paragraph replaced as its part comes back. */
   live: { user: string; novelId: number; watch: LiveWatch } | null;
+  /** Paragraphs selected and translated at once, by their place in the list shown: the translation, or null while it comes. */
+  passage?: ReadonlyMap<number, string | null>;
 }) {
   const { t } = useI18n();
   const showAi = !!ai && !original && !live;
@@ -712,18 +887,32 @@ function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout
   }, [bookId, index, aiKey, marksReady, rev, retry]);
   // "Chương 12" above the chapter's own title; a chapter without one shows "Chương 12" once.
   const heading = (q.status === 'ready' && q.data.title) || (meta?.label ?? name);
-  const ready = q.status !== 'loading';
+  // The text waits for the wiki too, so it is laid out once, with the names marked.
+  const loaded = q.status === 'ready' && wiki !== undefined ? q.data : null;
+  // How many paragraphs are laid out: a part coming in adds CHUNK a frame (below the view,
+  // or above it where the reader keeps the page still), so no single frame lays out a whole
+  // chapter. Once all are in, later changes (another version, a live translation) show at once.
+  const [shown, setShown] = useState(eager ? Infinity : CHUNK);
+  const count = loaded?.paragraphs.length ?? 0;
+  const full = shown >= count;
+  useEffect(() => {
+    if (!loaded) return;
+    if (full) { if (shown !== Infinity) setShown(Infinity); return; }
+    const id = requestAnimationFrame(() => setShown(n => (n + CHUNK >= count ? Infinity : n + CHUNK)));
+    return () => cancelAnimationFrame(id);
+  }, [loaded, full, shown, count]);
+  // Ready (its height is real) once every paragraph is laid out, or it failed.
+  const ready = q.status === 'failed' || (!!loaded && full);
   useEffect(() => { if (ready) onReady(index); }, [ready]);
   useLayoutEffect(() => onLayout());
   // The text loaded can still be the last version's while a switch to another one loads.
   const isAi = q.status === 'ready' && q.data.isAi && !!ai;
   // The whole wiki, later chapters included: spoilers are fine, the links are what count.
-  const wikiQ = useAsync(() => (wiki ? getWiki(wiki.user, wiki.novelId) : Promise.resolve(null)), [wiki?.user, wiki?.novelId, wiki?.rev]);
-  const wikiAt = wikiQ.status === 'ready' ? wikiQ.data : null;
+  const wikiAt = wiki ?? null;
   // Names are found as the text shows them; the card speaks the reading language.
   const termsLang = isAi ? ai!.lang : 'raw';
   const cardLang = isAi ? ai!.lang : AI_LANGS.some(l => l.code === viewLang) ? viewLang : 'raw';
-  const terms = useMemo(() => wikiTerms(wikiAt, termsLang), [wikiAt, termsLang]);
+  const terms = useMemo(() => termsFor(termsLang), [termsFor, termsLang]);
   const langName = (l: string) => LANG_NATIVE[l] ?? l;
   // Read in a language (the raw text's own too), and this chapter has no AI version in it.
   const missing = !ai && viewLang !== 'raw';
@@ -731,7 +920,6 @@ function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout
   // reader re-renders (scrolling, the bar, an AI job's progress…).
   const onWikiRef = useRef(onWiki);
   onWikiRef.current = onWiki;
-  const loaded = q.status === 'ready' ? q.data : null;
   // Read live: each paragraph back from the AI in place of the raw one; the rest stay raw, dimmed.
   const data = useMemo(() => (loaded && draft
     ? { ...loaded, paragraphs: loaded.paragraphs.map((p, i) => draft.get(i) ?? p) }
@@ -742,22 +930,32 @@ function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout
     loaded.paragraphs.forEach((p, i) => { if (!draft.has(i) && imageKey(p) === null) left.add(i); });
     return left;
   }, [loaded, draft]);
-  const body = useMemo<ReactNode>(() => data?.paragraphs.map((para, i) => {
-    // The chapter's own first line repeating the heading shown above.
-    if (i === 0 && repeatsHeading(para, [heading, name])) return null;
+  // Each paragraph is made once (replace rules, wiki names) and kept while more come in;
+  // all are made again when what they show changes.
+  const made = useMemo<ReactNode[]>(() => [], [data, rawLeft, heading, name, bookId, st.gap, st.fontSize, st.lineH, st.align, wikiAt, terms, cardLang, fix, passage, t]);
+  const upTo = Math.min(shown, data?.paragraphs.length ?? 0);
+  for (let i = made.length; i < upTo; i++) {
+    const para = data!.paragraphs[i];
     const key = imageKey(para);
-    return key !== null ? (
+    const over = passage?.get(i);
+    const waiting = over === null;
+    const text = over ?? para;
+    // The chapter's own first line repeating the heading shown above.
+    made.push(i === 0 && repeatsHeading(para, [heading, name]) ? null : key !== null ? (
       // A picture the book can't provide just disappears.
       <img key={i} src={bookImageUrl(bookId, key)} alt="" loading="lazy" decoding="async"
         onError={e => { e.currentTarget.style.display = 'none'; }}
         style={{ display: 'block', maxWidth: '100%', height: 'auto', margin: `0 auto ${st.gap}px`, borderRadius: 4 }} />
     ) : (
-      <p key={i} data-live={rawLeft ? (rawLeft.has(i) ? 'raw' : 'done') : undefined}
-        style={{ margin: `0 0 ${st.gap}px`, fontSize: st.fontSize, lineHeight: st.lineH, textAlign: st.align, textWrap: 'pretty', opacity: rawLeft?.has(i) ? .45 : undefined, transition: 'opacity .3s ease' }}>
-        {wikiAt ? markWikiTerms(fix(para), terms, (e, word) => onWikiRef.current(wikiAt, e, cardLang, word)) : fix(para)}
+      <p key={i} data-i={i} data-live={rawLeft ? (rawLeft.has(i) ? 'raw' : 'done') : undefined}
+        data-passage={over === undefined ? undefined : waiting ? 'waiting' : 'done'} aria-busy={waiting || undefined}
+        title={waiting ? t('reader.passageBusy') : undefined}
+        style={{ margin: `0 0 ${st.gap}px`, fontSize: st.fontSize, lineHeight: st.lineH, textAlign: st.align, textWrap: 'pretty', opacity: rawLeft?.has(i) || waiting ? .45 : undefined, transition: 'opacity .3s ease', animation: waiting ? 'nxpulse 1.2s ease-in-out infinite' : undefined }}>
+        {wikiAt ? markWikiTerms(fix(text), terms, (e, word) => onWikiRef.current(wikiAt, e, cardLang, word)) : fix(text)}
       </p>
-    );
-  }), [data, rawLeft, heading, name, bookId, st.gap, st.fontSize, st.lineH, st.align, wikiAt, terms, cardLang, fix]);
+    ));
+  }
+  const body = useMemo(() => made.slice(0, upTo), [made, upTo]);
   const link: CSSProperties = { border: 'none', background: 'none', font: 'inherit', fontSize: 12, fontWeight: 700, textDecoration: 'underline', cursor: 'pointer', color: 'inherit', padding: 0 };
 
   return (
@@ -766,7 +964,7 @@ function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout
         <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '.1em', textTransform: 'uppercase', color: st.accent }}>{name}</div>
       )}
       <h2 style={{ margin: '4px 0 18px', fontSize: st.headingSize, color }}>{fix(heading)}</h2>
-      {q.status === 'loading' && (
+      {q.status !== 'failed' && !loaded && (
         <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, opacity: .75 }}><Spinner size={16} />{t('book.loading')}</div>
       )}
       {/* The reason goes to the console; the page never shows an error string in place of the text. */}
@@ -779,7 +977,7 @@ function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout
           </button>
         </div>
       )}
-      {q.status === 'ready' && !live && (onTranslate || ai) && (
+      {loaded && !live && (onTranslate || ai) && (
         <div data-ai-mark={isAi ? `${ai!.lang}.${ai!.style}` : 'original'}
           style={{ display: 'flex', alignItems: 'center', gap: '6px 12px', flexWrap: 'wrap', fontSize: 12, marginBottom: 14 }}>
           <span style={{
@@ -803,7 +1001,7 @@ function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout
           {onTranslate && !missing && <button style={link} onClick={onTranslate}>{t(isAi ? 'ai.again' : 'ai.translateHere')}</button>}
         </div>
       )}
-      {q.status === 'ready' && q.data.paragraphs.length === 0 && <p style={{ opacity: .7 }}>{t('book.empty')}</p>}
+      {loaded && loaded.paragraphs.length === 0 && <p style={{ opacity: .7 }}>{t('book.empty')}</p>}
       {body}
     </section>
   );

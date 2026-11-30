@@ -120,6 +120,8 @@ fn page_sections(pages: u32, marks: &[(u32, String)]) -> Vec<(u32, u32, Option<S
             continue;
         }
         match starts.last_mut() {
+            // The same title again is the same chapter.
+            Some(last) if last.1.to_lowercase() == title.to_lowercase() => {}
             Some(last) if last.0 == page => last.1 = title,
             Some(last) if last.0 > page => {}
             _ => starts.push((page, title)),
@@ -356,6 +358,26 @@ mod tests {
                 (20, 29, None),
                 (30, 39, None),
                 (40, 60, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chapter_bookmarked_twice_is_one_section() {
+        let got = page_sections(
+            9,
+            &marks(&[
+                (0, "Chương 1"),
+                (1, "Chương 1"),
+                (4, "Chương 2"),
+                (5, "chương 2"),
+            ]),
+        );
+        assert_eq!(
+            got,
+            vec![
+                (1, 4, Some("Chương 1".to_string())),
+                (5, 9, Some("Chương 2".to_string())),
             ]
         );
     }
