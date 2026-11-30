@@ -5,14 +5,14 @@ use std::sync::Mutex;
 /// In-memory `ChapterFactsRepo` for book 1; chapter `n` has id `n`.
 #[derive(Default)]
 pub struct FakeChapterFactsRepo {
-    kept: Vec<KeptFacts>,
+    kept: Mutex<Vec<KeptFacts>>,
     learnt: Mutex<Vec<i64>>,
 }
 
 impl FakeChapterFactsRepo {
     /// Facts kept for chapter `chapter_id` in `lang`.
-    pub fn with_facts(mut self, chapter_id: i64, lang: &str, found: &[&str]) -> Self {
-        self.kept.push(KeptFacts {
+    pub fn with_facts(self, chapter_id: i64, lang: &str, found: &[&str]) -> Self {
+        self.kept.lock().unwrap().push(KeptFacts {
             chapter_id,
             lang: lang.into(),
             found: found.iter().map(|f| f.to_string()).collect(),
@@ -32,13 +32,16 @@ impl FakeChapterFactsRepo {
 
 impl ChapterFactsRepo for FakeChapterFactsRepo {
     async fn pending_books(&self) -> Result<Vec<i64>, AppError> {
-        let pending = self.kept.iter().any(|k| !self.is_learnt(k.chapter_id));
+        let kept = self.kept.lock().unwrap();
+        let pending = kept.iter().any(|k| !self.is_learnt(k.chapter_id));
         Ok(if pending { vec![1] } else { vec![] })
     }
 
     async fn kept(&self, _novel_id: i64) -> Result<Vec<KeptFacts>, AppError> {
         let mut kept: Vec<KeptFacts> = self
             .kept
+            .lock()
+            .unwrap()
             .iter()
             .filter(|k| !self.is_learnt(k.chapter_id))
             .cloned()
@@ -54,12 +57,31 @@ impl ChapterFactsRepo for FakeChapterFactsRepo {
     ) -> Result<Vec<(i64, Vec<String>)>, AppError> {
         let mut out: Vec<(i64, Vec<String>)> = self
             .kept
+            .lock()
+            .unwrap()
             .iter()
             .filter(|k| k.lang == lang)
             .map(|k| (k.chapter_id, k.found.clone()))
             .collect();
         out.sort_by_key(|(n, _)| *n);
         Ok(out)
+    }
+
+    async fn keep(
+        &self,
+        chapter_id: i64,
+        lang: &str,
+        found: &[String],
+        _at: i64,
+    ) -> Result<(), AppError> {
+        let mut kept = self.kept.lock().unwrap();
+        kept.retain(|k| !(k.chapter_id == chapter_id && k.lang == lang));
+        kept.push(KeptFacts {
+            chapter_id,
+            lang: lang.into(),
+            found: found.to_vec(),
+        });
+        Ok(())
     }
 
     async fn learnt(&self, chapter_id: i64) -> Result<bool, AppError> {

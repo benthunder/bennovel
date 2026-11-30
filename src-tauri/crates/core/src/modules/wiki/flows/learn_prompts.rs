@@ -330,6 +330,24 @@ pub fn json_prompt(lang: &str, genre: &str) -> String {
     )
 }
 
+/// What a translation prompt adds so the same request also feeds the wiki: after the
+/// translated text, `mark` on its own line and the facts of that part as JSON.
+pub fn extract_prompt(lang: &str, mark: &str, genre: &str) -> String {
+    let cast = crate::modules::cast::prompts::shape(lang);
+    if lang == "vi" {
+        return format!(
+            "\n\nGHI WIKI. {} Sau phần văn bản đã viết, viết một dòng chỉ có {mark}, rồi đúng một đối tượng JSON, không gì khác (giữ nguyên tên khóa và mã tiếng Anh): {}, thêm hai danh sách: {cast}. Nếu văn bản không có gì đáng ghi, viết {{\"entries\": [], \"relations\": []}}.",
+            learn_rules(lang, genre, false),
+            json_shape(lang, false),
+        );
+    }
+    format!(
+        "\n\nAlso keep the novel's wiki. {} After the translated text, write a line with only {mark}, then one JSON object and nothing else: {}, with two more lists in it: {cast}. When the text shows nothing worth keeping, write {{\"entries\": [], \"relations\": []}}.",
+        learn_rules(lang, genre, false),
+        json_shape(lang, false),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,5 +413,18 @@ mod tests {
                 assert!(!p.contains("{{") && !p.contains("}}"), "{p}");
             }
         }
+    }
+
+    #[test]
+    fn the_extract_prompt_asks_for_names_and_relations_after_the_mark() {
+        for lang in ["vi", "en"] {
+            let part = extract_prompt(lang, "@@", "xianxia");
+            for word in ["personality", "difficulty", "record leader_of"] {
+                assert!(!part.contains(word), "{lang}: {word}");
+            }
+            assert!(part.contains("stage_name"), "{lang}");
+            assert!(part.contains("@@"), "{lang}");
+        }
+        assert!(extract_prompt("vi", "@@", "nonfiction").contains("tên gốc tiếng Anh"));
     }
 }

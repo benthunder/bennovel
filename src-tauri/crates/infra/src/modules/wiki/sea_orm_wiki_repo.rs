@@ -769,7 +769,7 @@ mod tests {
         seed_book, seed_chapters, seed_segment, seed_wiki_entry, seed_wiki_note,
         seed_wiki_relation, test_db, wiki_entry_row,
     };
-    use bennovel_core::modules::wiki::{WikiMergeService, WikiService};
+    use bennovel_core::modules::wiki::{WikiMergeService, WikiRecallService, WikiService};
     use bennovel_core::testing::{FakeChapterFactsRepo, FakeNameIndex, FakeTranslationRewriter};
     use sea_orm::ActiveValue::Set;
 
@@ -1228,5 +1228,22 @@ mod tests {
             repo.entry_named(1, "Mo #b").await.unwrap(),
             Some("b".into())
         );
+    }
+
+    #[tokio::test]
+    async fn the_recall_service_reads_the_names_through_sea_orm() {
+        let db = test_db().await;
+        seed_book(&db, 1, "k").await;
+        seed_wiki_entry(&db, 1, "a", "林动", Some(1)).await;
+        seed_wiki_entry(&db, 1, "b", "林琅天", Some(1)).await;
+        seed_wiki_relation(&db, 1, "r", "b", "a", None).await;
+        let s = WikiRecallService::new(SeaOrmWikiRepo::new(db));
+        let text = "林动 看着 林琅天。";
+        let p = s.recall(1, text, "vi").await.unwrap().prompt(text);
+        assert!(
+            p.contains("- 林动 → Lâm (nhân vật); cảnh giới: Kim Đan\n"),
+            "{p}"
+        );
+        assert!(p.contains("Quan hệ:\n"), "{p}");
     }
 }

@@ -36,6 +36,16 @@ impl<R: WikiRepo, F: ChapterFactsRepo> WikiLearnService<R, F> {
         }
     }
 
+    /// Whether translating the book updates its wiki.
+    pub async fn learns(&self, novel_id: i64) -> Result<bool, AppError> {
+        Ok(self.repo.state(novel_id).await?.0)
+    }
+
+    /// Keeps (or clears) the book's last learning error, for its wiki screen.
+    pub async fn note_error(&self, novel_id: i64, error: Option<&str>) -> Result<(), AppError> {
+        self.repo.set_error(novel_id, error).await
+    }
+
     /// For every book whose wiki learns, the facts kept for chapters not read yet.
     /// Returns (book, changes) per book done; a book's failure is kept for its screen.
     pub async fn learn_pending(&self) -> Result<Vec<(i64, usize)>, AppError> {
@@ -207,6 +217,51 @@ impl<R: WikiRepo, F: ChapterFactsRepo> WikiLearnService<R, F> {
             chapter: self.facts.chapter_number(chapter_id).await?,
         };
         self.apply_answer(&at, facts).await
+    }
+
+    /// Keeps what the translation requests found in a chapter, for when the wiki learns.
+    pub async fn keep_found(&self, chapter_id: i64, found: &[String]) -> Result<(), AppError> {
+        if found.is_empty() {
+            return Ok(());
+        }
+        self.facts
+            .keep(chapter_id, WIKI_LANG, found, now_ms())
+            .await
+    }
+
+    /// The names a chapter's parts wrote differently from the wiki: (as written, as the
+    /// wiki keeps it), for the entries the parts named by their own name. Two parts that
+    /// ran at the same time may each have translated a new name their own way; the first
+    /// one kept wins and the chapter is made to agree with it. A pair where one name
+    /// holds the other ("Lâm" and "Lâm Động") is left alone.
+    pub async fn settled_names(
+        &self,
+        novel_id: i64,
+        found: &[String],
+    ) -> Result<Vec<(String, String)>, AppError> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for answer in found.iter().filter_map(|f| AiAnswer::parse(f)) {
+            for item in answer.entries {
+                let (name, written) = (item.name.trim(), item.translated.trim());
+                if name.is_empty() || written.chars().count() < 2 {
+                    continue;
+                }
+                let Some((e, false)) = self.repo.entry_by_name(novel_id, name).await? else {
+                    continue;
+                };
+                let Some(kept) = e.names.get(WIKI_LANG).map(|k| k.trim()) else {
+                    continue;
+                };
+                let differs = e.name == name
+                    && !kept.is_empty()
+                    && !kept.contains(written)
+                    && !written.contains(kept);
+                if differs && !out.iter().any(|(w, _)| w == written) {
+                    out.push((written.to_string(), kept.to_string()));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Writes an answer's entries, then its relations; returns the changes made.
@@ -782,5 +837,43 @@ mod tests {
         assert_eq!(only(&s).await.names["vi"], "Lâm Động");
         s.repo.set_auto(1, false).await.unwrap();
         assert_eq!(s.learn_part(1, 3, &part("x")).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn keeps_found_facts_and_settles_a_name_written_two_ways() {
+        let s = WikiLearnService::new(FakeWikiRepo::default(), FakeChapterFactsRepo::default());
+        let first =
+            r#"{"entries": [{"name": "地魔", "kind": "character", "translated": "Địa Ma"}]}"#;
+        let other =
+            r#"{"entries": [{"name": "地魔", "kind": "character", "translated": "Quỷ Đất"}]}"#;
+        assert_eq!(s.learn_part(1, 3, first).await.unwrap(), 1);
+        s.learn_part(1, 3, other).await.unwrap();
+        assert_eq!(s.entries(1).await.unwrap()[0].names["vi"], "Địa Ma");
+        let pairs = s.settled_names(1, &[other.to_string()]).await.unwrap();
+        assert_eq!(pairs, vec![("Quỷ Đất".to_string(), "Địa Ma".to_string())]);
+        assert!(s
+            .settled_names(1, &[first.to_string()])
+            .await
+            .unwrap()
+            .is_empty());
+
+        s.keep_found(3, &[]).await.unwrap();
+        assert!(s.facts.kept(1).await.unwrap().is_empty());
+        s.keep_found(3, &[first.to_string()]).await.unwrap();
+        assert_eq!(
+            s.facts.kept(1).await.unwrap()[0].found,
+            vec![first.to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn notes_the_book_s_learning_state_and_error() {
+        let repo = FakeWikiRepo::default();
+        let s = WikiLearnService::new(repo, FakeChapterFactsRepo::default());
+        assert!(s.learns(1).await.unwrap());
+        s.set_auto(1, false).await.unwrap();
+        assert!(!s.learns(1).await.unwrap());
+        s.note_error(1, Some("boom")).await.unwrap();
+        assert_eq!(s.repo.error(), Some("boom".into()));
     }
 }

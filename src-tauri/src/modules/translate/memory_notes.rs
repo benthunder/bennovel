@@ -1,7 +1,7 @@
-use crate::library::wiki;
 use bennovel_core::modules::cast::Cast;
 use bennovel_core::modules::genre_terms::GenreTerms;
 use bennovel_core::modules::global_wiki::GlobalHits;
+use bennovel_core::modules::wiki::WikiRecall;
 use serde::{Deserialize, Serialize};
 
 /// What the book's memory recalled for a text, kept in the flow's state.
@@ -12,7 +12,7 @@ pub struct MemoryNotes {
     /// The rows of the user's global wiki the text names.
     pub global: GlobalHits,
     /// The proper nouns the text names and what the wiki knows of them.
-    pub recall: wiki::Recall,
+    pub recall: WikiRecall,
     /// Genders, ages and forms of address found before.
     pub cast: Cast,
 }

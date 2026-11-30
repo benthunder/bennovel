@@ -19,6 +19,8 @@ mod missing_words;
 pub mod name_rules;
 pub mod noun_rules;
 mod ports;
+pub mod prompt_lines;
+mod recall_service;
 mod relate;
 pub mod relation_kind;
 mod retranslate_service;
@@ -40,7 +42,7 @@ pub use dto::{
     Ladder, MergeAnswer, MergeApplied, MergeBlock, MergeGroup, MergeGroupPick, MergePick,
     MergeReason, MergeRun, MergeSuggestion, NewRelation, Paragraph, Passage, RawName,
     RetranslateKeep, RetranslateKept, RetranslateProposal, RetranslateTarget, TranslatedEntry,
-    TranslatedRelation, WikiEntry, WikiEntryInput, WikiMeta, WikiNote, WikiRelation,
+    TranslatedRelation, WikiEntry, WikiEntryInput, WikiMeta, WikiNote, WikiRecall, WikiRelation,
     WikiTranslated, RAW, WIKI_LANG,
 };
 pub use found_names::found_names;
@@ -52,6 +54,7 @@ pub use merge_service::WikiMergeService;
 pub use ports::{
     ChapterFactsRepo, MergeQueueRepo, NameIndex, PassageRepo, TranslationRewriter, WikiRepo,
 };
+pub use recall_service::WikiRecallService;
 pub use retranslate_service::RetranslateService;
 pub use service::WikiService;
 pub use skip_key::skip_key;
