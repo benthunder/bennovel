@@ -59,6 +59,32 @@ pub struct MemoryAt {
     pub lang: String,
 }
 
+/// What the reader asked to translate right away: the paragraphs it selected, by their
+/// place in the list it shows (`shown`), into `lang` and `style`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PassageRequest {
+    pub novel_id: i64,
+    pub chapter_id: i64,
+    pub lang: String,
+    pub style: String,
+    pub glossary: bool,
+    /// Indexes in the list of paragraphs the reader shows.
+    pub shown: Vec<usize>,
+    /// The reader shows the AI text in `lang` and `style` (else the raw text).
+    pub from_ai: bool,
+}
+
+/// A passage translated: each paragraph with the position of the raw block it
+/// translates, and whether it was written into the chapter's AI text.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Passage {
+    pub positions: Vec<i64>,
+    pub paragraphs: Vec<String>,
+    pub saved: bool,
+}
+
 /// A chapter as the reader shows it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

@@ -30,6 +30,14 @@ pub trait TranslationRepo: Send + Sync {
         style: &str,
     ) -> impl Future<Output = Result<Option<DraftText>, AppError>> + Send;
 
+    /// The positions of the chapter's AI blocks in `lang` and `style`, in order.
+    fn positions(
+        &self,
+        chapter_id: i64,
+        lang: &str,
+        style: &str,
+    ) -> impl Future<Output = Result<Vec<i64>, AppError>> + Send;
+
     /// Per language and style, the chapters with a published AI text, newest first.
     fn versions(
         &self,
