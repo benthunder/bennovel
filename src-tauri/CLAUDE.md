@@ -3,6 +3,10 @@
 Applies to all **new or touched** code. Existing modules (`rusqlite`, ad-hoc graphs) are legacy:
 migrate them when you touch them, don't refactor unrelated code in the same PR.
 
+Target (decided): no `rusqlite` in business code and no `rust-langgraph`. rusqlite stays only
+inside SQLite-specific adapters (backup: VACUUM INTO / backup API; loading sqlite-vec);
+AI flows use `ai_kit` only. Don't add new uses of either.
+
 ## 1. Principles
 - **SOLID**: one responsibility per type/module; depend on traits, not concrete types
   (e.g. `Chat` for LLMs, repositories for DB); inject dependencies via constructors.
