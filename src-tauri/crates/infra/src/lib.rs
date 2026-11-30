@@ -6,10 +6,12 @@ mod db_connect;
 mod db_err;
 pub mod entities;
 pub mod modules;
+mod new_uid;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
 pub use begin_write::begin_write;
 pub use db_connect::{connect, BUSY_TIMEOUT};
 pub use db_err::db_err;
+pub use new_uid::new_uid;
 pub use sea_orm::DatabaseConnection;

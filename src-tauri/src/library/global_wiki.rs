@@ -13,7 +13,9 @@
 //! A row is one source in one source language for one target language: saving the same
 //! source and lang_source again for that lang_dest edits that row, whatever its dest.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
+#[cfg(test)]
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 /// What the vectors are made with (`genre_terms::embed`); rows made another way are
@@ -26,7 +28,8 @@ const FIND_MAX: usize = 64;
 /// Rows a part's prompt takes at most.
 const PROMPT_MAX: usize = 60;
 
-pub const TYPES: &[&str] = &[
+#[cfg(test)]
+const TYPES: &[&str] = &[
     "character",
     "place",
     "faction",
@@ -37,6 +40,7 @@ pub const TYPES: &[&str] = &[
     "other",
 ];
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalEntry {
@@ -51,6 +55,7 @@ pub struct GlobalEntry {
     pub updated_at: i64,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalInput {
@@ -65,8 +70,10 @@ pub struct GlobalInput {
     pub extra_info: String,
 }
 
+#[cfg(test)]
 const COLS: &str = "uid, source, dest, lang_source, lang_dest, type, extra_info, updated_at";
 
+#[cfg(test)]
 fn row(r: &rusqlite::Row) -> rusqlite::Result<GlobalEntry> {
     Ok(GlobalEntry {
         uid: r.get(0)?,
@@ -80,6 +87,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<GlobalEntry> {
     })
 }
 
+#[cfg(test)]
 /// Every live row, by source.
 pub fn list(conn: &Connection) -> rusqlite::Result<Vec<GlobalEntry>> {
     let mut stmt = conn.prepare(&format!(
@@ -89,6 +97,7 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<GlobalEntry>> {
     out
 }
 
+#[cfg(test)]
 fn by_uid(conn: &Connection, uid: &str) -> rusqlite::Result<Option<GlobalEntry>> {
     conn.query_row(
         &format!("select {COLS} from global_wiki where uid = ?1"),
@@ -98,11 +107,13 @@ fn by_uid(conn: &Connection, uid: &str) -> rusqlite::Result<Option<GlobalEntry>>
     .optional()
 }
 
+#[cfg(test)]
 fn kind_of(kind: &str) -> &'static str {
     let k = kind.trim().to_ascii_lowercase();
     TYPES.iter().find(|x| **x == k).copied().unwrap_or("term")
 }
 
+#[cfg(test)]
 /// Adds or edits a row. The same source and lang_source for the same lang_dest is one
 /// row: saving it again (or bringing back a removed one) edits it.
 pub fn save(conn: &Connection, input: GlobalInput) -> Result<GlobalEntry, String> {
@@ -164,6 +175,7 @@ pub fn save(conn: &Connection, input: GlobalInput) -> Result<GlobalEntry, String
         .ok_or_else(|| "global-wiki-missing".into())
 }
 
+#[cfg(test)]
 /// Removes a row; the removal is synced.
 pub fn remove(conn: &Connection, uid: &str) -> rusqlite::Result<()> {
     conn.execute(

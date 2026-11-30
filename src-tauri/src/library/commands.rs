@@ -1105,37 +1105,6 @@ pub async fn wiki_search<R: Runtime>(
     ai_blocking(move || wiki::search(&db::open(&path)?, novel_id, &query, 50)).await
 }
 
-/// The user's global wiki, for every book (global_wiki.rs).
-#[tauri::command]
-pub async fn global_wiki_list<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-) -> Result<Vec<super::global_wiki::GlobalEntry>, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(super::global_wiki::list(&db::open(&path)?)?)).await
-}
-
-#[tauri::command]
-pub async fn global_wiki_save<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    entry: super::global_wiki::GlobalInput,
-) -> Result<super::global_wiki::GlobalEntry, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || super::global_wiki::save(&db::open(&path)?, entry).map_err(AiError::Other))
-        .await
-}
-
-#[tauri::command]
-pub async fn global_wiki_remove<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    uid: String,
-) -> Result<(), AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(super::global_wiki::remove(&db::open(&path)?, &uid)?)).await
-}
-
 /// Adds or edits an entry (the user's from now on).
 #[tauri::command]
 pub async fn wiki_save<R: Runtime>(
