@@ -6,8 +6,7 @@
 use super::BookError;
 use serde::Serialize;
 
-/// Starts a paragraph that stands for a picture (U+FFFC OBJECT REPLACEMENT CHARACTER).
-pub const IMAGE_MARK: char = '\u{FFFC}';
+pub use bennovel_core::shared::{image_key as key_of, image_paragraph as paragraph, IMAGE_MARK};
 
 /// Picture bytes with their media type.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -22,22 +21,6 @@ impl Image {
         let mime = mime_of(&bytes);
         Self { bytes, mime }
     }
-}
-
-/// The paragraph standing for picture `key` (line breaks are not allowed in keys).
-pub fn paragraph(key: &str) -> String {
-    let mut p = String::with_capacity(key.len() + 3);
-    p.push(IMAGE_MARK);
-    p.extend(
-        key.chars()
-            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c }),
-    );
-    p
-}
-
-/// The picture key if `paragraph` stands for one.
-pub fn key_of(paragraph: &str) -> Option<&str> {
-    paragraph.strip_prefix(IMAGE_MARK)
 }
 
 /// Media type from the first bytes; `application/octet-stream` when unknown.

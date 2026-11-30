@@ -1,7 +1,7 @@
 //! A chapter's text as sent and as it comes back: paragraphs, parts, replies.
 
 /// Paragraphs that stand for a picture (U+FFFC + key) pass through untouched.
-pub const IMAGE_MARK: char = '\u{FFFC}';
+pub use crate::shared::IMAGE_MARK;
 
 /// Where a reply's translation ends and the wiki facts of that part begin.
 pub const WIKI_MARK: &str = "<<<WIKI>>>";
