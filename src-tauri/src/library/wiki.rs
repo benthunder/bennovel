@@ -2259,7 +2259,12 @@ pub fn learn_quietly(
     if !auto(&conn, novel_id)? {
         return Ok(());
     }
-    let genre = super::translate::book_settings(&conn, novel_id)?.0.genre;
+    let genre = block_on_library(db, |d| async move {
+        crate::modules::translate::settings_service(d)
+            .prefs(novel_id)
+            .await
+    })?
+    .genre;
     let model = llm.clone();
     let learnt = block_on_library(db, |d| async move {
         let text = (original, translated);
@@ -2407,7 +2412,7 @@ pub fn merge_attached(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::translate::tests::book;
+    use crate::testing::book;
     use bennovel_core::testing::FakeChat;
     use std::sync::Mutex;
 
@@ -3849,7 +3854,7 @@ mod tests {
 
     #[test]
     fn tidy_drops_chapter_headings_even_the_users() {
-        let (conn, novel) = super::super::translate::tests::book("wiki-headings");
+        let (conn, novel) = crate::testing::book("wiki-headings");
         let mut names = BTreeMap::new();
         names.insert("vi".to_string(), "Chương 320".to_string());
         let ch = save(
@@ -3909,7 +3914,7 @@ mod tests {
 
     #[test]
     fn chapter_titles_and_vietnamese_originals_are_put_right() {
-        let (conn, novel) = super::super::translate::tests::book("wiki-titles");
+        let (conn, novel) = crate::testing::book("wiki-titles");
         conn.execute_batch(
             r#"insert into segments (chapter_id, lang, style, position, type, content) values
                  (10, 'en', '', 50, 'text', '["Chapter 350"]'),
@@ -4003,5 +4008,37 @@ mod tests {
         assert_eq!(t.name, "Black Moon Troops");
         assert_eq!(t.aliases, vec!["Hắc Nguyệt Quân".to_string()]);
         assert!(by_uid_live(&conn, &named.uid));
+    }
+
+    #[test]
+    fn a_books_genre_and_instructions_go_in_its_prompts() {
+        let rules = bennovel_core::modules::translate::flows::prompts::book_rules(
+            "xianxia",
+            "vi",
+            "Gọi nhân vật chính là \"Lâm thiếu\".",
+        );
+        assert!(rules.contains("đạo hữu") && rules.contains("Lâm thiếu"));
+        assert_eq!(
+            bennovel_core::modules::translate::flows::prompts::book_rules("", "vi", ""),
+            ""
+        );
+        // Non-fiction keeps the English names, in the wiki's rules too.
+        assert!(
+            bennovel_core::modules::translate::flows::prompts::book_rules("nonfiction", "vi", "")
+                .contains("tên gốc tiếng Anh")
+        );
+        assert!(extract_prompt(
+            "vi",
+            bennovel_core::modules::translate::reply_text::WIKI_MARK,
+            "nonfiction"
+        )
+        .contains("tên gốc tiếng Anh"));
+        for g in bennovel_core::modules::translate::langs::GENRES {
+            assert!(
+                !bennovel_core::modules::translate::flows::prompts::genre_rules(g, "vi").is_empty()
+                    && !bennovel_core::modules::translate::flows::prompts::genre_rules(g, "en")
+                        .is_empty()
+            );
+        }
     }
 }

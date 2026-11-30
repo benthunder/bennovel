@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn a_saved_key_stays_with_its_server() {
-        let (conn, _) = crate::library::translate::tests::book("key");
+        let (conn, _) = crate::testing::book("key");
         let c = |provider: &str, base: &str, key: &str| Config {
             provider: provider.into(),
             base_url: base.into(),

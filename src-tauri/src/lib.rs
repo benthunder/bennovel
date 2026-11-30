@@ -3,6 +3,8 @@ mod library;
 mod modules;
 mod opened;
 mod shared;
+#[cfg(test)]
+mod testing;
 
 /// Full-screen reading: on Android the status and navigation bars hide (a swipe from the
 /// edge shows them for a moment); elsewhere the window goes full screen. Async, so the

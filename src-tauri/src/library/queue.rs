@@ -23,10 +23,9 @@
 //! (`WikiLearnService::learn_pending`, no LLM request), then sends `wiki-updated`.
 
 use super::llm::AiError;
-use super::translate;
 use crate::modules::translate::queue_worker;
 use bennovel_core::ai_kit::Chat;
-use bennovel_core::modules::translate::{ChapterHooks, OnStarted, QueueEvents, QueueTurn};
+use bennovel_core::modules::translate::{ChapterHooks, OnStarted, QueueEvents, QueueTurn, Stage};
 use bennovel_core::shared::AppError;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -80,7 +79,7 @@ pub struct Live {
     pub style: String,
     /// The chapter, 0-based in reading order.
     pub index: i64,
-    pub stage: translate::Stage,
+    pub stage: Stage,
     pub parts_done: usize,
     pub parts_total: usize,
 }
@@ -542,7 +541,7 @@ fn step(
                 lang: job.lang.clone(),
                 style: job.style.clone(),
                 index,
-                stage: translate::Stage::Detect,
+                stage: Stage::Detect,
                 parts_done: 0,
                 parts_total: 0,
             }));
@@ -635,13 +634,14 @@ fn notify<R: Runtime>(app: &AppHandle<R>, db: &PathBuf, note: Note, title: &str,
 
 #[cfg(test)]
 mod tests {
-    use super::translate::Request;
     use super::*;
-    use crate::library::translate::tests::{book, Fake};
     use crate::modules::translate::{queue_service, AppQueueService};
+    use crate::testing::{book, published, run, run_with};
     use bennovel_core::modules::translate::AiJob as Job;
     use bennovel_core::modules::translate::BookProgress;
+    use bennovel_core::modules::translate::ChapterRequest as Request;
     use bennovel_core::shared::AppError;
+    use bennovel_core::testing::FakeTranslator;
     use rusqlite::Connection;
 
     /// Runs `work` on the queue service of the library file `conn` is on.
@@ -758,7 +758,7 @@ mod tests {
                 lang: "vi".into(),
                 style: "natural".into(),
                 index,
-                stage: translate::Stage::Detect,
+                stage: Stage::Detect,
                 parts_done: 0,
                 parts_total: 0,
             },
@@ -769,7 +769,7 @@ mod tests {
         };
         let stop = q.manual_begin(&db, info(3));
         q.manual_update(&db, 1, 3, |l| {
-            (l.stage, l.parts_done, l.parts_total) = (translate::Stage::Translate, 1, 4)
+            (l.stage, l.parts_done, l.parts_total) = (Stage::Translate, 1, 4)
         });
         let listed = q.manual(&db);
         assert_eq!(
@@ -778,7 +778,7 @@ mod tests {
                 listed[0].live.stage,
                 listed[0].live.parts_done
             ),
-            (1, translate::Stage::Translate, 1)
+            (1, Stage::Translate, 1)
         );
         // Stopping sets the flag the run checks and shows at once; the chapter stays,
         // to carry on or remove.
@@ -837,9 +837,9 @@ mod tests {
     #[test]
     fn queues_works_through_and_skips_done_chapters() {
         let (conn, novel) = book("queue");
-        let llm = std::sync::Arc::new(Fake::new("en"));
+        let llm = std::sync::Arc::new(FakeTranslator::new("en"));
         // Chapter 2 already has its translation: only chapter 1 is queued.
-        translate::run(
+        run(
             &conn,
             llm.clone(),
             Request {
@@ -857,7 +857,7 @@ mod tests {
         let job = claim(&conn).unwrap();
         assert_eq!(job.chapter_id, 10);
         assert!(claim(&conn).is_none());
-        translate::run(&conn, llm.clone(), job.request()).unwrap();
+        run(&conn, llm.clone(), job.request()).unwrap();
         finish(&conn, job.id, None);
         let p = progress(&conn, novel).unwrap();
         assert_eq!((p[0].total, p[0].done, p[0].queued), (1, 1, 0));
@@ -872,12 +872,11 @@ mod tests {
 
     #[test]
     fn reports_the_chapter_and_each_node() {
-        use translate::Stage;
         let (conn, novel) = book("queue-live");
         assert_eq!((index_of(&conn, 10), index_of(&conn, 11)), (0, 1));
         let seen: Arc<Mutex<Vec<Stage>>> = Arc::default();
         let log = seen.clone();
-        let hooks = translate::Hooks {
+        let hooks = ChapterHooks {
             stage: Some(Arc::new(move |s| log.lock().unwrap().push(s))),
             ..Default::default()
         };
@@ -888,7 +887,7 @@ mod tests {
             style: "natural".into(),
             glossary: false,
         };
-        translate::run_with(&conn, Arc::new(Fake::new("en")), req, hooks).unwrap();
+        run_with(&conn, Arc::new(FakeTranslator::new("en")), req, hooks).unwrap();
         assert_eq!(
             *seen.lock().unwrap(),
             [
@@ -963,7 +962,7 @@ mod tests {
         let (conn, novel) = book("queue-worker");
         enqueue(&conn, novel, 1, "vi", "natural", false).unwrap();
         let path = std::path::Path::new(conn.path().unwrap());
-        let llm: Arc<dyn Chat> = Arc::new(Fake::new("en"));
+        let llm: Arc<dyn Chat> = Arc::new(FakeTranslator::new("en"));
         let seen: Arc<Mutex<Vec<i64>>> = Arc::default();
         let log = seen.clone();
         let events = QueueEvents {
@@ -982,8 +981,6 @@ mod tests {
         };
         assert_eq!((p.done, finished.is_some()), (1, true));
         assert_eq!(*seen.lock().unwrap(), vec![1]);
-        assert!(translate::get(&conn, 11, "vi", "natural")
-            .unwrap()
-            .is_some());
+        assert!(published(&conn, 11, "vi", "natural").unwrap().is_some());
     }
 }

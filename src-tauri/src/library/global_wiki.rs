@@ -365,7 +365,7 @@ pub fn hits(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::translate::tests::book;
+    use crate::testing::book;
 
     fn input(source: &str, dest: &str, ls: &str, ld: &str) -> GlobalInput {
         GlobalInput {

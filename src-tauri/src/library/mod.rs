@@ -18,7 +18,6 @@ pub mod rules;
 pub mod segments;
 pub mod smart_merge;
 pub mod sync;
-pub mod translate;
 pub mod wiki;
 
 use crate::book::image::{self, Image};
