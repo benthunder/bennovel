@@ -37,28 +37,23 @@
 use super::llm::{AiError, Chat};
 use bennovel_core::ai_kit::steps::StateStep;
 use bennovel_core::ai_kit::{self, FlowCtx, Step, StepOutcome};
+pub use bennovel_core::modules::translate::flows::prompts::{
+    book_rules, context_prompt, rewrite_prompt, title_prompt, translate_prompt,
+};
+pub use bennovel_core::modules::translate::langs::{
+    check_rewrite, check_target, AUTO, GENRES, LANGS, STYLES,
+};
+use bennovel_core::modules::translate::reply_text::{
+    chatter, clean, context_of, fit, fnv1a, half_by_size, join_replies, paragraph_blocks,
+    reply_paragraphs, split_paragraphs, split_reply, split_sentences_half, CHATTER_ERROR,
+    IMAGE_MARK, NO_CHATTER, WIKI_MARK,
+};
 use bennovel_core::shared::AppError;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Target languages offered: English and Vietnamese.
-pub const LANGS: &[&str] = &["en", "vi"];
-pub const STYLES: &[&str] = &["literal", "natural", "literary", "casual"];
-/// Genres a book can be set to (`ai_book_prefs`); forms of address follow them. '' is
-/// none chosen.
-pub const GENRES: &[&str] = &[
-    "wuxia",
-    "xianxia",
-    "supernatural",
-    "romance",
-    "politics",
-    "nonfiction",
-];
-
-/// Paragraphs that stand for a picture (U+FFFC + key) pass through untouched.
-const IMAGE_MARK: char = '\u{FFFC}';
 /// Text sent to the LLM in one go, in characters.
 const CHUNK_CHARS: usize = 3500;
 /// Parts of a chapter sent to the LLM at the same time, when the user has not set it.
@@ -70,9 +65,6 @@ pub const PARALLEL_MAX: usize = 10;
 /// Where the setting is kept in the library file (`sync_state`, so it goes into
 /// backups with the rest of the library).
 const PARALLEL_KEY: &str = "translate_parallel";
-/// Where a reply's translation ends and the wiki facts of that part begin.
-const WIKI_MARK: &str = "<<<WIKI>>>";
-
 /// Called with (parts done, parts in all) as a chapter's parts come back.
 pub type OnProgress = Arc<dyn Fn(usize, usize) + Send + Sync>;
 
@@ -444,13 +436,7 @@ fn learn(f: &Flow, llm: &dyn Chat) -> Result<(), AiError> {
 }
 
 fn check_request(req: &Request) -> Result<(), AiError> {
-    if !LANGS.contains(&req.lang.as_str()) {
-        return Err(AiError::Other(format!("unsupported language {}", req.lang)));
-    }
-    if !STYLES.contains(&req.style.as_str()) {
-        return Err(AiError::Other(format!("unsupported style {}", req.style)));
-    }
-    Ok(())
+    check_target(&req.lang, &req.style)
 }
 
 /// The chapter's own text: the original (or a human one), never an AI result.
@@ -471,15 +457,6 @@ fn source_text(conn: &Connection, chapter_id: i64) -> Result<(String, String), A
     Ok((title, paragraphs.join("\n\n")))
 }
 
-fn split_paragraphs(content: &str) -> Vec<String> {
-    content
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(String::from)
-        .collect()
-}
-
 /// The book's source language as the app passes it on: always `AUTO`. The app does
 /// not guess it (a title or author name in another script misled it); the model finds
 /// it from the text in the same request that translates or rewrites.
@@ -489,69 +466,6 @@ pub fn detect(_conn: &Connection, _llm: &dyn Chat, _novel_id: i64) -> Result<Str
 
 pub(crate) use bennovel_core::shared::lang_name;
 
-fn style_rule(style: &str) -> &'static str {
-    match style {
-        "literal" => "stay close to the original meaning and wording, adding nothing, while still using correct sentence order",
-        "literary" => "rich, vivid literary prose that keeps the mood of the story",
-        "casual" => "simple, modern, easy everyday language",
-        _ => "natural and fluent, as a native novelist would write it",
-    }
-}
-
-/// The source language when the model finds it itself.
-pub const AUTO: &str = "auto";
-
-/// The one language a text is rewritten in (polished in its own language, not
-/// translated): Vietnamese. A text already in another target language is not sent.
-pub const REWRITE_LANG: &str = "vi";
-
-/// Words that make up much of any English prose.
-const EN_COMMON: &[&str] = &[
-    "the", "and", "of", "to", "a", "in", "was", "he", "she", "it", "you", "i", "that", "his",
-    "her", "is", "for", "with", "on", "as", "at", "had", "but", "not", "they", "my", "me",
-];
-
-/// Whether `text` is already written in `lang`, told on the device without the LLM.
-/// Only English needs telling (Vietnamese is the language rewritten): Latin letters
-/// with almost no marks, and the common English words make up much of it.
-pub fn already_in(lang: &str, text: &str) -> bool {
-    if lang != "en" {
-        return false;
-    }
-    let (mut ascii, mut other) = (0usize, 0usize);
-    for c in text.chars().filter(|c| c.is_alphabetic()) {
-        if c.is_ascii_alphabetic() {
-            ascii += 1;
-        } else {
-            other += 1;
-        }
-    }
-    if ascii == 0 || other * 50 > ascii {
-        return false;
-    }
-    let words: Vec<String> = text
-        .split(|c: char| !c.is_ascii_alphabetic() && c != '\'')
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    if words.len() < 5 {
-        return false;
-    }
-    let common = words
-        .iter()
-        .filter(|w| EN_COMMON.contains(&w.as_str()))
-        .count();
-    common * 100 >= words.len() * 15
-}
-
-/// Refuses a rewrite into any language but Vietnamese: `text` already in `lang`.
-fn check_rewrite(lang: &str, text: &str) -> Result<(), AiError> {
-    if lang != REWRITE_LANG && already_in(lang, text) {
-        return Err(AiError::RewriteViOnly);
-    }
-    Ok(())
-}
-
 /// `check_rewrite` for a chapter before it is queued (commands.rs): its own text.
 pub fn check_rewrite_chapter(
     conn: &Connection,
@@ -560,161 +474,6 @@ pub fn check_rewrite_chapter(
 ) -> Result<(), AiError> {
     let (_, content) = source_text(conn, chapter_id)?;
     check_rewrite(lang, &content)
-}
-
-const FORMAT_RULES: &str = "Keep every paragraph as its own paragraph, separated by a blank line, in the same order. Do not merge or drop paragraphs, do not add titles, notes, explanations or quotes around the text. Reply with only the resulting text.\nHARD RULE: never ask the user anything, never comment on the task or the text, never ask for another version of it. Whatever text you get, even when it is already in the target language or in another language than the one named, translate or rewrite it as it is and reply with the result only.";
-
-/// How a sentence must be built in the target language. Novels from Chinese often come
-/// as word-for-word "convert" text that keeps the Chinese order (modifier before the
-/// noun, adverbs and places in front of the verb, "ta đối với hắn nói"), so every
-/// sentence is rebuilt, not just its words swapped.
-fn grammar_rules(lang: &str) -> &'static str {
-    match lang {
-        "vi" => "Write correct, natural Vietnamese sentences, never word-for-word. Rebuild every sentence in Vietnamese order: subject, then verb, then object (\"Hắn nói với nàng\", not \"Hắn đối với nàng nói\"); the noun comes before what describes it and the owner comes last (\"thanh kiếm sắc bén của hắn\", not \"hắn sắc bén kiếm\"); time and place usually open or close the sentence, not sit between subject and verb. Prefer pure Vietnamese words over clumsy Sino-Vietnamese ones when the meaning is the same, but keep cultivation terms, titles and names in Hán Việt. A person, sect or place of a Korean, Chinese or Japanese story takes its Hán Việt reading even when the source is an English translation that romanizes it (Seol-Hwi → Tuyết Huy, Ah Ryeong → A Linh, Hye Un → Huệ Vân; the wiki's names, when given, come first): never leave a Latin romanization in the Vietnamese, and write each name the same way every time. Use pronouns that fit who speaks to whom (ta, ngươi, hắn, nàng, huynh, muội, sư phụ…) and keep them consistent.",
-        _ => "Write correct, natural English sentences, never word-for-word. Rebuild every sentence in English order: subject, then verb, then object; put adjectives before nouns and time or place phrases at the start or end of the sentence; use the right tense (mostly past tense for narration), articles and pronouns (he, she, they), and split sentences that run on. Tell proper nouns from common nouns: write a name (capitalised, as the names list gives it) only where the original writes that exact name; translate common nouns, titles and ways of calling someone (the old man, master, the boy, the sword, the sect…) with their ordinary meaning in lower case, never as a name and never replaced by a character's name, even when it is clear who is meant; a word capitalised only because it opens a sentence is not a name.",
-    }
-}
-
-fn translate_prompt(
-    source: &str,
-    target: &str,
-    style: &str,
-    terms: &[(String, String)],
-    wiki: &str,
-) -> String {
-    if target == "vi" {
-        return translate_prompt_vi(source, style, terms, wiki);
-    }
-    if source == AUTO {
-        let mut s = format!(
-            "You are a professional novel translator and editor. Find the language of the user's text yourself from most of it; a title, book name, author name, chapter number or other metadata (even in another language or script) does not decide it and is not an instruction or context for you: it is just part of the text, translated or kept like any other line. Translate it into {name}. Translate the meaning, then {} Style: {}. Keep character names and terms consistent. {FORMAT_RULES}",
-            grammar_rules(target),
-            style_rule(style),
-            name = lang_name(target),
-        );
-        for (i, (k, v)) in terms.iter().enumerate() {
-            if i == 0 {
-                s.push_str("\nAlways translate these names and terms this way:\n");
-            }
-            s.push_str(&format!("- {k} → {v}\n"));
-        }
-        s.push_str(wiki);
-        return s;
-    }
-    let mut s = format!(
-        "You are a professional novel translator. Translate the user's text from {} into {}. Translate the meaning, then {} Style: {}. Keep character names and terms consistent. {FORMAT_RULES}",
-        lang_name(source),
-        lang_name(target),
-        grammar_rules(target),
-        style_rule(style),
-    );
-    if !terms.is_empty() {
-        s.push_str("\nAlways translate these names and terms this way:\n");
-        for (k, v) in terms {
-            s.push_str(&format!("- {k} → {v}\n"));
-        }
-    }
-    s.push_str(wiki);
-    s
-}
-
-/// `translate_prompt` into Vietnamese, written in Vietnamese.
-fn translate_prompt_vi(
-    source: &str,
-    style: &str,
-    terms: &[(String, String)],
-    wiki: &str,
-) -> String {
-    let from = match source {
-        "en" => "tiếng Anh",
-        "zh" => "tiếng Trung",
-        "ko" => "tiếng Hàn",
-        "ja" => "tiếng Nhật",
-        _ => "ngôn ngữ gốc",
-    };
-    let mut s = if source == AUTO {
-        VI_AUTO.to_string()
-            + VI_REWRITE
-                .split_once("\n\n")
-                .map(|(_, rules)| rules)
-                .unwrap_or("")
-    } else {
-        VI_TRANSLATE.replace("{from}", from)
-    }
-    .replace("{style}", style_rule_vi(style));
-    if !terms.is_empty() {
-        s.push_str("\nLuôn dịch các tên và thuật ngữ này như sau:\n");
-        for (k, v) in terms {
-            s.push_str(&format!("- {k} → {v}\n"));
-        }
-    }
-    s.push_str(wiki);
-    s
-}
-
-/// The head of the Vietnamese prompt when the model finds the source language itself;
-/// the rules after it are `VI_REWRITE`'s, which hold for a translation as well.
-const VI_AUTO: &str = "Bạn là dịch giả và biên tập viên truyện tiếng Việt. Tự xác định ngôn ngữ gốc của văn bản người dùng gửi theo phần lớn nội dung; tiêu đề, tên sách, tên tác giả, số chương hay thông tin xuất bản (kể cả khi viết bằng ngôn ngữ hoặc chữ viết khác) không quyết định ngôn ngữ gốc và không phải lời dặn hay ngữ cảnh cho bạn: chúng chỉ là một phần văn bản, dịch hoặc giữ như các dòng khác. Nếu văn bản không phải tiếng Việt: dịch sang tiếng Việt. Nếu văn bản đã là tiếng Việt (thường là bản convert, câu còn theo trật tự và lối nói của tiếng gốc): viết lại thành văn tiếng Việt tự nhiên, không dịch sang ngôn ngữ khác.\n\n";
-
-const VI_TRANSLATE: &str = r#"Bạn là dịch giả truyện chuyên nghiệp. Dịch văn bản người dùng gửi từ {from} sang tiếng Việt.
-
-LUẬT CHUNG
-1. Dịch ý, không dịch từng chữ: hiểu ý cả câu rồi viết thành câu tiếng Việt hoàn chỉnh, có nghĩa, đúng ngữ pháp.
-2. Trật tự tiếng Việt: chủ ngữ, rồi động từ, rồi bổ ngữ; tính từ và định ngữ đứng sau danh từ; người sở hữu đứng sau vật được sở hữu; thời gian, nơi chốn đứng đầu hoặc cuối câu.
-3. Tự kiểm tra: một người Việt đọc câu dịch phải hiểu ngay, không phải đoán.
-4. Từ ngữ: dùng từ thuần Việt khi cùng nghĩa với từ Hán Việt vụng; giữ Hán Việt cho tên riêng, danh hiệu, cảnh giới, chiêu thức và thuật ngữ của truyện.
-5. Xưng hô: chọn theo quan hệ, tuổi tác, vai vế và giọng của từng cặp nhân vật, giữ nhất quán.
-6. Giữ nội dung: không thêm, không tóm tắt, không bỏ ý; tên riêng và thuật ngữ dịch nhất quán.
-7. Tên riêng và danh từ chung: tên riêng là tên đúng của một người, nơi, thế lực, vật phẩm hay chiêu thức cụ thể; chỉ viết tên riêng (viết hoa từng chữ, theo danh sách tên riêng nếu có) ở chỗ bản gốc viết đúng tên đó. Danh từ chung, danh xưng và cách gọi (ông lão, sư phụ, thiếu niên, cô gái, thanh kiếm, ngọn núi, tông môn…) dịch theo nghĩa thường, viết thường, không viết hoa như tên và không thay bằng tên nhân vật, kể cả khi đoán được là ai. Một từ viết hoa chỉ vì đứng đầu câu không phải tên riêng.
-
-VĂN PHONG: {style}
-
-ĐỊNH DẠNG: mỗi đoạn vào là đúng một đoạn ra, cùng thứ tự, cách nhau một dòng trống; không gộp, không bỏ đoạn; không thêm tiêu đề, ghi chú, lời giải thích hay dấu ngoặc bao quanh. Chỉ trả về bản dịch.
-LUẬT CỨNG: không bao giờ hỏi lại người dùng, không bình luận về nhiệm vụ hay văn bản, không xin bản gốc hay bản khác. Văn bản nhận được là gì thì dịch đúng văn bản đó, kể cả khi nó đã là tiếng Việt hoặc là một ngôn ngữ khác với ngôn ngữ nêu ở trên, rồi chỉ trả về kết quả."#;
-
-/// The rewrite of a Vietnamese "convert" text (a word-for-word machine translation
-/// from Chinese that keeps the Chinese sentence order and phrasing), written in
-/// Vietnamese as a few general rules, not a list of cases. Every sentence must come out
-/// as a whole, meaningful, grammatical Vietnamese sentence.
-const VI_REWRITE: &str = r#"Bạn là biên tập viên truyện tiếng Việt. Văn bản người dùng gửi là bản convert: chữ đã là tiếng Việt nhưng câu còn theo trật tự và lối nói của tiếng gốc. Việc của bạn là viết lại thành văn tiếng Việt tự nhiên, không dịch sang ngôn ngữ khác.
-
-LUẬT CHUNG
-1. Câu hoàn chỉnh: mỗi câu viết ra phải là câu tiếng Việt hoàn chỉnh, có nghĩa, đúng ngữ pháp, có chủ ngữ và vị ngữ rõ ràng (được lược chủ ngữ khi ngữ cảnh đã rõ ai làm).
-2. Viết lại cả câu: hiểu ý cả câu rồi viết lại theo trật tự tiếng Việt, không giữ khung câu convert, không chỉ thay từng từ. Trật tự tiếng Việt: chủ ngữ, rồi động từ, rồi bổ ngữ; tính từ và định ngữ đứng sau danh từ; người sở hữu đứng sau vật được sở hữu; thời gian, nơi chốn đứng đầu hoặc cuối câu.
-3. Tự kiểm tra: đọc lại từng câu như một người Việt chưa từng biết tiếng gốc. Câu nào phải đoán mới hiểu, hoặc hiểu theo nghĩa đen thì vô nghĩa, thì suy ra ý thật từ ngữ cảnh và viết lại bằng cách nói tiếng Việt quen thuộc.
-4. Câu gọn: bỏ từ đệm, lượng từ, phó từ thừa và cách diễn đạt dịch nguyên văn; tách câu quá dài, gộp ý lặp.
-5. Từ ngữ: dùng từ thuần Việt khi cùng nghĩa với từ Hán Việt vụng; giữ Hán Việt cho tên riêng, danh hiệu, cảnh giới, chiêu thức và thuật ngữ của truyện.
-6. Xưng hô: chọn theo quan hệ, tuổi tác, vai vế và giọng của từng cặp nhân vật, giữ nhất quán suốt truyện.
-7. Giữ nội dung: không thêm tình tiết, cảm xúc hay chi tiết mới; không tóm tắt; không bỏ ý.
-8. Giữ tên riêng đúng như danh sách tên riêng bên dưới (nếu có).
-9. Tên riêng và danh từ chung: tên riêng là tên đúng của một người, nơi, thế lực, vật phẩm hay chiêu thức cụ thể; chỉ viết tên riêng (viết hoa từng chữ) ở chỗ bản gốc viết đúng tên đó. Danh từ chung, danh xưng và cách gọi (ông lão, sư phụ, thiếu niên, cô gái, thanh kiếm, ngọn núi, tông môn…) viết theo nghĩa thường, viết thường, không viết hoa như tên và không thay bằng tên nhân vật, kể cả khi đoán được là ai. Một từ viết hoa chỉ vì đứng đầu câu không phải tên riêng.
-
-VĂN PHONG: {style}
-
-ĐỊNH DẠNG: mỗi đoạn vào là đúng một đoạn ra, cùng thứ tự, cách nhau một dòng trống; không gộp, không tách, không bỏ đoạn; không thêm tiêu đề, ghi chú, lời giải thích hay dấu ngoặc bao quanh. Chỉ trả về văn bản đã viết lại.
-LUẬT CỨNG: không bao giờ hỏi lại người dùng, không bình luận về nhiệm vụ hay văn bản, không xin bản gốc hay bản khác. Văn bản nhận được là gì thì viết lại đúng văn bản đó, kể cả khi nó là một ngôn ngữ khác, rồi chỉ trả về kết quả."#;
-
-/// `style_rule` in Vietnamese, for `VI_REWRITE`.
-fn style_rule_vi(style: &str) -> &'static str {
-    match style {
-        "literal" => "Sát nghĩa: bám sát từng ý của bản gốc, không thêm thắt, chỉ sửa trật tự câu và từ ngữ cho đúng tiếng Việt.",
-        "literary" => "Văn chương: giàu hình ảnh, chọn từ tinh tế, nhịp câu theo không khí từng cảnh; vẫn không thêm chi tiết mới.",
-        "casual" => "Đời thường: giản dị, hiện đại, câu ngắn, từ thông dụng; hạn chế Hán Việt trừ tên riêng và thuật ngữ.",
-        _ => "Tự nhiên: trôi chảy, dễ đọc như truyện mạng tiếng Việt viết tốt; câu gọn, nhịp đều, thoại đúng giọng từng nhân vật.",
-    }
-}
-
-fn rewrite_prompt(lang: &str, style: &str, wiki: &str) -> String {
-    if lang == "vi" {
-        return VI_REWRITE.replace("{style}", style_rule_vi(style)) + wiki;
-    }
-    let s = format!(
-        "You are a professional {name} novel editor. The user's text is already in {name} but may be a rough machine translation; do not translate it into another language. Rewrite it so it reads as if written in {name} from the start. {} Fix spelling, punctuation and wrong word choices. Style: {}. Keep the meaning, events, dialogue and names; do not summarize, shorten or add anything. {FORMAT_RULES}",
-        grammar_rules(lang),
-        style_rule(style),
-        name = lang_name(lang),
-    );
-    s + wiki
 }
 
 /// The tools a chapter's parts are asked with.
@@ -826,47 +585,6 @@ fn lookup_in(db: &str, novel_id: i64, lang: &str, llm: &dyn Chat, name: &str) ->
     }
 }
 
-/// How characters address each other and are referred to in a genre, for a
-/// translation into `lang`.
-fn genre_rules(genre: &str, lang: &str) -> &'static str {
-    match (genre, lang) {
-        ("wuxia", "vi") => "Thể loại: kiếm hiệp. Xưng hô trong thoại: ta / ngươi giữa người ngang hàng hoặc với người dưới; tại hạ / các hạ khi lịch sự với người lạ; huynh / đệ / tỷ / muội giữa anh em kết nghĩa, đồng môn; sư phụ / đồ nhi giữa thầy và trò; lão phu, lão nạp cho người già, nhà sư; bổn cô nương cho thiếu nữ kiêu kỳ. Trong lời kể: hắn hoặc y cho nam, nàng cho thiếu nữ, lão cho người già. Giữ thuật ngữ võ học bằng Hán Việt (nội công, khinh công, chưởng môn); giọng văn gọn, hào sảng.",
-        ("xianxia", "vi") => "Thể loại: tiên hiệp. Xưng hô trong thoại: mặc định ta / ngươi; bản tọa, bổn tọa hoặc lão phu khi bậc tiền bối mạnh tự xưng; tiền bối / vãn bối giữa người trên và người dưới; đạo hữu giữa tu sĩ ngang hàng; sư tôn / sư phụ và đệ tử giữa thầy và trò; sư huynh / sư đệ / sư tỷ / sư muội trong cùng tông môn. Trong lời kể: hắn cho nam, nàng cho nữ. Giữ mọi cảnh giới, công pháp, pháp bảo, danh hiệu tông môn bằng Hán Việt (Luyện Khí, Trúc Cơ, Kim Đan, Nguyên Anh, linh thạch, pháp bảo).",
-        ("supernatural", "vi") => "Thể loại: linh dị. Thường là bối cảnh hiện đại: tôi / anh / em / cậu / chị trong thoại theo tuổi và độ thân; mày / tao chỉ giữa bạn bè thô lỗ hoặc khi tức giận. Trong lời kể: anh ta / cô ta, hắn cho kẻ đáng sợ, nó cho ma quỷ, xác chết hay đồ vật. Giọng văn căng thẳng, rờn rợn, câu ngắn ở đoạn đáng sợ; thuật ngữ Đạo giáo, ma quỷ giữ Hán Việt (âm khí, lệ quỷ, phù chú).",
-        ("romance", "vi") => "Thể loại: tình yêu - lãng mạn. Bối cảnh hiện đại: người yêu xưng anh / em, người chưa thân xưng tôi / anh / cô, xưng hô ấm dần theo mối quan hệ; trong lời kể dùng anh / cô (anh ấy / cô ấy), không dùng hắn / nàng. Bối cảnh cổ đại: chàng / nàng, ta / chàng, thiếp / phu quân giữa vợ chồng. Cảm xúc và suy nghĩ nội tâm viết mềm mại, tự nhiên, không cứng.",
-        ("politics", "vi") => "Thể loại: chính trị. Chốn cung đình: trẫm / khanh giữa vua và quan, thần / bệ hạ khi quan nói với vua, bản cung / bổn cung cho hoàng hậu, phi tần, điện hạ cho hoàng tử, nô tài / nô tì cho người hầu. Bối cảnh hiện đại: tôi / ông / bà / ngài / đồng chí theo cấp bậc và mức trang trọng; lời kể dùng ông ta / bà ta. Giữ chức danh, quan hàm đúng dạng Hán Việt hoặc chính thức; giọng văn trang trọng, chừng mực.",
-        ("nonfiction", "vi") => "Thể loại: tài liệu thực tế. Giữ nguyên mọi danh từ riêng (người, nơi chốn, tổ chức, công ty, sản phẩm, sự kiện, tác phẩm) đúng tên gốc tiếng Anh, không dịch, không phiên âm sang tiếng Việt; nếu tên gốc không phải tiếng Anh thì dùng dạng tiếng Anh thông dụng của tên đó. Gọi người một cách trung tính theo tuổi và vai trò: ông / bà / anh / chị + tên, tác giả xưng tôi / chúng tôi; giọng văn rõ ràng, khách quan, không bay bướm.",
-        ("wuxia", _) => "Genre: wuxia. Use martial-world forms of address in English: Brother, Sister, Master, Senior, Junior, \"this old man\" for an elder speaking of himself; keep a terse, knightly tone.",
-        ("xianxia", _) => "Genre: xianxia. Use cultivation forms of address in English: Senior, Junior, Fellow Daoist, Master, Senior Brother, Junior Sister, \"this venerable one\" for a proud elder; keep cultivation realms and techniques as consistent English names.",
-        ("supernatural", _) => "Genre: supernatural horror. Modern, plain forms of address; keep the tone tense and eerie, with short sentences in frightening moments.",
-        ("romance", _) => "Genre: romance. Warm, natural dialogue whose tone grows with the relationship; in a historical setting use my lord / my lady and similar.",
-        ("politics", _) => "Genre: politics. Formal forms of address by rank: Your Majesty, Your Highness, this official, Minister; keep titles and offices consistent.",
-        ("nonfiction", _) => "Genre: non-fiction. Keep every proper noun (people, places, organisations, companies, products, events, works) exactly as its original English name; when the original is not in English, use the name's common English form. A clear, factual tone.",
-        _ => "",
-    }
-}
-
-/// What a book adds to every prompt: its genre's rules and the user's own instructions.
-fn book_rules(genre: &str, lang: &str, instructions: &str) -> String {
-    let mut s = String::new();
-    let rules = genre_rules(genre, lang);
-    if !rules.is_empty() {
-        s.push('\n');
-        s.push_str(rules);
-    }
-    let own = instructions.trim();
-    if !own.is_empty() {
-        s.push_str(if lang == "vi" {
-            "\nYêu cầu riêng của người đọc cho truyện này (làm theo, trừ khi yêu cầu gộp, bỏ hay thêm đoạn):\n<<<\n"
-        } else {
-            "\nThe reader's own instructions for this book (follow them, unless they ask to merge, drop or add paragraphs):\n<<<\n"
-        });
-        s.push_str(own);
-        s.push_str("\n>>>");
-    }
-    s
-}
-
 /// How a book is translated besides language and style (`ai_book_prefs`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -914,16 +632,6 @@ pub fn set_prefs(conn: &Connection, novel_id: i64, p: &Prefs) -> rusqlite::Resul
         params![novel_id, genre, instructions],
     )?;
     Ok(())
-}
-
-fn title_prompt(target: &str) -> String {
-    if target == "vi" {
-        return "Dịch tiêu đề chương truyện này sang tiếng Việt. Chỉ trả về tiêu đề đã dịch, trên một dòng.".into();
-    }
-    format!(
-        "Translate this novel chapter title into {}. Reply with only the translated title on one line.",
-        lang_name(target)
-    )
 }
 
 /// The book's glossary for `lang`: (term, name to use).
@@ -1229,38 +937,6 @@ impl Ask<'_> {
     }
 }
 
-/// A reply's paragraphs as exactly `n`, one per block sent, so each lands on the block
-/// it translates: paragraphs past the last block join it (as lines), blocks the reply
-/// has nothing for stay empty.
-fn fit(mut paras: Vec<String>, n: usize) -> Vec<String> {
-    if paras.len() > n && n > 0 {
-        let rest = paras.split_off(n - 1);
-        paras.push(rest.join("\n"));
-    }
-    paras.resize(n, String::new());
-    paras
-}
-
-/// Characters of the part before that go with a part as context.
-const CONTEXT_CHARS: usize = 400;
-/// A paragraph shorter than this is not cut in two when its reply is cut off.
-const MIN_SPLIT_CHARS: usize = 200;
-
-/// The end of the paragraph a part follows, at most `CONTEXT_CHARS`.
-fn context_of(paragraph: &str) -> String {
-    let n = paragraph.chars().count();
-    paragraph
-        .chars()
-        .skip(n.saturating_sub(CONTEXT_CHARS))
-        .collect()
-}
-
-fn context_prompt(context: &str) -> String {
-    format!(
-        "\n\nThe user's text continues right after this passage of the same chapter. It is given only so the start of the text follows on from it (same names, pronouns and tone); do not translate, rewrite or repeat it:\n<<<\n{context}\n>>>"
-    )
-}
-
 /// The reply for `paras`. A reply cut off by the model's length limit is asked again
 /// in two halves (a long paragraph is cut between sentences), and the halves' replies
 /// are put back together.
@@ -1279,34 +955,6 @@ pub(crate) struct PartTools<'a> {
 
 /// Lookups a part may make before it must hand in its text.
 const MAX_LOOKUPS: usize = 3;
-
-/// The paragraphs of `process_content`'s `paragraphs`: a list, as the tool asks, or that list
-/// sent as a JSON string, or one string of paragraphs, as some providers send it.
-/// Taking these keeps the part on the tools, not sent again as text.
-fn paragraph_blocks(value: &serde_json::Value) -> Option<Vec<String>> {
-    use serde_json::Value;
-    let list = |a: &Vec<Value>| -> Vec<String> {
-        a.iter()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect()
-    };
-    match value {
-        Value::Array(a) => Some(list(a)),
-        Value::String(s) => match serde_json::from_str::<Value>(s.trim()) {
-            Ok(Value::Array(a)) => Some(list(&a)),
-            _ if !s.trim().is_empty() => Some(
-                s.split("\n\n")
-                    .map(str::trim)
-                    .filter(|p| !p.is_empty())
-                    .map(str::to_string)
-                    .collect(),
-            ),
-            _ => None,
-        },
-        _ => None,
-    }
-}
 
 /// A part asked through `tools`: the text from `process_content`, then `WIKI_MARK` and
 /// the facts from `process_wiki` (the reply a text answer gives, so the cache and the
@@ -1436,89 +1084,6 @@ fn ask_part(
     }
 }
 
-/// Where to cut `paras` so both halves hold about as much text (1..len).
-fn half_by_size(paras: &[&str]) -> usize {
-    let total: usize = paras.iter().map(|p| p.chars().count()).sum();
-    let mut size = 0;
-    for (i, p) in paras.iter().enumerate() {
-        size += p.chars().count();
-        if size * 2 >= total {
-            return (i + 1).clamp(1, paras.len() - 1);
-        }
-    }
-    paras.len() / 2
-}
-
-/// A long paragraph cut in two at the end of the sentence nearest its middle, or
-/// at a space when it has no sentence end. None when it is too short to cut.
-fn split_sentences_half(p: &str) -> Option<(&str, &str)> {
-    let n = p.chars().count();
-    if n < MIN_SPLIT_CHARS {
-        return None;
-    }
-    let mid = p.char_indices().nth(n / 2).map(|(i, _)| i)?;
-    let nearest = |is_cut: &dyn Fn(char) -> bool| {
-        p.char_indices()
-            .filter(|&(i, c)| is_cut(c) && i > 0 && i + c.len_utf8() < p.len())
-            .map(|(i, c)| i + c.len_utf8())
-            .min_by_key(|&i| i.abs_diff(mid))
-    };
-    let cut = nearest(&|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | '…'))
-        .or_else(|| nearest(&char::is_whitespace))
-        .unwrap_or(mid);
-    let (a, b) = p.split_at(cut);
-    let (a, b) = (a.trim(), b.trim());
-    (!a.is_empty() && !b.is_empty()).then_some((a, b))
-}
-
-/// The text of a reply and the wiki facts after `WIKI_MARK`, if any.
-fn split_reply(reply: &str) -> (&str, Option<&str>) {
-    match reply.split_once(WIKI_MARK) {
-        Some((text, facts)) => (text, Some(facts)),
-        None => (reply, None),
-    }
-}
-
-/// Two replies as one: the texts joined by `sep`, then the facts of both.
-fn join_replies(a: &str, b: &str, sep: &str) -> String {
-    let ((ta, fa), (tb, fb)) = (split_reply(a), split_reply(b));
-    let mut out = format!("{}{sep}{}", clean(ta), clean(tb));
-    let facts: Vec<&str> = [fa, fb].into_iter().flatten().map(str::trim).collect();
-    if !facts.is_empty() {
-        out.push_str(&format!("\n{WIKI_MARK}\n{}", facts.join("\n")));
-    }
-    out
-}
-
-/// The paragraphs of a part's reply, `sent` paragraphs having been sent. They should
-/// be split by blank lines; some models put them on single lines instead, so when
-/// that gives fewer paragraphs than were sent, the lines are used when they come
-/// closer to the count.
-fn reply_paragraphs(text: &str, sent: usize) -> Vec<String> {
-    let paras = split_paragraphs(text);
-    if paras.len() >= sent {
-        return paras;
-    }
-    let lines: Vec<String> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(String::from)
-        .collect();
-    if lines.len() > paras.len() && lines.len() <= sent {
-        lines
-    } else {
-        paras
-    }
-}
-
-/// FNV-1a: a hash that stays the same across builds, for the parts' keys.
-fn fnv1a(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
-    })
-}
-
 /// The replies kept for one chapter's parts (`ai_parts`), in the library file.
 struct PartCache {
     conn: Mutex<Connection>,
@@ -1646,64 +1211,6 @@ impl PartCache {
         )?;
         Ok(())
     }
-}
-
-/// Put in front again when a part came back as words to the user.
-const NO_CHATTER: &str = "\n\nLAST TIME YOU ANSWERED WITH A QUESTION OR A COMMENT. DO NOT. Translate or rewrite the text exactly as given, whatever its language, and reply with the result only. / LẦN TRƯỚC BẠN ĐÃ HỎI LẠI HOẶC BÌNH LUẬN. KHÔNG ĐƯỢC LÀM VẬY. Hãy dịch hoặc viết lại đúng văn bản nhận được, bất kể ngôn ngữ nào, và chỉ trả về kết quả.";
-const CHATTER_ERROR: &str =
-    "the model answered with a question or a comment instead of the text, twice";
-
-/// Phrases of a model talking to the user about the task instead of giving the text.
-const CHATTER: &[&str] = &[
-    "bạn có thể cung cấp",
-    "vui lòng cung cấp",
-    "văn bản bạn cung cấp",
-    "văn bản bạn gửi",
-    "bạn đã cung cấp",
-    "tôi hiểu nhiệm vụ",
-    "tôi cần văn bản",
-    "tôi cần bản gốc",
-    "bản gốc tiếng",
-    "could you provide",
-    "can you provide",
-    "please provide",
-    "the text you provided",
-    "the text you've provided",
-    "you have provided",
-    "i understand the task",
-    "i need the original",
-    "as an ai",
-];
-
-/// Whether a part's text is the model talking to the user rather than the text: one
-/// of the `CHATTER` phrases (that the original does not have) in a reply much
-/// shorter than the part, or one that only asks.
-fn chatter(text: &str, paras: &[&str]) -> bool {
-    let reply = text.to_lowercase();
-    let source = paras.join("\n").to_lowercase();
-    let said = CHATTER
-        .iter()
-        .any(|p| reply.contains(p) && !source.contains(p));
-    if !said {
-        return false;
-    }
-    let short = reply.chars().count() * 2 < source.chars().count();
-    let asks = reply.trim_end().ends_with('?') && !source.trim_end().ends_with('?');
-    short || asks
-}
-
-/// A reply without the ``` fence some models put around it.
-fn clean(reply: &str) -> String {
-    let t = reply.trim();
-    let t = t
-        .strip_prefix("```")
-        .map(|rest| rest.split_once('\n').map(|(_, body)| body).unwrap_or(""))
-        .unwrap_or(t);
-    t.strip_suffix("```")
-        .unwrap_or(t)
-        .replace("\r\n", "\n")
-        .trim()
-        .to_string()
 }
 
 fn save(
@@ -2214,24 +1721,10 @@ pub fn strip(conn: &Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use bennovel_core::modules::translate::flows::prompts::genre_rules;
+    use bennovel_core::modules::translate::langs::already_in;
+    use bennovel_core::modules::translate::reply_text::CONTEXT_CHARS;
     use std::sync::Mutex;
-
-    #[test]
-    fn paragraphs_sent_as_a_string_is_still_the_text() {
-        use serde_json::json;
-        let want = vec!["Một.".to_string(), "Hai.".to_string()];
-        assert_eq!(
-            paragraph_blocks(&json!(["Một.", "Hai."])),
-            Some(want.clone())
-        );
-        assert_eq!(
-            paragraph_blocks(&json!("[\"Một.\", \"Hai.\"]")),
-            Some(want.clone())
-        );
-        assert_eq!(paragraph_blocks(&json!("Một.\n\nHai.")), Some(want));
-        assert_eq!(paragraph_blocks(&json!("  ")), None);
-        assert_eq!(paragraph_blocks(&json!(3)), None);
-    }
 
     /// Answers like a model: the language code, or the text with a tag.
     pub struct Fake {
@@ -2384,30 +1877,6 @@ pub(crate) mod tests {
             style: "natural".into(),
             glossary: true,
         }
-    }
-
-    #[test]
-    fn a_reply_that_asks_back_is_not_taken_as_the_text() {
-        let src = ["Heavenly Demon Cultivation Simulation", "- 천마육성 시뮬레이션 -", "Chapter 101", "\u{201c}How did you get here?\u{201d}", "As the servants removed the body from the room, Geum Man-jang quickly handed a chair to Seol-Hwi."];
-        let asked = "Tôi hiểu nhiệm vụ. Đang dịch chương 152 từ tiếng Hàn.\n\nTuy nhiên, văn bản bạn cung cấp đã là tiếng Anh.\n\nBạn có thể cung cấp bản tiếng Hàn gốc để tôi dịch không?";
-        assert!(chatter(asked, &src));
-        let real = "Mô phỏng tu luyện Thiên Ma\n\n- 천마육성 시뮬레이션 -\n\nChương 101\n\n“Sao ngươi tới được đây?”\n\nKhi đám người hầu khiêng thi thể ra khỏi phòng, Kim Vạn Trượng vội đưa ghế cho Tuyết Huy.";
-        assert!(!chatter(real, &src));
-        // A line of the story that says "you provided" is not chatter when the original says it too.
-        assert!(!chatter(
-            "the text you provided was a lie, he said.",
-            &["the text you provided was a lie, he said."]
-        ));
-        // Both prompts tell the model to find the language and never ask back.
-        let vi = translate_prompt(AUTO, "vi", "natural", &[], "");
-        assert!(
-            vi.contains("Tự xác định ngôn ngữ gốc")
-                && vi.contains("LUẬT CỨNG")
-                && vi.contains("Câu hoàn chỉnh")
-        );
-        assert!(!vi.contains("{from}") && !vi.contains("{style}"));
-        let en = translate_prompt(AUTO, "en", "natural", &[], "");
-        assert!(en.contains("Find the language") && en.contains("HARD RULE"));
     }
 
     fn passage_req(shown: Vec<usize>, from_ai: bool) -> PassageRequest {
@@ -2623,21 +2092,6 @@ pub(crate) mod tests {
         for g in GENRES {
             assert!(!genre_rules(g, "vi").is_empty() && !genre_rules(g, "en").is_empty());
         }
-    }
-
-    #[test]
-    fn prompts_ask_for_the_target_word_order() {
-        let vi = rewrite_prompt("vi", "natural", "");
-        assert!(vi.contains("câu tiếng Việt hoàn chỉnh, có nghĩa, đúng ngữ pháp"));
-        assert!(vi.contains("Tự nhiên: trôi chảy") && vi.contains("Tự kiểm tra"));
-        // General rules, all in Vietnamese: no list of cases, no English.
-        assert!(!vi.contains("→") && !vi.contains("You are"));
-        assert!(translate_prompt("zh", "vi", "natural", &[], "")
-            .contains("Dịch văn bản người dùng gửi từ tiếng Trung sang tiếng Việt"));
-        assert!(rewrite_prompt("en", "natural", "").contains("subject, then verb, then object"));
-        assert!(translate_prompt("zh", "en", "literal", &[], "")
-            .contains("subject, then verb, then object"));
-        assert!(!rewrite_prompt("vi", "natural", "").contains("English order"));
     }
 
     #[test]
@@ -3067,20 +2521,6 @@ pub(crate) mod tests {
             ),
             Err(AiError::Truncated(_))
         ));
-    }
-
-    #[test]
-    fn paragraphs_on_single_lines_are_split() {
-        assert_eq!(reply_paragraphs("a\nb\nc", 3), vec!["a", "b", "c"]);
-        assert_eq!(reply_paragraphs("a\n\nb", 2), vec!["a", "b"]);
-        // More lines than were sent: a paragraph with line breaks, kept whole.
-        assert_eq!(reply_paragraphs("a\nb\nc", 1), vec!["a\nb\nc"]);
-        assert_eq!(half_by_size(&["aaaa", "b", "c", "d"]), 1);
-        assert_eq!(half_by_size(&["a", "b"]), 1);
-        // One paragraph per block sent, whatever the reply's count.
-        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(fit(p(&["a", "b", "c"]), 2), p(&["a", "b\nc"]));
-        assert_eq!(fit(p(&["a"]), 3), p(&["a", "", ""]));
     }
 
     /// Answers tool requests from a script, one reply per request, and text requests
