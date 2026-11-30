@@ -464,11 +464,6 @@ fn raws_close(a: &Entry, b: &Entry) -> bool {
     raws_of(a).any(|x| raws_of(b).any(|y| raw_close(x, y) || !latin_pair(x, y)))
 }
 
-/// `raws_close` for auto merge (wiki.rs `merge_near`).
-pub(crate) fn raws_close_entries(a: &Entry, b: &Entry) -> bool {
-    raws_close(a, b)
-}
-
 /// Whether two names are both in Latin letters (so `raw_close` can judge them).
 fn latin_pair(a: &str, b: &str) -> bool {
     let latin = |s: &str| matches!(super::detect_lang(s), "en" | "vi");

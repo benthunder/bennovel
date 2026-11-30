@@ -156,6 +156,9 @@ struct Flow {
     /// The proper nouns the chapter names and what the wiki knows of them (recall), put
     /// in each part's prompt.
     recall: super::wiki::Recall,
+    /// The rows of the user's global wiki the chapter names (global_wiki.rs, recall).
+    #[serde(default)]
+    global: super::global_wiki::Hits,
     /// The book's genre (`GENRES`, or '') and the user's own extra instructions.
     genre: String,
     instructions: String,
@@ -221,6 +224,7 @@ pub fn run_with(
         terms,
         genre_terms,
         recall: super::wiki::Recall::default(),
+        global: super::global_wiki::Hits::default(),
         genre,
         instructions,
         cast,
@@ -315,13 +319,16 @@ fn graph(
                 let r = (|| {
                     let conn = super::db::open(std::path::Path::new(&f.db))?;
                     super::wiki::index_names(&conn, None, f.req.novel_id, &f.req.lang)?;
+                    let text = f.paragraphs.join("\n\n");
                     f.recall = super::wiki::recall(
                         &conn,
                         Some(llm.as_ref()),
                         f.req.novel_id,
-                        &f.paragraphs.join("\n\n"),
+                        &text,
                         &f.req.lang,
                     )?;
+                    f.global = global_recall(&conn, f.req.novel_id, &text, &f.req.lang)?;
+                    f.genre_terms = std::mem::take(&mut f.genre_terms).without(&f.global.pairs());
                     Ok(f)
                 })();
                 step(&failed, r)
@@ -353,8 +360,9 @@ fn graph(
                         super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &f.genre);
                     let system = |part: &str| {
                         format!(
-                            "{system}{}{}{}",
+                            "{system}{}{}{}{}",
                             f.genre_terms.prompt(part),
+                            f.global.prompt(part),
                             part_recall(&f, part),
                             f.cast.prompt(part)
                         )
@@ -410,8 +418,9 @@ fn graph(
                         super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &f.genre);
                     let system = |part: &str| {
                         format!(
-                            "{system}{}{}{}",
+                            "{system}{}{}{}{}",
                             f.genre_terms.prompt(part),
+                            f.global.prompt(part),
                             part_recall(&f, part),
                             f.cast.prompt(part)
                         )
@@ -832,6 +841,18 @@ fn part_tools_for<'a>(
         keep,
         off: AtomicBool::new(false),
     }
+}
+
+/// The vector search of the user's global wiki for a text of a book (global_wiki.rs),
+/// in the book's source language (`wiki::book_src`).
+fn global_recall(
+    conn: &Connection,
+    novel_id: i64,
+    text: &str,
+    lang: &str,
+) -> rusqlite::Result<super::global_wiki::Hits> {
+    let src = super::wiki::book_src(conn, novel_id)?;
+    super::global_wiki::hits(conn, text, &src, lang)
 }
 
 /// The names part of a part's prompt: the wiki looked up again just before the part is
@@ -2121,6 +2142,7 @@ pub fn passage(
         instructions,
         cast,
         recall: super::wiki::Recall::default(),
+        global: super::global_wiki::Hits::default(),
         out: Vec::new(),
         saved: false,
     };
@@ -2170,6 +2192,8 @@ struct PassageFlow {
     instructions: String,
     cast: super::cast::Cast,
     recall: super::wiki::Recall,
+    #[serde(default)]
+    global: super::global_wiki::Hits,
     out: Vec<String>,
     saved: bool,
 }
@@ -2205,13 +2229,11 @@ fn passage_graph(
                 let r = (|| {
                     let conn = super::db::open(std::path::Path::new(&f.db))?;
                     super::wiki::index_names(&conn, None, f.req.novel_id, &f.req.lang)?;
-                    f.recall = super::wiki::recall(
-                        &conn,
-                        None,
-                        f.req.novel_id,
-                        &f.paras.join("\n\n"),
-                        &f.req.lang,
-                    )?;
+                    let text = f.paras.join("\n\n");
+                    f.recall =
+                        super::wiki::recall(&conn, None, f.req.novel_id, &text, &f.req.lang)?;
+                    f.global = global_recall(&conn, f.req.novel_id, &text, &f.req.lang)?;
+                    f.genre_terms = std::mem::take(&mut f.genre_terms).without(&f.global.pairs());
                     Ok(f)
                 })();
                 step(&failed, r)
@@ -2256,8 +2278,9 @@ fn translate_passage(f: &mut PassageFlow, llm: &dyn Chat) -> Result<(), AiError>
         + &book_rules(&f.genre, &f.req.lang, &f.instructions);
     let prompt = |part: &str| {
         let mut s = format!(
-            "{base}{}{}{}",
+            "{base}{}{}{}{}",
             f.genre_terms.prompt(part),
+            f.global.prompt(part),
             f.recall.prompt(part),
             f.cast.prompt(part)
         );

@@ -772,6 +772,25 @@ fn set_error(conn: &Connection, novel_id: i64, error: Option<&str>) -> rusqlite:
 /// The entry named `name` (or with it as an alias), removed ones too, with its row id
 /// and whether it was removed. A live entry wins over a removed one: a name merged into
 /// another entry (`merge`) is that entry's alias now.
+/// The language a book's original names are written in, as SQL on novel id `?1`-style
+/// parameter `{p}`: the one the LLM found, else the import's (`lang_source`).
+fn book_src_sql(p: &str) -> String {
+    format!(
+        "coalesce((select case when a.source_lang is null or a.source_lang in ('', 'auto')
+                   then n.original_lang else a.source_lang end
+                   from novels n left join ai_books a on a.novel_id = n.id where n.id = {p}), '')"
+    )
+}
+
+/// The language a book's original names are written in (`lang_source`).
+pub fn book_src(conn: &Connection, novel_id: i64) -> rusqlite::Result<String> {
+    conn.query_row(&format!("select {}", book_src_sql("?1")), [novel_id], |r| {
+        r.get(0)
+    })
+}
+
+/// The entry named `name` (its own name or an alias) in the book's source language:
+/// source and lang_source match, whatever the translated name.
 fn find(
     conn: &Connection,
     novel_id: i64,
@@ -781,7 +800,9 @@ fn find(
         &format!(
             "select {ENTRY_COLS}, e.id, e.deleted from wiki_entries e where e.novel_id = ?1 and (
                e.name = ?2 or exists (select 1 from json_each(e.aliases) a where a.value = ?2))
-             order by e.deleted, e.name = ?2 desc limit 1"
+               and (e.lang_source = '' or e.lang_source = {src})
+             order by e.deleted, e.name = ?2 desc limit 1",
+            src = book_src_sql("?1")
         ),
         params![novel_id, name.trim()],
         |r| Ok((r.get(AFTER)?, entry_row(r)?, r.get::<_, bool>(AFTER + 1)?)),
@@ -912,9 +933,12 @@ fn insert_entry(
     let uid = new_uid(conn)?;
     let aliases = kept_aliases(f.aliases, f.name, f.names, &[]);
     conn.execute(
-        "insert into wiki_entries (uid, novel_id, kind, name, names, aliases, summaries, rank,
-           first_chapter, source, updated_at, meta)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        &format!(
+            "insert into wiki_entries (uid, novel_id, kind, name, names, aliases, summaries, rank,
+               first_chapter, source, updated_at, meta, lang_source)
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, {})",
+            book_src_sql("?2")
+        ),
         params![
             uid,
             novel_id,
@@ -1809,12 +1833,13 @@ pub(crate) fn chapter_heading(name: &str) -> bool {
 }
 
 /// The live entry an AI item stands for when its own name is new: one that has any of
-/// its aliases as name or alias ("bé áo xanh" listed with the name of a known girl), or
-/// the same name in `lang`.
+/// its aliases as name or alias ("bé áo xanh" listed with the name of a known girl).
+/// Only the source side decides (source and lang_source, `find`): a translated name
+/// shared with another entry never makes them one.
 fn find_same(
     conn: &Connection,
     novel_id: i64,
-    lang: &str,
+    _lang: &str,
     item: &AiEntry,
 ) -> rusqlite::Result<Option<(i64, Entry, bool)>> {
     let full = [item.name.as_str(), item.translated.as_str()];
@@ -1831,20 +1856,7 @@ fn find_same(
             return Ok(Some(found));
         }
     }
-    let translated = item.translated.trim();
-    if translated.is_empty() {
-        return Ok(None);
-    }
-    conn.query_row(
-        &format!(
-            "select {ENTRY_COLS}, e.id, e.deleted from wiki_entries e
-             where e.novel_id = ?1 and e.deleted = 0 and json_extract(e.names, '$.' || ?2) = ?3
-             order by e.id limit 1"
-        ),
-        params![novel_id, lang, translated],
-        |r| Ok((r.get(AFTER)?, entry_row(r)?, r.get::<_, bool>(AFTER + 1)?)),
-    )
-    .optional()
+    Ok(None)
 }
 
 /// Adds what the AI found about an entry: a new entry, or the new facts of a known one.
@@ -2094,7 +2106,7 @@ fn head(text: &str, chars: usize) -> String {
 
 /// What the vectors are made with: letter trigrams on the device (`genre_terms::embed`),
 /// no embedding model. Rows made another way are made again.
-const VEC_MODEL: &str = "trigram-256";
+const VEC_MODEL: &str = "trigram-256-source";
 /// Two names closer than this (cosine distance) may be the same entity…
 const NEAR: f64 = 0.35;
 /// …and closer than this they are, whatever else.
@@ -2104,14 +2116,10 @@ fn to_blob(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|f| f.to_le_bytes()).collect()
 }
 
-/// What a name is embedded as: the raw name and the translated one (the kind is
-/// compared on its own).
-fn embed_text(raw: &str, translated: &str) -> String {
-    if translated.is_empty() || translated == raw {
-        raw.to_string()
-    } else {
-        format!("{raw} {translated}")
-    }
+/// What a name is embedded as: its source (the raw name) only. The translated name
+/// (dest) never makes two names close.
+fn embed_text(raw: &str, _translated: &str) -> String {
+    raw.to_string()
 }
 
 /// One proper noun of the vector table.
@@ -2152,17 +2160,21 @@ pub fn index_names(
     let tx = conn.unchecked_transaction()?;
     {
         let mut up = tx.prepare(
-            "insert into wiki_names (novel_id, raw, lang, translated, kind, entry_uid, updated_at, meta)
-             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "insert into wiki_names (novel_id, raw, lang, translated, kind, entry_uid, updated_at, meta,
+               lang_source)
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+               coalesce((select lang_source from wiki_entries where uid = ?6), ''))
              on conflict (novel_id, raw, lang) do update set
                translated = excluded.translated, kind = excluded.kind, entry_uid = excluded.entry_uid,
                updated_at = excluded.updated_at, meta = excluded.meta,
+               lang_source = excluded.lang_source,
                embedding = case when wiki_names.translated = excluded.translated
                  and wiki_names.kind = excluded.kind then wiki_names.embedding end,
                model = case when wiki_names.translated = excluded.translated
                  and wiki_names.kind = excluded.kind then wiki_names.model end
              where wiki_names.translated <> excluded.translated or wiki_names.kind <> excluded.kind
-               or wiki_names.entry_uid <> excluded.entry_uid or wiki_names.meta <> excluded.meta",
+               or wiki_names.entry_uid <> excluded.entry_uid or wiki_names.meta <> excluded.meta
+               or wiki_names.lang_source <> excluded.lang_source",
         )?;
         for (raw, translated, kind, uid, meta) in &keep {
             up.execute(params![
@@ -2199,7 +2211,75 @@ pub fn index_names(
         )?;
         done += 1;
     }
+    index_relations(conn, novel_id)?;
     Ok(done)
+}
+
+/// What a relation is embedded as: both ends' source names, its type and its note.
+fn relation_text(from: &str, kind: &str, to: &str, note: &str) -> String {
+    format!("{from} {kind} {to} {note}")
+}
+
+/// Gives the book's relations without a vector yet one (`novel_wiki_relation`), made on
+/// the device like the names' (`VEC_MODEL`). A relation edited since loses its vector
+/// (`relate`, `merge` write the row again) only when its words change here.
+fn index_relations(conn: &Connection, novel_id: i64) -> rusqlite::Result<usize> {
+    let mut stmt = conn.prepare(
+        "select r.id, a.name, r.kind, b.name, r.note from wiki_relations r
+         join wiki_entries a on a.uid = r.from_uid join wiki_entries b on b.uid = r.to_uid
+         where r.novel_id = ?1 and r.deleted = 0 and (r.embedding is null or r.model is not ?2)",
+    )?;
+    let todo: Vec<(i64, String)> = stmt
+        .query_map(params![novel_id, VEC_MODEL], |r| {
+            Ok((
+                r.get(0)?,
+                relation_text(
+                    &r.get::<_, String>(1)?,
+                    &r.get::<_, String>(2)?,
+                    &r.get::<_, String>(3)?,
+                    &r.get::<_, String>(4)?,
+                ),
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, text) in &todo {
+        conn.execute(
+            "update wiki_relations set embedding = ?2, model = ?3 where id = ?1",
+            params![id, to_blob(&super::genre_terms::embed(text)), VEC_MODEL],
+        )?;
+    }
+    Ok(todo.len())
+}
+
+/// The book's relations nearest `query` in the vector space (`novel_wiki_relation`),
+/// closer than `FIND`: (from source, type, to source, note).
+pub fn near_relations(
+    conn: &Connection,
+    novel_id: i64,
+    query: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<(String, String, String, String)>> {
+    let v = to_blob(&super::genre_terms::embed(query));
+    let mut stmt = conn.prepare(
+        "select source, type, dest, extra_info, vec_distance_cosine(embedding, ?2) as d
+         from novel_wiki_relation
+         where novel_id = ?1 and model = ?3 and embedding is not null
+           and length(embedding) = length(?2)
+         order by d limit ?4",
+    )?;
+    let rows = stmt
+        .query_map(params![novel_id, v, VEC_MODEL, limit as i64], |r| {
+            Ok((
+                (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?),
+                r.get::<_, f64>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, d)| *d < FIND * 2.0)
+        .map(|(r, _)| r)
+        .collect())
 }
 
 /// The rows of the book's vector table for `lang` whose raw name `text` has (as a whole
@@ -2235,17 +2315,6 @@ pub fn names_in(
     Ok(found.into_iter().map(|(_, n)| n).collect())
 }
 
-/// Whether two names may be one entity written two ways: one holds the other, or they
-/// share their translation.
-fn alike(a: &Name, b: &Name) -> bool {
-    let (ra, rb) = (a.raw.to_lowercase(), b.raw.to_lowercase());
-    let (ta, tb) = (a.translated.to_lowercase(), b.translated.to_lowercase());
-    ra.contains(&rb)
-        || rb.contains(&ra)
-        || (!ta.is_empty() && ta == tb)
-        || (!ta.is_empty() && !tb.is_empty() && (ta.contains(&tb) || tb.contains(&ta)))
-}
-
 /// Merges the book's entries whose names land together in the vector table: the same
 /// kind, closer than `SAME`, or closer than `NEAR` and `alike` with originals that are
 /// close too (a near translation of two different originals is two people). Many into
@@ -2260,6 +2329,8 @@ pub fn merge_near(conn: &Connection, novel_id: i64, lang: &str) -> rusqlite::Res
          from wiki_names a join wiki_names b
            on b.novel_id = a.novel_id and b.lang = a.lang and b.kind = a.kind
               and b.entry_uid > a.entry_uid and b.model = a.model
+              -- One entry only when source and lang_source match.
+              and b.lang_source = a.lang_source
               -- Two levels of different ladders are never one.
               and (coalesce(json_extract(a.meta, '$.system'), '') = ''
                    or coalesce(json_extract(b.meta, '$.system'), '') = ''
@@ -2296,7 +2367,9 @@ pub fn merge_near(conn: &Connection, novel_id: i64, lang: &str) -> rusqlite::Res
     }
     let mut live: HashMap<String, Entry> = HashMap::new();
     for (a, b, d) in pairs {
-        if d >= SAME && !alike(&a, &b) {
+        // The source decides alone: the same original name (folded: case, marks and
+        // hyphens), never a translated name nor a merely near original.
+        if d >= SAME {
             continue;
         }
         if a.entry_uid == b.entry_uid
@@ -2315,13 +2388,6 @@ pub fn merge_near(conn: &Connection, novel_id: i64, lang: &str) -> rusqlite::Res
             continue;
         }
         if ea.source == "user" && eb.source == "user" {
-            continue;
-        }
-        // Only close (not the same), and alike by the translation alone: a near
-        // translation of two different originals is two people.
-        let (ra, rb) = (a.raw.to_lowercase(), b.raw.to_lowercase());
-        let raw_holds = ra.contains(&rb) || rb.contains(&ra);
-        if d >= SAME && !raw_holds && !super::smart_merge::raws_close_entries(&ea, &eb) {
             continue;
         }
         let (ra, rb) = (root(&mut parent, &ea.uid), root(&mut parent, &eb.uid));
@@ -2925,6 +2991,15 @@ pub fn lookup(
                 }
             }
         }
+    }
+    if found.is_empty() {
+        // No entry under that name: the relations whose words are nearest it in the
+        // vector space (`novel_wiki_relation`) say who or what it may be.
+        let near: Vec<Value> = near_relations(conn, novel_id, q, 5)?
+            .into_iter()
+            .map(|(from, kind, to, note)| json!({ "relation": format!("{from} {kind} {to}"), "note": note }))
+            .collect();
+        return Ok(json!(near));
     }
     let rels = relations(conn, novel_id)?;
     let name_of = |uid: &str| -> rusqlite::Result<String> {
@@ -4036,17 +4111,31 @@ pub fn merge_attached(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(
         "
         insert into main.wiki_entries (uid, novel_id, kind, name, names, aliases, summaries,
-            rank, first_chapter, source, deleted, updated_at)
+            rank, first_chapter, source, deleted, updated_at, lang_source)
           select e.uid, m.id, e.kind, e.name, e.names, e.aliases, e.summaries,
-            e.rank, e.first_chapter, e.source, e.deleted, e.updated_at
+            e.rank, e.first_chapter, e.source, e.deleted, e.updated_at, e.lang_source
           from r.wiki_entries e join r.novels rn on rn.id = e.novel_id
           join main.novels m on m.book_key = rn.book_key
           where not exists (select 1 from main.wiki_entries x
                             where x.novel_id = m.id and x.name = e.name and x.uid <> e.uid)
           on conflict (uid) do update set kind = excluded.kind, name = excluded.name,
             names = excluded.names, aliases = excluded.aliases, summaries = excluded.summaries,
-            rank = excluded.rank, source = excluded.source, deleted = excluded.deleted, updated_at = excluded.updated_at
+            rank = excluded.rank, source = excluded.source, deleted = excluded.deleted, updated_at = excluded.updated_at,
+            lang_source = excluded.lang_source
           where excluded.updated_at > wiki_entries.updated_at;
+
+        insert into main.global_wiki (uid, source, dest, lang_source, lang_dest, type, extra_info,
+            deleted, updated_at)
+          select g.uid, g.source, g.dest, g.lang_source, g.lang_dest, g.type, g.extra_info,
+            g.deleted, g.updated_at from r.global_wiki g
+          where not exists (select 1 from main.global_wiki x where x.source = g.source
+                            and x.lang_source = g.lang_source and x.lang_dest = g.lang_dest
+                            and x.uid <> g.uid)
+          on conflict (uid) do update set source = excluded.source, dest = excluded.dest,
+            lang_source = excluded.lang_source, lang_dest = excluded.lang_dest, type = excluded.type,
+            extra_info = excluded.extra_info, deleted = excluded.deleted,
+            updated_at = excluded.updated_at, embedding = null, model = null
+          where excluded.updated_at > global_wiki.updated_at;
 
         insert into main.wiki_relations (uid, novel_id, from_uid, to_uid, kind, labels, note,
             first_chapter, deleted, updated_at)
@@ -4521,16 +4610,10 @@ mod tests {
             level("Nhất Phẩm", "Luyện đan sư"),
         )
         .unwrap();
-        // Names that land together and hold one another: the one of the same ladder
-        // merges, the other ladder's stays apart.
-        upsert_ai(
-            &conn,
-            novel,
-            "vi",
-            Some(2),
-            level("Nhất Phẩm Võ Giả", "Võ giả"),
-        )
-        .unwrap();
+        // The same source written another way (a hyphen): the one of the same ladder
+        // merges, the other ladder's stays apart, and a name that only holds it
+        // ("Nhất Phẩm Đan") is another source.
+        upsert_ai(&conn, novel, "vi", Some(2), level("Nhất-Phẩm", "Võ giả")).unwrap();
         upsert_ai(
             &conn,
             novel,
@@ -4539,11 +4622,20 @@ mod tests {
             level("Nhất Phẩm Đan", "Luyện đan sư"),
         )
         .unwrap();
+        upsert_ai(
+            &conn,
+            novel,
+            "vi",
+            Some(4),
+            level("Nhất  Phẩm", "Luyện đan sư"),
+        )
+        .unwrap();
         let llm = Embedder(Mutex::new(0));
         index_names(&conn, Some(&llm), novel, "vi").unwrap();
+        assert_eq!(load(&conn, novel).unwrap().entries.len(), 4);
         assert_eq!(merge_near(&conn, novel, "vi").unwrap(), 1);
         let w = load(&conn, novel).unwrap();
-        assert_eq!(w.entries.len(), 2);
+        assert_eq!(w.entries.len(), 3);
         assert!(w
             .entries
             .iter()
@@ -4605,7 +4697,8 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(again, girl);
-        // The same translated name is the same entry too.
+        // The same translated name (dest) with another source is another entry: only
+        // source and lang_source make two names one.
         let third = upsert_ai(
             &conn,
             novel,
@@ -4615,10 +4708,11 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(third, girl);
+        assert_ne!(third, girl);
         let w = load(&conn, novel).unwrap();
-        assert_eq!(w.entries.len(), 1);
-        assert_eq!(w.entries[0].aliases, vec!["Bé Áo Xanh", "青檀"]);
+        assert_eq!(w.entries.len(), 2);
+        let first = w.entries.iter().find(|e| e.uid == girl).unwrap();
+        assert_eq!(first.aliases, vec!["Bé Áo Xanh"]);
     }
 
     #[test]
@@ -5118,21 +5212,109 @@ mod tests {
         assert_eq!(index_names(&conn, Some(&llm), novel, "vi").unwrap(), 4);
         // Embedded once: nothing more to do.
         assert_eq!(index_names(&conn, Some(&llm), novel, "vi").unwrap(), 0);
+        // A longer name that holds his is another source: not merged, whatever its
+        // translation (only source and lang_source decide).
+        assert_eq!(merge_near(&conn, novel, "vi").unwrap(), 0);
+        assert_eq!(load(&conn, novel).unwrap().entries.len(), 4);
+        // The same source written another way (a hyphen, case) is one entry.
+        let seol = upsert_ai(
+            &conn,
+            novel,
+            "vi",
+            Some(1),
+            ai("Seol-Hwi", "character", "Tuyết Huy", &[]),
+        )
+        .unwrap()
+        .unwrap();
+        upsert_ai(
+            &conn,
+            novel,
+            "vi",
+            Some(5),
+            ai("Seol Hwi", "character", "Tuyết Hui", &[]),
+        )
+        .unwrap()
+        .unwrap();
+        index_names(&conn, Some(&llm), novel, "vi").unwrap();
         assert_eq!(merge_near(&conn, novel, "vi").unwrap(), 1);
         let w = load(&conn, novel).unwrap();
-        assert_eq!(w.entries.len(), 3);
-        let lin = w.entries.iter().find(|e| e.uid == a).unwrap();
-        assert_eq!(lin.aliases, vec!["林动哥"]);
+        assert_eq!(w.entries.len(), 5);
+        let kept = w.entries.iter().find(|e| e.uid == seol).unwrap();
+        assert_eq!(kept.aliases, vec!["Seol Hwi"]);
+        assert!(w.entries.iter().any(|e| e.uid == a));
         // The vector table follows the merge.
         index_names(&conn, Some(&llm), novel, "vi").unwrap();
         let rows: i64 = conn
             .query_row(
                 "select count(*) from wiki_names where entry_uid = ?1",
-                [&a],
+                [&seol],
                 |r| r.get(0),
             )
             .unwrap();
         assert_eq!(rows, 2);
+    }
+
+    #[test]
+    fn entries_keep_the_books_source_language_and_relations_get_vectors() {
+        let (conn, novel) = book("lang-source");
+        let a = upsert_ai(
+            &conn,
+            novel,
+            "vi",
+            Some(1),
+            ai("Baek Ho", "character", "Bạch Hổ", &[]),
+        )
+        .unwrap()
+        .unwrap();
+        let b = upsert_ai(
+            &conn,
+            novel,
+            "vi",
+            Some(1),
+            ai("Seol-Hwi", "character", "Tuyết Huy", &[]),
+        )
+        .unwrap()
+        .unwrap();
+        let src: String = conn
+            .query_row(
+                "select lang_source from wiki_entries where uid = ?1",
+                [&a],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(src, "en");
+        relate_ai(
+            &conn,
+            novel,
+            "vi",
+            Some(1),
+            &AiRelation {
+                from: "Baek Ho".into(),
+                to: "Seol-Hwi".into(),
+                relation: "master_of".into(),
+                note: "Dạy võ cho hắn.".into(),
+            },
+        )
+        .unwrap();
+        index_names(&conn, None, novel, "vi").unwrap();
+        let (dest, ls, ld): (String, String, String) = conn
+            .query_row(
+                "select dest, lang_source, lang_dest from novel_wiki where entry_uid = ?1",
+                [&b],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (dest.as_str(), ls.as_str(), ld.as_str()),
+            ("Tuyết Huy", "en", "vi")
+        );
+        let near = near_relations(&conn, novel, "Baek Ho master_of Seol-Hwi", 3).unwrap();
+        assert_eq!(near.len(), 1);
+        assert_eq!(near[0].0, "Baek Ho");
+        // Words far from every relation find none.
+        assert!(near_relations(&conn, novel, "quán trọ bên sông", 3)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

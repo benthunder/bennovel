@@ -182,14 +182,17 @@ pub fn contexts(
         "select s.chapter_id, s.position, s.content,
            (select count(*) from chapters x where x.novel_id = c.novel_id and x.number <= c.number)
          from segments s join chapters c on c.id = s.chapter_id
-         where c.novel_id = ?1 and s.style = '' and s.type = 'text' and instr(s.content, ?2) > 0
+         where c.novel_id = ?1 and s.style = '' and s.type = 'text'
+           and (instr(s.content, ?2) > 0 or instr(replace(replace(replace(replace(lower(s.content),
+             '-', ''), ' ', ''), '_', ''), '·', ''), ?5) > 0)
          order by s.chapter_id <> coalesce(?3, -1), c.number, s.position limit ?4"
     } else {
         "select s.chapter_id, s.position, s.content,
            (select count(*) from chapters x where x.novel_id = c.novel_id and x.number <= c.number)
          from segments s join chapters c on c.id = s.chapter_id
          where c.novel_id = ?1 and s.lang = 'vi' and s.style <> '' and s.type = 'text'
-           and instr(s.content, ?2) > 0
+           and (instr(s.content, ?2) > 0 or instr(replace(replace(replace(replace(lower(s.content),
+             '-', ''), ' ', ''), '_', ''), '·', ''), ?5) > 0)
          order by s.chapter_id <> coalesce(?3, -1), c.number, s.position limit ?4"
     };
     let mut stmt = conn.prepare(sql)?;
@@ -199,9 +202,10 @@ pub fn contexts(
             continue;
         }
         let rows: Vec<(i64, i64, String, i64)> = stmt
-            .query_map(params![novel_id, name, first, SCAN as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?
+            .query_map(
+                params![novel_id, name, first, SCAN as i64, loose_sql(name)],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?
             .collect::<rusqlite::Result<_>>()?;
         for (chapter_id, position, content, number) in rows {
             if out.len() >= max {
@@ -211,7 +215,10 @@ pub fn contexts(
                 continue;
             }
             let list = sentences(&content);
-            let Some(at) = list.iter().position(|s| s.contains(name)) else {
+            let Some(at) = list
+                .iter()
+                .position(|s| s.contains(name) || spelled_in(s, name))
+            else {
                 continue;
             };
             seen.push((chapter_id, position));
@@ -231,6 +238,59 @@ pub fn contexts(
         }
     }
     Ok(out)
+}
+
+/// A name with case, Vietnamese marks and the joins between its words dropped, as the
+/// SQL above flattens a passage: "Baek-ho", "Baek Ho" and "baekho" are all "baekho".
+fn loose(text: &str) -> String {
+    super::genre_terms::fold(text)
+        .chars()
+        .filter(|c| !matches!(c, '-' | ' ' | '_' | '·'))
+        .collect()
+}
+
+/// `name` flattened the way the SQL in `contexts` flattens a passage: SQLite's `lower`
+/// only knows ASCII, so only ASCII is lowered here; `spelled_in` then checks the rest.
+fn loose_sql(name: &str) -> String {
+    name.to_ascii_lowercase()
+        .chars()
+        .filter(|c| !matches!(c, '-' | ' ' | '_' | '·'))
+        .collect()
+}
+
+/// The words of a text, folded as the wiki's vectors fold them (marks and case dropped,
+/// anything not a letter or digit a gap).
+fn loose_words(text: &str) -> Vec<String> {
+    super::genre_terms::fold(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether `text` writes `name` another way: the same letters, split into words at other
+/// places or joined by a hyphen ("Baek-ho" for "Baek Ho"), but whole words only, so
+/// "Baek Hong" is not "Baek Ho". Scripts without spaces (Chinese) just compare the
+/// flattened text.
+fn spelled_in(text: &str, name: &str) -> bool {
+    let target = loose(name);
+    if target.chars().count() < 2 {
+        return false;
+    }
+    let words = loose_words(text);
+    if !name.chars().any(|c| c.is_ascii_alphabetic()) && !name.contains(' ') {
+        return loose(text).contains(&target);
+    }
+    (0..words.len()).any(|i| {
+        let mut joined = String::new();
+        for w in &words[i..] {
+            joined.push_str(w);
+            if joined.len() >= target.len() {
+                return joined == target;
+            }
+        }
+        false
+    })
 }
 
 /// The entry the selected words are: its translated name, original name or an alias.
@@ -810,6 +870,24 @@ mod tests {
         // The translation's style for other names goes along.
         assert!(sent[0].contains("Hye Un → Huệ Vân"));
         assert!(sent[1].contains("Give a different Vietnamese rendering"));
+    }
+
+    #[test]
+    fn a_source_written_another_way_is_still_found() {
+        assert!(spelled_in("Then Baek-ho drew his sword.", "Baek Ho"));
+        assert!(spelled_in("BAEKHO laughed.", "Baek-ho"));
+        assert!(!spelled_in("Baek Hong laughed.", "Baek Ho"));
+        assert!(!spelled_in("Abaek Ho laughed.", "Baek Ho"));
+        let (conn, novel) = book("retranslate-variant");
+        conn.execute_batch(
+            r#"insert into segments (chapter_id, lang, style, position, type, content) values
+                 (10, 'en', '', 7, 'text', '["Then Baek-ho drew his sword."]'),
+                 (10, 'en', '', 8, 'text', '["Baekhong waited outside."]');"#,
+        )
+        .unwrap();
+        let found = contexts(&conn, novel, &["Baek Ho".to_string()], true, None, 5).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].raw, "Then Baek-ho drew his sword.");
     }
 
     #[test]
