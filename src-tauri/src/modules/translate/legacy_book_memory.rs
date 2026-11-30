@@ -3,13 +3,15 @@ use crate::library::{db, wiki};
 use crate::modules::cast::cast_service;
 use crate::modules::genre_terms;
 use crate::modules::global_wiki::global_wiki_service;
-use crate::modules::wiki::recall_service;
+use crate::modules::translate::settings_service;
+use crate::modules::wiki::{learn_service, recall_service};
 use crate::shared::block_on_library;
 use bennovel_core::ai_kit::{AiError, Chat};
 use bennovel_core::modules::global_wiki::GlobalHits;
 use bennovel_core::modules::translate::reply_text::WIKI_MARK;
 use bennovel_core::modules::translate::{BookMemory, MemoryAt};
-use bennovel_core::modules::wiki::WikiRecall;
+use bennovel_core::modules::wiki::flows::learn_prompts::extract_prompt;
+use bennovel_core::modules::wiki::{AiAnswer, WikiRecall, WIKI_LANG};
 use bennovel_core::shared::AppError;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -103,7 +105,7 @@ impl BookMemory for LegacyBookMemory {
     }
 
     fn facts_prompt(&self, genre: &str) -> String {
-        wiki::extract_prompt(wiki::WIKI_LANG, WIKI_MARK, genre)
+        extract_prompt(WIKI_LANG, WIKI_MARK, genre)
     }
 
     fn lookup(&self, at: &MemoryAt, llm: &dyn Chat, name: &str) -> String {
@@ -116,14 +118,13 @@ impl BookMemory for LegacyBookMemory {
     }
 
     fn keep_part(&self, at: &MemoryAt, facts: &str) {
-        let r = wiki::learn_part(&self.db, at.novel_id, at.chapter_id, &at.lang, facts);
-        if let Err(e) = r {
+        if let Err(e) = self.learn_part(at, facts) {
             eprintln!("ai wiki part: {e}");
         }
     }
 
     fn has_facts(&self, found: &[String]) -> bool {
-        wiki::has_found(found)
+        AiAnswer::any_in(found)
     }
 
     fn settled_names(
@@ -131,14 +132,16 @@ impl BookMemory for LegacyBookMemory {
         at: &MemoryAt,
         found: &[String],
     ) -> Result<Vec<(String, String)>, AppError> {
-        let conn = self.open()?;
-        Ok(wiki::settled_names(&conn, at.novel_id, found).map_err(AiError::from)?)
+        block_on_library(&self.db, |db| async move {
+            learn_service(db).settled_names(at.novel_id, found).await
+        })
     }
 
     fn keep_found(&self, at: &MemoryAt, found: &[String]) -> Result<(), AppError> {
-        let conn = self.open()?;
-        wiki::keep_found(&conn, at.chapter_id, wiki::WIKI_LANG, found).map_err(AiError::from)?;
         block_on_library(&self.db, |db| async move {
+            learn_service(db.clone())
+                .keep_found(at.chapter_id, found)
+                .await?;
             cast_service(db)
                 .keep(at.novel_id, at.chapter_id, &at.lang, found)
                 .await
@@ -146,6 +149,9 @@ impl BookMemory for LegacyBookMemory {
         Ok(())
     }
 
+    /// A translated chapter into the book's wiki, then the names table follows and
+    /// names it finds written two ways are merged. A failure is kept for the wiki
+    /// screen and never fails the translation.
     fn learn(
         &self,
         at: &MemoryAt,
@@ -154,15 +160,160 @@ impl BookMemory for LegacyBookMemory {
         translated: &str,
         found: &[String],
     ) -> Result<(), AppError> {
-        Ok(wiki::learn_quietly(
-            &self.db,
-            llm,
-            at.novel_id,
-            at.chapter_id,
-            wiki::WIKI_LANG,
-            source,
-            translated,
-            found,
-        )?)
+        let novel_id = at.novel_id;
+        if !block_on_library(&self.db, |db| async move {
+            learn_service(db).learns(novel_id).await
+        })? {
+            return Ok(());
+        }
+        let genre = block_on_library(&self.db, |db| async move {
+            settings_service(db).prefs(novel_id).await
+        })?
+        .genre;
+        let model = llm.clone();
+        let learnt = block_on_library(&self.db, |db| async move {
+            Arc::new(learn_service(db))
+                .learn_translated(
+                    model,
+                    novel_id,
+                    at.chapter_id,
+                    WIKI_LANG,
+                    &genre,
+                    (source, translated),
+                    found,
+                )
+                .await
+        })
+        .and_then(|n| {
+            let conn = self.open()?;
+            if wiki::index_names(&conn, Some(llm.as_ref()), novel_id, WIKI_LANG)? > 0 {
+                wiki::merge_near(&conn, novel_id, WIKI_LANG).map_err(AiError::from)?;
+            }
+            Ok(n)
+        });
+        let error = learnt.err().map(|e| e.to_string());
+        block_on_library(&self.db, |db| async move {
+            learn_service(db)
+                .note_error(novel_id, error.as_deref())
+                .await
+        })
+    }
+}
+
+impl LegacyBookMemory {
+    /// What one part of a chapter found, into the wiki right away; then the names table
+    /// follows so the parts after it find those names.
+    fn learn_part(&self, at: &MemoryAt, facts: &str) -> Result<usize, AppError> {
+        let changes = block_on_library(&self.db, |db| async move {
+            learn_service(db)
+                .learn_part(at.novel_id, at.chapter_id, facts)
+                .await
+        })?;
+        if changes > 0 {
+            let conn = self.open()?;
+            wiki::index_names(&conn, None, at.novel_id, WIKI_LANG)?;
+            if at.lang != WIKI_LANG {
+                wiki::index_names(&conn, None, at.novel_id, &at.lang)?;
+            }
+        }
+        Ok(changes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{book, wiki_prompt};
+    use bennovel_core::testing::FakeChat;
+    use serde_json::json;
+
+    fn memory(conn: &Connection) -> LegacyBookMemory {
+        LegacyBookMemory::new(Path::new(conn.path().unwrap()))
+    }
+
+    fn at(novel_id: i64) -> MemoryAt {
+        MemoryAt {
+            novel_id,
+            chapter_id: 10,
+            lang: "vi".into(),
+        }
+    }
+
+    fn set_auto(m: &LegacyBookMemory, novel_id: i64, auto: bool) {
+        block_on_library(&m.db, |db| async move {
+            learn_service(db).set_auto(novel_id, auto).await
+        })
+        .unwrap();
+    }
+
+    fn entries(
+        m: &LegacyBookMemory,
+        novel_id: i64,
+    ) -> Vec<bennovel_core::modules::wiki::WikiEntry> {
+        block_on_library(&m.db, |db| async move {
+            learn_service(db).entries(novel_id).await
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn learns_a_translated_chapter_once() {
+        let (conn, novel) = book("memory-learn");
+        let m = memory(&conn);
+        set_auto(&m, novel, true);
+        let llm = Arc::new(FakeChat::new(vec![
+            FakeChat::tool_calls(&[
+                (
+                    "wiki_upsert",
+                    json!({ "name": "林动", "kind": "character", "translated": "Lâm Động" }),
+                ),
+                (
+                    "wiki_upsert",
+                    json!({ "name": "道宗", "kind": "faction", "translated": "Đạo Tông" }),
+                ),
+                (
+                    "wiki_relate",
+                    json!({ "from": "林动", "to": "道宗", "relation": "đệ tử của" }),
+                ),
+            ]),
+            json!("DONE"),
+        ]));
+        let text = ("林动 来到 道宗。", "Lâm Động đến Đạo Tông.");
+        m.learn(&at(novel), llm.clone(), text.0, text.1, &[])
+            .unwrap();
+        let all = entries(&m, novel);
+        let lin = all.iter().find(|e| e.name == "林动").unwrap();
+        assert_eq!(lin.names.get("vi").map(String::as_str), Some("Lâm Động"));
+        assert_eq!(lin.first_chapter, Some(1));
+        assert_eq!(all.len(), 2);
+        // A chapter is read once.
+        m.learn(&at(novel), llm.clone(), text.0, "", &[]).unwrap();
+        assert_eq!(llm.calls().len(), 2);
+    }
+
+    #[test]
+    fn a_name_keeps_its_first_translation_and_the_chapter_follows_it() {
+        let (conn, novel) = book("memory-firstname");
+        let m = memory(&conn);
+        set_auto(&m, novel, true);
+        let first =
+            r#"{"entries": [{"name": "地魔", "kind": "character", "translated": "Địa Ma"}]}"#;
+        let other =
+            r#"{"entries": [{"name": "地魔", "kind": "character", "translated": "Quỷ Đất"}]}"#;
+        assert_eq!(m.learn_part(&at(novel), first).unwrap(), 1);
+        // The next part finds it in the wiki before it is sent.
+        let prompt = wiki_prompt(&conn, novel, "地魔 gầm lên.");
+        assert!(prompt.contains("Địa Ma"), "{prompt}");
+        // A part that ran at the same time wrote it its own way: the wiki keeps the first.
+        m.keep_part(&at(novel), other);
+        assert_eq!(entries(&m, novel)[0].names["vi"], "Địa Ma");
+        let pairs = m.settled_names(&at(novel), &[other.to_string()]).unwrap();
+        assert_eq!(pairs, vec![("Quỷ Đất".to_string(), "Địa Ma".to_string())]);
+        assert!(m.has_facts(&[other.to_string()]));
+        // With the wiki off nothing goes in.
+        set_auto(&m, novel, false);
+        let more =
+            r#"{"entries": [{"name": "天魔", "kind": "character", "translated": "Thiên ma"}]}"#;
+        assert_eq!(m.learn_part(&at(novel), more).unwrap(), 0);
     }
 }

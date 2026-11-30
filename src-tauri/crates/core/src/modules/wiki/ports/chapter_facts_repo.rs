@@ -18,6 +18,15 @@ pub trait ChapterFactsRepo: Send + Sync {
         lang: &str,
     ) -> impl Future<Output = Result<Vec<(i64, Vec<String>)>, AppError>> + Send;
 
+    /// Keeps what a chapter's translation found in `lang`, over what it found before.
+    fn keep(
+        &self,
+        chapter_id: i64,
+        lang: &str,
+        found: &[String],
+        at: i64,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
     /// Whether the wiki has read chapter `chapter_id`.
     fn learnt(&self, chapter_id: i64) -> impl Future<Output = Result<bool, AppError>> + Send;
 

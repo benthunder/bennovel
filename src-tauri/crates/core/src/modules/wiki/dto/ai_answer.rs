@@ -16,6 +16,11 @@ impl AiAnswer {
     pub fn parse(reply: &str) -> Option<Self> {
         parse_object(reply)
     }
+
+    /// Whether any of `found` reads as an answer.
+    pub fn any_in(found: &[String]) -> bool {
+        found.iter().any(|f| Self::parse(f).is_some())
+    }
 }
 
 #[cfg(test)]
@@ -27,5 +32,7 @@ mod tests {
         let a = AiAnswer::parse(r#"ok {"entries": [{"name": "Lin"}]} bye"#).unwrap();
         assert_eq!((a.entries.len(), a.relations.len()), (1, 0));
         assert!(AiAnswer::parse("nothing").is_none());
+        assert!(AiAnswer::any_in(&["x".into(), r#"{"entries": []}"#.into()]));
+        assert!(!AiAnswer::any_in(&["x".into()]));
     }
 }

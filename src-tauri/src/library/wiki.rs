@@ -18,8 +18,6 @@
 //!   them in the reading language, else the raw ones, and `WikiTranslateService` fills a
 //!   language in.
 
-use crate::modules::wiki::learn_service;
-use crate::shared::block_on_library;
 use bennovel_core::ai_kit::{AiError, Chat};
 #[cfg(test)]
 use bennovel_core::modules::wiki::entry_kind::kind_of;
@@ -28,6 +26,7 @@ use bennovel_core::modules::wiki::name_rules::is_blocked;
 #[cfg(test)]
 use bennovel_core::modules::wiki::name_rules::name_piece;
 pub(crate) use bennovel_core::modules::wiki::name_rules::{clean_list, kept_aliases};
+use bennovel_core::modules::wiki::names_in_vi;
 use bennovel_core::modules::wiki::noun_rules::{
     chapter_heading, common_noun, heading_paragraph, numbered, proper_aliases, proper_noun,
     raw_alias, title_kind,
@@ -38,13 +37,14 @@ use bennovel_core::modules::wiki::relation_kind::english_rel;
 use bennovel_core::modules::wiki::relation_kind::rel_kind_in;
 pub use bennovel_core::modules::wiki::relation_kind::{rel_type, REL_TYPES, REL_VI_OTHER};
 #[cfg(test)]
+use bennovel_core::modules::wiki::AiAnswer;
+#[cfg(test)]
 pub use bennovel_core::modules::wiki::BookWiki as Wiki;
 #[cfg(test)]
 use bennovel_core::modules::wiki::EntryFields;
 #[cfg(test)]
 pub use bennovel_core::modules::wiki::WikiEntryInput as EntryInput;
 pub use bennovel_core::modules::wiki::WIKI_LANG;
-use bennovel_core::modules::wiki::{names_in_vi, AiAnswer};
 #[cfg(test)]
 use bennovel_core::modules::wiki::{AiEntry, AiRelation};
 pub use bennovel_core::modules::wiki::{
@@ -58,13 +58,12 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
-use std::sync::Arc;
 
 const ENTRY_COLS: &str =
     "e.uid, e.kind, e.name, e.names, e.aliases, e.summaries, e.first_chapter, e.source, e.updated_at, e.rank,
      (select c.display_number from chapters c where c.novel_id = e.novel_id and c.number = e.first_chapter),
      e.meta, e.blocked";
+#[cfg(test)]
 /// Columns after `ENTRY_COLS` start here.
 const AFTER: usize = 13;
 
@@ -143,6 +142,7 @@ pub fn load(conn: &Connection, novel_id: i64) -> rusqlite::Result<Wiki> {
     })
 }
 
+#[cfg(test)]
 fn book_state(conn: &Connection, novel_id: i64) -> rusqlite::Result<(bool, Option<String>)> {
     Ok(conn
         .query_row(
@@ -154,6 +154,7 @@ fn book_state(conn: &Connection, novel_id: i64) -> rusqlite::Result<(bool, Optio
         .unwrap_or((true, None)))
 }
 
+#[cfg(test)]
 /// Whether translating this book updates its wiki (on unless turned off).
 pub fn auto(conn: &Connection, novel_id: i64) -> rusqlite::Result<bool> {
     Ok(book_state(conn, novel_id)?.0)
@@ -169,6 +170,7 @@ pub fn set_auto(conn: &Connection, novel_id: i64, auto: bool) -> rusqlite::Resul
     Ok(())
 }
 
+#[cfg(test)]
 fn set_error(conn: &Connection, novel_id: i64, error: Option<&str>) -> rusqlite::Result<()> {
     conn.execute(
         "insert into wiki_books (novel_id, last_error) values (?1, ?2)
@@ -198,6 +200,7 @@ pub fn book_src(conn: &Connection, novel_id: i64) -> rusqlite::Result<String> {
     })
 }
 
+#[cfg(test)]
 /// The entry named `name` (its own name or an alias) in the book's source language:
 /// source and lang_source match, whatever the translated name.
 fn find(
@@ -1539,8 +1542,6 @@ fn near_names(
 
 /* ---------- Learning from a chapter ---------- */
 
-pub use bennovel_core::modules::wiki::flows::learn_prompts::{json_shape, learn_rules};
-
 /// The answer to `lookup_wiki`: the entries the wiki has under that name (by name, alias
 /// or translation; else the nearest name in the vector table), with their relations.
 pub fn lookup(
@@ -1608,30 +1609,6 @@ pub fn lookup(
     Ok(json!(out))
 }
 
-/// What a translation prompt adds so the same request also feeds the wiki: after the
-/// translated text, `mark` on its own line and the facts of that part as JSON.
-pub fn extract_prompt(lang: &str, mark: &str, genre: &str) -> String {
-    if lang == "vi" {
-        return format!(
-            "\n\nGHI WIKI. {} Sau phần văn bản đã viết, viết một dòng chỉ có {mark}, rồi đúng một đối tượng JSON, không gì khác (giữ nguyên tên khóa và mã tiếng Anh): {}, thêm hai danh sách: {}. Nếu văn bản không có gì đáng ghi, viết {{\"entries\": [], \"relations\": []}}.",
-            learn_rules(lang, genre, false),
-            json_shape(lang, false),
-            bennovel_core::modules::cast::prompts::shape(lang)
-        );
-    }
-    format!(
-        "\n\nAlso keep the novel's wiki. {} After the translated text, write a line with only {mark}, then one JSON object and nothing else: {}, with two more lists in it: {}. When the text shows nothing worth keeping, write {{\"entries\": [], \"relations\": []}}.",
-        learn_rules(lang, genre, false),
-        json_shape(lang, false),
-        bennovel_core::modules::cast::prompts::shape(lang)
-    )
-}
-
-/// Whether any of the facts the translation requests brought reads as JSON.
-pub fn has_found(found: &[String]) -> bool {
-    found.iter().any(|f| AiAnswer::parse(f).is_some())
-}
-
 #[cfg(test)]
 /// The wiki queue's turn (queue.rs): every book whose wiki learns gets the facts kept
 /// for its chapters not read in yet. Returns (book, changes) for each book done; a
@@ -1658,87 +1635,6 @@ pub fn learn_pending(conn: &Connection) -> rusqlite::Result<Vec<(i64, usize)>> {
         }
     }
     Ok(done)
-}
-
-/// Puts what one part of a chapter found (its `process_wiki` call, or the facts after its
-/// text) in the wiki right away (core `learn_part`), then brings the names table up to
-/// date so the parts after it find those names. `read_lang` is the language the chapter
-/// is translated into, whose names the parts are looked up by.
-pub fn learn_part(
-    db: &Path,
-    novel_id: i64,
-    chapter_id: i64,
-    read_lang: &str,
-    facts: &str,
-) -> Result<usize, AiError> {
-    let changes = block_on_library(db, |d| async move {
-        learn_service(d)
-            .learn_part(novel_id, chapter_id, facts)
-            .await
-    })?;
-    if changes > 0 {
-        let conn = super::db::open(db)?;
-        index_names(&conn, None, novel_id, WIKI_LANG)?;
-        if read_lang != WIKI_LANG {
-            index_names(&conn, None, novel_id, read_lang)?;
-        }
-    }
-    Ok(changes)
-}
-
-/// The names a chapter's parts wrote differently from the wiki: (as written, as the
-/// wiki keeps it), for the entries the parts named by their own name. Two parts that
-/// ran at the same time may each have translated a new name their own way; the first
-/// one kept wins and the chapter is made to agree with it. A pair where one name holds
-/// the other ("Lâm" and "Lâm Động") is left alone.
-pub fn settled_names(
-    conn: &Connection,
-    novel_id: i64,
-    found: &[String],
-) -> rusqlite::Result<Vec<(String, String)>> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    for answer in found.iter().filter_map(|f| AiAnswer::parse(f)) {
-        for item in answer.entries {
-            let (name, written) = (item.name.trim(), item.translated.trim());
-            if name.is_empty() || written.chars().count() < 2 {
-                continue;
-            }
-            let Some((_, e, false)) = find(conn, novel_id, name)? else {
-                continue;
-            };
-            if e.name != name {
-                continue;
-            }
-            let Some(kept) = e.names.get(WIKI_LANG).map(|k| k.trim()) else {
-                continue;
-            };
-            if kept.is_empty() || kept.contains(written) || written.contains(kept) {
-                continue;
-            }
-            if !out.iter().any(|(w, _)| w == written) {
-                out.push((written.to_string(), kept.to_string()));
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Keeps what the translation requests found in a chapter, for when the wiki learns.
-pub fn keep_found(
-    conn: &Connection,
-    chapter_id: i64,
-    lang: &str,
-    found: &[String],
-) -> rusqlite::Result<()> {
-    if found.is_empty() {
-        return Ok(());
-    }
-    conn.execute(
-        "insert or replace into chapter_wiki_facts (chapter_id, lang, facts, created_at)
-         values (?1, ?2, ?3, ?4)",
-        params![chapter_id, lang, to_json(&found, "[]"), super::db::now_ms()],
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1814,49 +1710,6 @@ pub fn learn_found(
         params![chapter_id, super::db::now_ms()],
     )?;
     Ok(Some(changes))
-}
-
-/// A translated chapter into the book's wiki (core `learn_translated`), then the names
-/// table follows and names it finds written two ways are merged. A failure is kept for
-/// the wiki screen and never fails the translation.
-#[allow(clippy::too_many_arguments)]
-pub fn learn_quietly(
-    db: &Path,
-    llm: Arc<dyn Chat>,
-    novel_id: i64,
-    chapter_id: i64,
-    lang: &str,
-    original: &str,
-    translated: &str,
-    found: &[String],
-) -> Result<(), AiError> {
-    let conn = super::db::open(db)?;
-    if !auto(&conn, novel_id)? {
-        return Ok(());
-    }
-    let genre = block_on_library(db, |d| async move {
-        crate::modules::translate::settings_service(d)
-            .prefs(novel_id)
-            .await
-    })?
-    .genre;
-    let model = llm.clone();
-    let learnt = block_on_library(db, |d| async move {
-        let text = (original, translated);
-        Arc::new(learn_service(d))
-            .learn_translated(model, novel_id, chapter_id, lang, &genre, text, found)
-            .await
-    })
-    .map_err(AiError::from)
-    .and_then(|n| {
-        if index_names(&conn, Some(llm.as_ref()), novel_id, lang)? > 0 {
-            merge_near(&conn, novel_id, lang)?;
-        }
-        Ok(n)
-    });
-    let error = learnt.err().map(|e| e.to_string());
-    set_error(&conn, novel_id, error.as_deref())?;
-    Ok(())
 }
 
 /* ---------- As of a chapter ---------- */
@@ -1988,55 +1841,7 @@ pub fn merge_attached(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
 mod tests {
     use super::*;
     use crate::testing::book;
-    use bennovel_core::testing::FakeChat;
     use std::sync::Mutex;
-
-    #[test]
-    fn learns_a_translated_chapter_through_the_core_service() {
-        let (conn, novel) = book("learn");
-        set_auto(&conn, novel, true).unwrap();
-        let llm = Arc::new(FakeChat::new(vec![
-            FakeChat::tool_calls(&[
-                (
-                    "wiki_upsert",
-                    json!({ "name": "林动", "kind": "character", "translated": "Lâm Động" }),
-                ),
-                (
-                    "wiki_upsert",
-                    json!({ "name": "道宗", "kind": "faction", "translated": "Đạo Tông" }),
-                ),
-                (
-                    "wiki_relate",
-                    json!({ "from": "林动", "to": "道宗", "relation": "đệ tử của" }),
-                ),
-            ]),
-            json!("DONE"),
-        ]));
-        let path = std::path::PathBuf::from(conn.path().unwrap());
-        let text = ("林动 来到 道宗。", "Lâm Động đến Đạo Tông.");
-        learn_quietly(&path, llm.clone(), novel, 10, "vi", text.0, text.1, &[]).unwrap();
-        let w = load(&conn, novel).unwrap();
-        assert_eq!((w.entries.len(), w.relations.len()), (2, 1));
-        let lin = w.entries.iter().find(|e| e.name == "林动").unwrap();
-        assert_eq!(lin.names.get("vi").map(String::as_str), Some("Lâm Động"));
-        assert_eq!(lin.first_chapter, Some(1));
-        assert_eq!(w.relations[0].kind, "disciple_of");
-        assert_eq!(book_state(&conn, novel).unwrap().1, None);
-        // The book's own chapter number shows, not the reading order.
-        conn.execute(
-            "update chapters set display_number = 629 where novel_id = ?1 and number = 1",
-            [novel],
-        )
-        .unwrap();
-        let shown = load(&conn, novel).unwrap();
-        let lin = shown.entries.iter().find(|e| e.name == "林动").unwrap();
-        assert_eq!(lin.first_chapter_shown, Some(629.0));
-        assert_eq!(shown.relations[0].first_chapter_shown, Some(629.0));
-        assert_eq!(search(&conn, novel, "道宗", 1).unwrap()[0].name, "道宗");
-        // A chapter is read once.
-        learn_quietly(&path, llm.clone(), novel, 10, "vi", text.0, "", &[]).unwrap();
-        assert_eq!(llm.calls().len(), 2);
-    }
 
     fn ai(name: &str, kind: &str, translated: &str, aliases: &[&str]) -> AiEntry {
         AiEntry {
@@ -2141,17 +1946,6 @@ mod tests {
             .unwrap()
             .names
             .contains_key("vi"));
-    }
-
-    #[test]
-    fn a_translation_part_asks_only_for_names_and_relations() {
-        for lang in ["vi", "en"] {
-            let part = extract_prompt(lang, "@@", "xianxia");
-            for word in ["personality", "difficulty", "record leader_of"] {
-                assert!(!part.contains(word), "{lang}: {word}");
-            }
-            assert!(part.contains("stage_name"), "{lang}");
-        }
     }
 
     #[test]
@@ -3225,39 +3019,6 @@ mod tests {
     }
 
     #[test]
-    fn a_name_keeps_its_first_translation_and_the_chapter_follows_it() {
-        let (conn, novel) = book("keepfirstname");
-        set_auto(&conn, novel, true).unwrap();
-        let chapter: i64 = conn
-            .query_row(
-                "select id from chapters where novel_id = ?1 limit 1",
-                [novel],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let path = std::path::PathBuf::from(conn.path().unwrap());
-        let first =
-            r#"{"entries": [{"name": "地魔", "kind": "character", "translated": "Địa Ma"}]}"#;
-        let other =
-            r#"{"entries": [{"name": "地魔", "kind": "character", "translated": "Quỷ Đất"}]}"#;
-        assert_eq!(learn_part(&path, novel, chapter, "vi", first).unwrap(), 1);
-        // The next part finds it in the wiki before it is sent.
-        let prompt = crate::testing::wiki_prompt(&conn, novel, "地魔 gầm lên.");
-        assert!(prompt.contains("Địa Ma"), "{prompt}");
-        // A part that ran at the same time wrote it its own way: the wiki keeps the first.
-        learn_part(&path, novel, chapter, "vi", other).unwrap();
-        let e = &entries(&conn, novel).unwrap()[0];
-        assert_eq!(e.names["vi"], "Địa Ma");
-        let pairs = settled_names(&conn, novel, &[other.to_string()]).unwrap();
-        assert_eq!(pairs, vec![("Quỷ Đất".to_string(), "Địa Ma".to_string())]);
-        // With the wiki off nothing goes in.
-        set_auto(&conn, novel, false).unwrap();
-        let more =
-            r#"{"entries": [{"name": "天魔", "kind": "character", "translated": "Thiên ma"}]}"#;
-        assert_eq!(learn_part(&path, novel, chapter, "vi", more).unwrap(), 0);
-    }
-
-    #[test]
     fn tidy_drops_chapter_headings_even_the_users() {
         let (conn, novel) = crate::testing::book("wiki-headings");
         let mut names = BTreeMap::new();
@@ -3429,12 +3190,14 @@ mod tests {
             bennovel_core::modules::translate::flows::prompts::book_rules("nonfiction", "vi", "")
                 .contains("tên gốc tiếng Anh")
         );
-        assert!(extract_prompt(
-            "vi",
-            bennovel_core::modules::translate::reply_text::WIKI_MARK,
-            "nonfiction"
-        )
-        .contains("tên gốc tiếng Anh"));
+        assert!(
+            bennovel_core::modules::wiki::flows::learn_prompts::extract_prompt(
+                "vi",
+                bennovel_core::modules::translate::reply_text::WIKI_MARK,
+                "nonfiction"
+            )
+            .contains("tên gốc tiếng Anh")
+        );
         for g in bennovel_core::modules::translate::langs::GENRES {
             assert!(
                 !bennovel_core::modules::translate::flows::prompts::genre_rules(g, "vi").is_empty()

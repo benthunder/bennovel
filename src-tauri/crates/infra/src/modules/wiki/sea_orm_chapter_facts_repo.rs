@@ -89,6 +89,36 @@ impl ChapterFactsRepo for SeaOrmChapterFactsRepo {
             .collect())
     }
 
+    async fn keep(
+        &self,
+        chapter_id: i64,
+        lang: &str,
+        found: &[String],
+        at: i64,
+    ) -> Result<(), AppError> {
+        let row = chapter_wiki_fact::ActiveModel {
+            chapter_id: Set(chapter_id),
+            lang: Set(lang.into()),
+            facts: Set(serde_json::to_string(found).unwrap_or_else(|_| "[]".into())),
+            created_at: Set(at),
+        };
+        let replace = OnConflict::columns([
+            chapter_wiki_fact::Column::ChapterId,
+            chapter_wiki_fact::Column::Lang,
+        ])
+        .update_columns([
+            chapter_wiki_fact::Column::Facts,
+            chapter_wiki_fact::Column::CreatedAt,
+        ])
+        .to_owned();
+        chapter_wiki_fact::Entity::insert(row)
+            .on_conflict(replace)
+            .exec_without_returning(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
     async fn learnt(&self, chapter_id: i64) -> Result<bool, AppError> {
         let row = wiki_chapter::Entity::find_by_id(chapter_id)
             .one(&self.db)
@@ -131,14 +161,9 @@ mod tests {
     use bennovel_core::modules::wiki::{WikiLearnService, WikiRepo};
 
     async fn keep(db: &DatabaseConnection, chapter_id: i64, lang: &str, found: &[&str], at: i64) {
-        let row = chapter_wiki_fact::ActiveModel {
-            chapter_id: Set(chapter_id),
-            lang: Set(lang.into()),
-            facts: Set(serde_json::to_string(found).unwrap()),
-            created_at: Set(at),
-        };
-        chapter_wiki_fact::Entity::insert(row)
-            .exec_without_returning(db)
+        let found: Vec<String> = found.iter().map(|f| f.to_string()).collect();
+        SeaOrmChapterFactsRepo::new(db.clone())
+            .keep(chapter_id, lang, &found, at)
             .await
             .unwrap();
     }
@@ -165,6 +190,12 @@ mod tests {
         assert_eq!(
             vi,
             vec![(1, vec!["a-new".to_string()]), (2, vec!["b".to_string()])]
+        );
+        // Kept again, a chapter's facts replace the old ones.
+        repo.keep(2, "vi", &["c".to_string()], 3).await.unwrap();
+        assert_eq!(
+            repo.facts_in(1, "vi").await.unwrap()[1].1,
+            vec!["c".to_string()]
         );
         repo.mark_learnt(1, 5).await.unwrap();
         repo.mark_learnt(2, 5).await.unwrap();
