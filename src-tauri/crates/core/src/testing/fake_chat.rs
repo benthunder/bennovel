@@ -9,6 +9,8 @@ pub struct FakeChat {
     replies: Mutex<VecDeque<Value>>,
     calls: Mutex<Vec<Value>>,
     tools: Mutex<Vec<Value>>,
+    /// Every call fails as if the server could not be reached.
+    down: bool,
 }
 
 impl FakeChat {
@@ -17,6 +19,15 @@ impl FakeChat {
             replies: Mutex::new(replies.into()),
             calls: Mutex::new(Vec::new()),
             tools: Mutex::new(Vec::new()),
+            down: false,
+        }
+    }
+
+    /// An LLM that can't be reached: every call is `AiError::Network`.
+    pub fn unreachable() -> Self {
+        Self {
+            down: true,
+            ..Self::new(vec![])
         }
     }
 
@@ -44,6 +55,9 @@ impl FakeChat {
     }
 
     fn next(&self) -> Result<Value, AiError> {
+        if self.down {
+            return Err(AiError::Network("unreachable".into()));
+        }
         self.replies
             .lock()
             .unwrap()
@@ -100,5 +114,12 @@ mod tests {
         let function = &msg["tool_calls"][0]["function"];
         assert_eq!(function["name"], "lookup_term");
         assert_eq!(function["arguments"], "{\"term\":\"x\"}");
+    }
+
+    #[test]
+    fn an_unreachable_llm_fails_every_call() {
+        let llm = FakeChat::unreachable();
+        assert!(matches!(llm.chat("s", "u"), Err(AiError::Network(_))));
+        assert_eq!(llm.calls().len(), 1);
     }
 }

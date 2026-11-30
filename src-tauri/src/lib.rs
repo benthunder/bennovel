@@ -69,9 +69,7 @@ pub fn run() {
             // AI translation runs in the background, one chapter at a time.
             _app.manage(library::queue::Queue::start(_app.handle().clone()));
             // Smart merge's AI step, in the background too.
-            _app.manage(library::merge_queue::MergeQueue::start(
-                _app.handle().clone(),
-            ));
+            _app.manage(modules::wiki::MergeQueue::start(_app.handle().clone()));
             // Android: a foreground service with the progress keeps it going with the
             // screen off.
             #[cfg(target_os = "android")]
@@ -184,9 +182,9 @@ pub fn run() {
             modules::wiki::tauri_commands::wiki_merge_entry_allow,
             modules::wiki::tauri_commands::wiki_merge_suggest,
             modules::wiki::tauri_commands::wiki_at,
-            library::commands::wiki_merge_ai_start,
-            library::commands::wiki_merge_ai_status,
-            library::commands::wiki_merge_ai_control,
+            modules::wiki::tauri_commands::wiki_merge_ai_start,
+            modules::wiki::tauri_commands::wiki_merge_ai_status,
+            modules::wiki::tauri_commands::wiki_merge_ai_control,
             modules::wiki::tauri_commands::wiki_merge_entry_ai,
             library::commands::wiki_retranslate_ask,
             library::commands::wiki_retranslate_apply,

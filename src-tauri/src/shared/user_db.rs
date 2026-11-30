@@ -38,7 +38,7 @@ mod tests {
     use bennovel_infra::entities::{
         ai_book, author, chapter, chapter_image, chapter_wiki_fact, global_wiki, novel,
         novel_translation, reading_history, rule_list, segment, tombstone, wiki_book, wiki_chapter,
-        wiki_entry, wiki_merge_skip, wiki_note, wiki_relation,
+        wiki_entry, wiki_merge_block, wiki_merge_skip, wiki_note, wiki_relation,
     };
     use sea_orm::EntityTrait;
 
@@ -70,6 +70,7 @@ mod tests {
         wiki_chapter::Entity::find().one(&db).await.unwrap();
         wiki_entry::Entity::find().one(&db).await.unwrap();
         wiki_merge_skip::Entity::find().one(&db).await.unwrap();
+        wiki_merge_block::Entity::find().one(&db).await.unwrap();
         wiki_note::Entity::find().one(&db).await.unwrap();
         wiki_relation::Entity::find().one(&db).await.unwrap();
     }

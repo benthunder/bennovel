@@ -1,4 +1,5 @@
 use super::flows::merge_flow::ask_block;
+use super::load_records::load_records;
 use super::merge_groups;
 use super::merge_rules::{rule_ok, rules_for, safe_find};
 use super::merge_sets;
@@ -239,13 +240,7 @@ where
 
     /// What the book knows about its entries, for the smart merge AI.
     pub async fn records(&self, novel_id: i64) -> Result<MergeRecords, AppError> {
-        let found = found_names(&self.facts.facts_in(novel_id, WIKI_LANG).await?);
-        Ok(MergeRecords::new(
-            self.repo.entries(novel_id).await?,
-            &found,
-            &self.repo.relations(novel_id).await?,
-            &self.repo.book_lang(novel_id).await?,
-        ))
+        load_records(&self.repo, &self.facts, novel_id).await
     }
 
     /// Writes the wiki into the book's translations: for each entry, the other ways the

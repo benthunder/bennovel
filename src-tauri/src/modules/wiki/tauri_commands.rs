@@ -1,15 +1,16 @@
 //! Inbound adapter: Tauri commands of a book's wiki.
 
-use super::{learn_service, SqliteNameIndex, SqliteTranslationRewriter};
-use crate::library::merge_queue;
-use crate::shared::{run_ai, sqlite_err, user_db, user_db_path, user_llm, with_library};
+use super::{
+    learn_service, merge_queue_service, MergeQueue, SqliteNameIndex, SqliteTranslationRewriter,
+};
+use crate::shared::{run_ai, user_db, user_db_path, user_llm};
 use bennovel_core::modules::wiki::{
     AllowedMerge, BookWiki, EntryMerge, MergeApplied, MergeGroup, MergeGroupPick, MergePick,
-    MergeSuggestion, RawName, WikiEntry, WikiEntryInput, WikiMergeService, WikiService,
+    MergeRun, MergeSuggestion, RawName, WikiEntry, WikiEntryInput, WikiMergeService, WikiService,
 };
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::wiki::{SeaOrmChapterFactsRepo, SeaOrmWikiRepo};
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 
 type AppWikiService = WikiService<SeaOrmWikiRepo, SqliteNameIndex, SqliteTranslationRewriter>;
 
@@ -299,10 +300,9 @@ pub async fn wiki_merge_apply<R: Runtime>(
         })
         .collect();
     // why: the merge queue is still legacy (rusqlite) until it moves to infra.
-    with_library(user_db_path(&app, &user)?, move |conn| {
-        merge_queue::drop_applied(conn, novel_id, &sets).map_err(sqlite_err)
-    })
-    .await?;
+    merge_queue_service(user_db(&app, &user).await?)
+        .drop_applied(novel_id, &sets)
+        .await?;
     Ok(done)
 }
 
@@ -327,4 +327,51 @@ pub async fn wiki_merge_entry_ai<R: Runtime>(
     let llm = user_llm(user_db_path(&app, &user)?).await?;
     let service = merge_service(&app, &user).await?;
     run_ai(async move { service.ai_for_entry(llm, novel_id, &uid).await }).await
+}
+
+/// Starts (or carries on) the AI step of smart merge for the whole wiki in the
+/// background; `fresh` starts over. Returns the run's counts.
+#[tauri::command]
+pub async fn wiki_merge_ai_start<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    fresh: Option<bool>,
+) -> Result<MergeRun, AppError> {
+    let run = merge_queue_service(user_db(&app, &user).await?)
+        .start(novel_id, fresh.unwrap_or(false))
+        .await?;
+    app.state::<MergeQueue>()
+        .kick(user_db_path(&app, &user)?, user);
+    Ok(run)
+}
+
+/// The AI step's run for a book, with the groups found so far.
+#[tauri::command]
+pub async fn wiki_merge_ai_status<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+) -> Result<MergeRun, AppError> {
+    merge_queue_service(user_db(&app, &user).await?)
+        .status(novel_id)
+        .await
+}
+
+/// Pauses, carries on, tries the failed blocks again or clears a book's run.
+#[tauri::command]
+pub async fn wiki_merge_ai_control<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    action: String,
+) -> Result<MergeRun, AppError> {
+    let run = merge_queue_service(user_db(&app, &user).await?)
+        .control(novel_id, &action)
+        .await?;
+    if matches!(action.as_str(), "resume" | "retry") {
+        app.state::<MergeQueue>()
+            .kick(user_db_path(&app, &user)?, user);
+    }
+    Ok(run)
 }
