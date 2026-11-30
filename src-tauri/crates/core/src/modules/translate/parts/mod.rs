@@ -14,4 +14,4 @@ pub use ask_part::ask_part;
 pub use ask_part_tools::ask_part_tools;
 pub use part_store::PartStore;
 pub use part_tools::PartTools;
-pub use run_parts::{run_parts, PartRun, Parts, CHUNK_CHARS};
+pub use run_parts::{run_parts, PartRun, Parts, Progress, SystemPrompt, CHUNK_CHARS};

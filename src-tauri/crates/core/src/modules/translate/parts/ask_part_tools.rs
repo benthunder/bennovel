@@ -114,7 +114,7 @@ pub fn ask_part_tools(
 mod tests {
     use super::*;
     use crate::testing::FakeChat;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn looks_a_name_up_keeps_the_facts_and_hands_in_the_text() {
@@ -125,10 +125,13 @@ mod tests {
                 (PART_TEXT, json!({ "paragraphs": ["Một.", "Hai."] })),
             ]),
         ]);
-        let kept = Mutex::new(Vec::new());
-        let lookup = |q: &str| format!("found {q}");
-        let keep = |f: &str| kept.lock().unwrap().push(f.to_string());
-        let tools = PartTools::new("", &lookup, &keep);
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let into = kept.clone();
+        let tools = PartTools::new(
+            "",
+            Arc::new(|q| format!("found {q}")),
+            Arc::new(move |f| into.lock().unwrap().push(f.to_string())),
+        );
         let reply = ask_part_tools(&llm, &|_| "sys".into(), &["a", "b"], &tools)
             .unwrap()
             .unwrap();
@@ -142,9 +145,7 @@ mod tests {
 
     #[test]
     fn a_refusal_turns_the_tools_off() {
-        let lookup = |_: &str| String::new();
-        let keep = |_: &str| {};
-        let tools = PartTools::new("", &lookup, &keep);
+        let tools = PartTools::new("", Arc::new(|_| String::new()), Arc::new(|_| {}));
         let refusing = crate::testing::FnChat::new(|_, _| Ok(String::new()));
         assert_eq!(
             ask_part_tools(&refusing, &|_| String::new(), &["a"], &tools).unwrap(),

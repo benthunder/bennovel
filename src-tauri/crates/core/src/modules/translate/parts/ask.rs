@@ -1,24 +1,24 @@
 use crate::modules::translate::reply_text::{clean, fit, reply_paragraphs, split_reply};
 
 /// One request of `run_parts`.
-pub enum Ask<'a> {
+pub enum Ask {
     /// Paragraphs of the chapter (blocks `start..` of it), with the end of the part
     /// before them.
     Part {
         start: usize,
-        paras: Vec<&'a str>,
+        paras: Vec<String>,
         context: Option<String>,
     },
     /// The title's system prompt and the title.
-    Title(&'a str, &'a str),
+    Title(String, String),
 }
 
-impl Ask<'_> {
+impl Ask {
     /// The text it sends, which keys its reply in the part store.
     pub fn text(&self) -> String {
         match self {
             Ask::Part { paras, .. } => paras.join("\n\n"),
-            Ask::Title(_, text) => text.to_string(),
+            Ask::Title(_, text) => text.clone(),
         }
     }
 
@@ -46,7 +46,7 @@ mod tests {
     fn a_part_reply_fills_one_paragraph_per_block_sent() {
         let ask = Ask::Part {
             start: 3,
-            paras: vec!["a", "b"],
+            paras: vec!["a".into(), "b".into()],
             context: None,
         };
         assert_eq!(ask.text(), "a\n\nb");
@@ -54,6 +54,6 @@ mod tests {
             ask.blocks("Một.\n\nHai.\n\nBa."),
             Some((3, vec!["Một.".into(), "Hai.\nBa.".into()]))
         );
-        assert_eq!(Ask::Title("p", "T").blocks("x"), None);
+        assert_eq!(Ask::Title("p".into(), "T".into()).blocks("x"), None);
     }
 }

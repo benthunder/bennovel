@@ -44,7 +44,7 @@ pub use bennovel_core::modules::translate::langs::{
     check_rewrite, check_target, AUTO, LANGS, STYLES,
 };
 use bennovel_core::modules::translate::parts::{
-    answer_part, run_parts, PartRun, PartStore, PartTools,
+    answer_part, run_parts, PartRun, PartStore, PartTools, Parts, SystemPrompt,
 };
 use bennovel_core::modules::translate::reply_text::{
     clean, context_of, fit, reply_paragraphs, split_paragraphs, split_reply, IMAGE_MARK, WIKI_MARK,
@@ -273,13 +273,13 @@ fn chapter_flow(llm: Arc<dyn Chat>, hooks: Hooks) -> ai_kit::Flow {
     let (h, model) = (hooks.clone(), llm.clone());
     let translate = move |mut f: Flow| {
         entered(&h.stage, Stage::Translate);
-        write_chapter(&mut f, model.as_ref(), &h, Mode::Translate)?;
+        write_chapter(&mut f, model.clone(), &h, Mode::Translate)?;
         Ok((f, StepOutcome::Goto("save")))
     };
     let (h, model) = (hooks.clone(), llm.clone());
     let rewrite = move |mut f: Flow| {
         entered(&h.stage, Stage::Rewrite);
-        write_chapter(&mut f, model.as_ref(), &h, Mode::Rewrite)?;
+        write_chapter(&mut f, model.clone(), &h, Mode::Rewrite)?;
         Ok((f, StepOutcome::Next))
     };
     let (stage, name) = (hooks.stage.clone(), llm.model().to_string());
@@ -333,8 +333,13 @@ fn recall_chapter(f: &mut Flow, llm: &dyn Chat) -> Result<(), AiError> {
 }
 
 /// The translate or rewrite step: the chapter's parts through the LLM.
-fn write_chapter(f: &mut Flow, llm: &dyn Chat, hooks: &Hooks, mode: Mode) -> Result<(), AiError> {
-    let system = match mode {
+fn write_chapter(
+    f: &mut Flow,
+    llm: Arc<dyn Chat>,
+    hooks: &Hooks,
+    mode: Mode,
+) -> Result<(), AiError> {
+    let base = match mode {
         Mode::Translate => translate_prompt(
             f.source_lang.as_deref().unwrap_or("auto"),
             &f.req.lang,
@@ -344,34 +349,29 @@ fn write_chapter(f: &mut Flow, llm: &dyn Chat, hooks: &Hooks, mode: Mode) -> Res
         ),
         Mode::Rewrite => rewrite_prompt(&f.req.lang, &f.req.style, ""),
     } + &book_rules(&f.genre, &f.req.lang, &f.instructions);
-    let extract = super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &f.genre);
-    let ff = &*f;
-    let system = |part: &str| {
+    let ff = Arc::new(f.clone());
+    let at = ff.clone();
+    let system: SystemPrompt = Arc::new(move |part: &str| {
         format!(
-            "{system}{}{}{}{}",
-            ff.genre_terms.prompt(part),
-            ff.global.prompt(part),
-            part_recall(ff, part),
-            ff.cast.prompt(part)
+            "{base}{}{}{}{}",
+            at.genre_terms.prompt(part),
+            at.global.prompt(part),
+            part_recall(&at, part),
+            at.cast.prompt(part)
         )
-    };
-    let lookup = |q: &str| lookup_name(ff, llm, q);
-    let keep = |facts: &str| keep_part(ff, facts);
-    let tools = part_tools(ff, &lookup, &keep);
+    });
     let title = (mode == Mode::Translate && !ff.title.trim().is_empty())
         .then(|| (title_prompt(&ff.req.lang), ff.title.clone()));
-    let cache = PartCache::open(&ff.db, &ff.req)?.map(|c| c.with_draft(&ff.title, &ff.paragraphs));
     let run = PartRun {
-        system: &system,
-        extract: &extract,
-        tools: Some(&tools),
+        system,
+        extract: super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &ff.genre),
+        tools: Some(Arc::new(part_tools(&ff, llm.clone()))),
         title,
-        progress: hooks.progress.as_deref(),
-        store: cache.as_ref().map(|c| c as &dyn PartStore),
-        stop: hooks.stop.as_deref(),
+        progress: hooks.progress.clone(),
+        stop: hooks.stop.clone(),
         parallel: ff.parallel,
     };
-    let (out, title, found) = run_parts(llm, &ff.paragraphs, &run)?;
+    let (out, title, found) = chapter_parts(&ff, llm, &run)?;
     f.out = out;
     f.found = found;
     f.out_title = match mode {
@@ -383,6 +383,19 @@ fn write_chapter(f: &mut Flow, llm: &dyn Chat, hooks: &Hooks, mode: Mode) -> Res
     };
     settle_names(f);
     Ok(())
+}
+
+/// The chapter's parts through the LLM, each kept in the library file (and placed in
+/// its draft) as it comes back.
+fn chapter_parts(f: &Flow, llm: Arc<dyn Chat>, run: &PartRun) -> Result<Parts, AiError> {
+    let (at, draft) = (version_of(&f.req), Draft::of(&f.title, &f.paragraphs));
+    Ok(crate::shared::block_on_library(
+        std::path::Path::new(&f.db),
+        |db| async move {
+            let cache = PartCache::new(db, at, draft);
+            run_parts(llm, &f.paragraphs, run, Some(&cache)).await
+        },
+    )?)
 }
 
 /// The save step: the translation, the wiki facts and the cast the parts found.
@@ -469,12 +482,13 @@ pub fn check_rewrite_chapter(
 }
 
 /// The tools a chapter's parts are asked with.
-fn part_tools<'a>(
-    f: &Flow,
-    lookup: &'a (dyn Fn(&str) -> String + Sync),
-    keep: &'a (dyn Fn(&str) + Sync),
-) -> PartTools<'a> {
-    PartTools::new(&f.genre, lookup, keep)
+fn part_tools(f: &Arc<Flow>, llm: Arc<dyn Chat>) -> PartTools {
+    let (a, b) = (f.clone(), f.clone());
+    PartTools::new(
+        &f.genre,
+        Arc::new(move |q: &str| lookup_name(&a, llm.as_ref(), q)),
+        Arc::new(move |facts: &str| keep_part(&b, facts)),
+    )
 }
 
 /// The vector search of the user's global wiki for a text of a book (global_wiki.rs),
@@ -583,47 +597,45 @@ fn glossary(
 }
 
 /// The replies kept for one chapter's parts (`ai_parts`), and its draft as the parts
-/// come back, in the library file (core repos).
+/// come back (core repos).
 struct PartCache {
-    db: std::path::PathBuf,
+    parts: SeaOrmPartCacheRepo,
+    texts: SeaOrmTranslationRepo,
     at: ChapterVersion,
-    /// The draft's title and the original's pictures still to put in.
-    draft: Mutex<Option<Draft>>,
+    draft: Mutex<Draft>,
 }
 
+/// The draft's title and the original's pictures still to put in.
 struct Draft {
     title: String,
     /// The original's pictures and their positions, put in with the first part.
     pictures: Vec<(usize, String)>,
 }
 
-impl PartCache {
-    /// None for a library that is not a file (tests in memory).
-    fn open(db: &str, req: &Request) -> Result<Option<Self>, AiError> {
-        if db.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            db: std::path::PathBuf::from(db),
-            at: version_of(req),
-            draft: Mutex::new(None),
-        }))
-    }
-
-    /// Keeps the translation in `segments` as its parts come back (`place`), with
-    /// the original's pictures. `title` stands in until the save step's.
-    fn with_draft(self, title: &str, paragraphs: &[String]) -> Self {
+impl Draft {
+    /// `title` stands in until the save step's.
+    fn of(title: &str, paragraphs: &[String]) -> Self {
         let pictures = paragraphs
             .iter()
             .enumerate()
             .filter(|(_, p)| p.starts_with(IMAGE_MARK))
             .map(|(i, p)| (i, p.clone()))
             .collect();
-        *self.draft.lock().unwrap() = Some(Draft {
+        Self {
             title: title.to_string(),
             pictures,
-        });
-        self
+        }
+    }
+}
+
+impl PartCache {
+    fn new(db: bennovel_infra::DatabaseConnection, at: ChapterVersion, draft: Draft) -> Self {
+        Self {
+            parts: SeaOrmPartCacheRepo::new(db.clone()),
+            texts: SeaOrmTranslationRepo::new(db),
+            at,
+            draft: Mutex::new(draft),
+        }
     }
 
     /// The chapter is saved: its parts are not needed any more.
@@ -641,40 +653,30 @@ impl PartStore for PartCache {
     /// positions of the raw segments they translate. The row is a draft until the
     /// save node publishes it; one already published (a chapter translated again) is
     /// left as it is, with its segments, until the save node replaces them.
-    fn place(&self, start: usize, blocks: &[String]) -> Result<(), AiError> {
-        let mut draft = self.draft.lock().unwrap();
-        let Some(draft) = draft.as_mut() else {
-            return Ok(());
+    async fn place(&self, start: usize, blocks: &[String]) -> Result<(), AppError> {
+        let (title, pictures) = {
+            let draft = self.draft.lock().unwrap();
+            (draft.title.clone(), draft.pictures.clone())
         };
         let part = DraftPart {
             at: self.at.clone(),
-            title: draft.title.clone(),
+            title,
             start,
             blocks: blocks.to_vec(),
-            pictures: draft.pictures.clone(),
+            pictures,
         };
-        if with_texts(&self.db, |r| async move { r.place_draft(&part).await })? {
-            draft.pictures.clear();
+        if self.texts.place_draft(&part).await? {
+            self.draft.lock().unwrap().pictures.clear();
         }
         Ok(())
     }
 
-    fn get(&self, part: &str) -> Result<Option<String>, AiError> {
-        Ok(crate::shared::block_on_library(
-            &self.db,
-            |db| async move { SeaOrmPartCacheRepo::new(db).part(&self.at, part).await },
-        )?)
+    async fn get(&self, part: &str) -> Result<Option<String>, AppError> {
+        self.parts.part(&self.at, part).await
     }
 
-    fn put(&self, part: &str, reply: &str) -> Result<(), AiError> {
-        Ok(crate::shared::block_on_library(
-            &self.db,
-            |db| async move {
-                SeaOrmPartCacheRepo::new(db)
-                    .put_part(&self.at, part, reply, now_ms())
-                    .await
-            },
-        )?)
+    async fn put(&self, part: &str, reply: &str) -> Result<(), AppError> {
+        self.parts.put_part(&self.at, part, reply, now_ms()).await
     }
 }
 
@@ -911,7 +913,7 @@ fn passage_flow(llm: Arc<dyn Chat>) -> ai_kit::Flow {
         Ok((f, StepOutcome::Next))
     };
     let translate = move |mut f: PassageFlow| -> Result<(PassageFlow, StepOutcome), AppError> {
-        translate_passage(&mut f, llm.as_ref())?;
+        translate_passage(&mut f, llm.clone())?;
         Ok((f, StepOutcome::Next))
     };
     let save = |mut f: PassageFlow| -> Result<(PassageFlow, StepOutcome), AppError> {
@@ -942,7 +944,7 @@ fn recall_passage(f: &mut PassageFlow) -> Result<(), AiError> {
 
 /// The translate step of a passage: one request with the tools, else as text (the
 /// facts after `WIKI_MARK`), a reply that talks to the user asked once more.
-fn translate_passage(f: &mut PassageFlow, llm: &dyn Chat) -> Result<(), AiError> {
+fn translate_passage(f: &mut PassageFlow, llm: Arc<dyn Chat>) -> Result<(), AiError> {
     let base = translate_prompt(AUTO, &f.req.lang, &f.req.style, &f.terms, "")
         + &book_rules(&f.genre, &f.req.lang, &f.instructions);
     let prompt = |part: &str| {
@@ -958,13 +960,21 @@ fn translate_passage(f: &mut PassageFlow, llm: &dyn Chat) -> Result<(), AiError>
         }
         s
     };
-    let (db, novel_id, chapter_id, lang) = (&f.db, f.req.novel_id, f.req.chapter_id, &f.req.lang);
-    let lookup = |q: &str| lookup_in(db, novel_id, lang, llm, q);
-    let keep = |facts: &str| keep_in(db, novel_id, chapter_id, lang, facts);
-    let tools = PartTools::new(&f.genre, &lookup, &keep);
+    let (db, novel_id, chapter_id, lang) = (
+        f.db.clone(),
+        f.req.novel_id,
+        f.req.chapter_id,
+        f.req.lang.clone(),
+    );
+    let (db2, lang2, model) = (db.clone(), lang.clone(), llm.clone());
+    let tools = PartTools::new(
+        &f.genre,
+        Arc::new(move |q: &str| lookup_in(&db, novel_id, &lang, model.as_ref(), q)),
+        Arc::new(move |facts: &str| keep_in(&db2, novel_id, chapter_id, &lang2, facts)),
+    );
     let extract = super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &f.genre);
     let paras: Vec<&str> = f.paras.iter().map(String::as_str).collect();
-    let reply = answer_part(llm, &prompt, &extract, &paras, Some(&tools))?;
+    let reply = answer_part(llm.as_ref(), &prompt, &extract, &paras, Some(&tools))?;
     let (body, _) = split_reply(&reply);
     let body = clean(body);
     f.out = fit(reply_paragraphs(&body, paras.len()), paras.len());
@@ -1004,59 +1014,57 @@ pub(crate) mod tests {
     use bennovel_core::modules::translate::{TranslationRepo, Version};
     use bennovel_infra::modules::translate::SeaOrmTranslationRepo;
 
-    use bennovel_core::modules::translate::parts::{Parts, CHUNK_CHARS};
+    use bennovel_core::modules::translate::parts::{Progress, CHUNK_CHARS};
     use bennovel_core::modules::wiki::flows::learn_prompts::{PART_FACTS, PART_LOOKUP, PART_TEXT};
     use std::sync::atomic::Ordering;
 
     /// `run_parts` with the parts asked as text, `PARALLEL_DEFAULT` at a time.
     fn run_chunks(
-        llm: &dyn Chat,
-        system: &(dyn Fn(&str) -> String + Sync),
+        llm: Arc<dyn Chat>,
+        system: &str,
         paragraphs: &[String],
         title: Option<(String, String)>,
-        progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
-        store: Option<&dyn PartStore>,
-        stop: Option<&AtomicBool>,
+        progress: Option<Progress>,
     ) -> Result<Parts, AiError> {
-        run_chunks_with(
-            llm,
-            system,
-            "",
-            None,
-            paragraphs,
+        let run = PartRun {
             title,
             progress,
-            store,
-            stop,
-            PARALLEL_DEFAULT,
-        )
+            parallel: PARALLEL_DEFAULT,
+            ..PartRun::new(fixed(system))
+        };
+        block_on(run_parts(llm, paragraphs, &run, None::<&()>))
     }
 
-    /// `run_parts` with every option given.
-    #[allow(clippy::too_many_arguments)]
+    /// `run_parts` with the extract prompt, tools and threads given.
     fn run_chunks_with(
-        llm: &dyn Chat,
-        system: &(dyn Fn(&str) -> String + Sync),
+        llm: Arc<dyn Chat>,
         extract: &str,
-        tools: Option<&PartTools>,
+        tools: Option<Arc<PartTools>>,
         paragraphs: &[String],
-        title: Option<(String, String)>,
-        progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
-        store: Option<&dyn PartStore>,
-        stop: Option<&AtomicBool>,
         parallel: usize,
     ) -> Result<Parts, AiError> {
         let run = PartRun {
-            system,
-            extract,
+            extract: extract.to_string(),
             tools,
-            title,
-            progress,
-            store,
-            stop,
             parallel,
+            ..PartRun::new(fixed("sys"))
         };
-        run_parts(llm, paragraphs, &run)
+        block_on(run_parts(llm, paragraphs, &run, None::<&()>))
+    }
+
+    /// The same system prompt for every part.
+    fn fixed(system: &str) -> SystemPrompt {
+        let system = system.to_string();
+        Arc::new(move |_: &str| system.clone())
+    }
+
+    fn block_on<T>(
+        work: impl std::future::Future<Output = Result<T, AppError>>,
+    ) -> Result<T, AiError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        Ok(runtime.block_on(work)?)
     }
 
     /// What the core translation repo reads from the library file `conn` is on.
@@ -1158,24 +1166,12 @@ pub(crate) mod tests {
             .map(|i| format!("Part {i}. {}", "word ".repeat(CHUNK_CHARS / 5)))
             .collect();
         for want in [1, 2, 5] {
-            let llm = Busy {
+            let llm = Arc::new(Busy {
                 inner: Fake::new("vi"),
                 now: Default::default(),
                 most: Default::default(),
-            };
-            let (out, _, _) = run_chunks_with(
-                &llm,
-                &|_: &str| "sys".to_string(),
-                "",
-                None,
-                &paragraphs,
-                None,
-                None,
-                None,
-                None,
-                want,
-            )
-            .unwrap();
+            });
+            let (out, _, _) = run_chunks_with(llm.clone(), "", None, &paragraphs, want).unwrap();
             assert_eq!(out.len(), paragraphs.len());
             assert_eq!(llm.most.load(Ordering::SeqCst), want, "{want}");
         }
@@ -1522,18 +1518,16 @@ pub(crate) mod tests {
             .chain(std::iter::once("\u{FFFC}pic".to_string()))
             .chain(std::iter::once("last".to_string()))
             .collect();
-        let llm = Fake::new("en");
+        let llm = Arc::new(Fake::new("en"));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         let progress = move |done: usize, total: usize| log.lock().unwrap().push((done, total));
         let (out, title, _) = run_chunks(
-            &llm,
-            &|_: &str| "novel translator".to_string(),
+            llm.clone(),
+            "novel translator",
             &paragraphs,
             Some(("title".into(), "Chapter 1".into())),
-            Some(&progress),
-            None,
-            None,
+            Some(Arc::new(progress)),
         )
         .unwrap();
         let want: Vec<String> = paragraphs
@@ -1566,15 +1560,7 @@ pub(crate) mod tests {
         }
         let paragraphs = vec!["a".to_string(), "b".to_string()];
         assert!(matches!(
-            run_chunks(
-                &Down,
-                &|_: &str| "x".to_string(),
-                &paragraphs,
-                None,
-                None,
-                None,
-                None
-            ),
+            run_chunks(Arc::new(Down), "x", &paragraphs, None, None),
             Err(AiError::Timeout)
         ));
     }
@@ -1722,17 +1708,8 @@ pub(crate) mod tests {
         let paragraphs: Vec<String> = (0..4)
             .map(|i| format!("p{i} {}", "x".repeat(1500)))
             .collect();
-        let llm = Fake::new("en");
-        run_chunks(
-            &llm,
-            &|_: &str| "novel translator".to_string(),
-            &paragraphs,
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+        let llm = Arc::new(Fake::new("en"));
+        run_chunks(llm.clone(), "novel translator", &paragraphs, None, None).unwrap();
         let calls = llm.calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
         let first = calls.iter().find(|(_, u)| u.starts_with("p0")).unwrap();
@@ -1777,20 +1754,11 @@ pub(crate) mod tests {
         let paragraphs: Vec<String> = (0..6)
             .map(|i| format!("p{i} {}", "y".repeat(500)))
             .collect();
-        let llm = Short {
+        let llm = Arc::new(Short {
             max: 1200,
             calls: Mutex::new(Vec::new()),
-        };
-        let (out, _, found) = run_chunks(
-            &llm,
-            &|_: &str| "t".to_string(),
-            &paragraphs,
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+        });
+        let (out, _, found) = run_chunks(llm.clone(), "t", &paragraphs, None, None).unwrap();
         let want: Vec<String> = paragraphs.iter().map(|p| format!("[tr] {p}")).collect();
         assert_eq!(out, want);
         // One part, cut; its halves (3 paragraphs) cut again; then 4 pieces of 1-2.
@@ -1803,36 +1771,26 @@ pub(crate) mod tests {
     fn a_long_paragraph_cut_off_is_split_between_sentences() {
         let sentence = format!("{}. ", "z".repeat(99));
         let long = sentence.repeat(10).trim().to_string();
-        let llm = Short {
+        let llm = Arc::new(Short {
             max: 600,
             calls: Mutex::new(Vec::new()),
-        };
-        let (out, _, _) = run_chunks(
-            &llm,
-            &|_: &str| "t".to_string(),
-            std::slice::from_ref(&long),
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+        });
+        let (out, _, _) =
+            run_chunks(llm.clone(), "t", std::slice::from_ref(&long), None, None).unwrap();
         assert_eq!(out.len(), 1, "still one paragraph: {out:?}");
         assert_eq!(out[0].replace("[tr] ", ""), long);
         // Too short to cut: the error stands.
-        let llm = Short {
+        let llm = Arc::new(Short {
             max: 10,
             calls: Mutex::new(Vec::new()),
-        };
+        });
         assert!(matches!(
             run_chunks(
-                &llm,
-                &|_: &str| "t".to_string(),
+                llm.clone(),
+                "t",
                 &["a b c d e f g h i j k l".into()],
                 None,
-                None,
-                None,
-                None,
+                None
             ),
             Err(AiError::Truncated(_))
         ));
@@ -1892,8 +1850,8 @@ pub(crate) mod tests {
         Ok(serde_json::json!({ "role": "assistant", "content": null, "tool_calls": list }))
     }
 
-    fn tools_with<'a>(lookup: &'a (dyn Fn(&str) -> String + Sync)) -> PartTools<'a> {
-        PartTools::new("", lookup, &|_| {})
+    fn tools_with(lookup: impl Fn(&str) -> String + Send + Sync + 'static) -> Arc<PartTools> {
+        Arc::new(PartTools::new("", Arc::new(lookup), Arc::new(|_| {})))
     }
 
     #[test]
@@ -1904,26 +1862,21 @@ pub(crate) mod tests {
         ];
         let facts =
             serde_json::json!({ "entries": [{ "name": "Tề tiên sinh", "kind": "character" }] });
-        let llm = Tooly::new(vec![calls(vec![
+        let llm = Arc::new(Tooly::new(vec![calls(vec![
             call(
                 "c1",
                 "process_content",
                 serde_json::json!({ "paragraphs": ["Trần Bình An nói với Tề tiên sinh.", "Hắn rời đi."] }),
             ),
             call("c2", "process_wiki", facts.clone()),
-        ])]);
+        ])]));
         let lookup = |_: &str| "[]".to_string();
-        let tools = tools_with(&lookup);
+        let tools = tools_with(lookup);
         let (out, _, found) = run_chunks_with(
-            &llm,
-            &|_: &str| "sys".to_string(),
+            llm.clone(),
             "EXTRACT",
-            Some(&tools),
+            Some(tools.clone()),
             &paragraphs,
-            None,
-            None,
-            None,
-            None,
             PARALLEL_DEFAULT,
         )
         .unwrap();
@@ -1945,7 +1898,7 @@ pub(crate) mod tests {
     #[test]
     fn a_name_looked_up_is_answered_and_the_part_asked_again() {
         let paragraphs = vec!["Tề tiên sinh cười.".to_string()];
-        let llm = Tooly::new(vec![
+        let llm = Arc::new(Tooly::new(vec![
             calls(vec![call(
                 "t1",
                 "lookup_wiki",
@@ -1956,23 +1909,19 @@ pub(crate) mod tests {
                 "process_content",
                 serde_json::json!({ "paragraphs": ["Tề tiên sinh mỉm cười."] }),
             )]),
-        ]);
-        let asked_for = Mutex::new(Vec::<String>::new());
-        let lookup = |q: &str| {
-            asked_for.lock().unwrap().push(q.to_string());
+        ]));
+        let asked_for = Arc::new(Mutex::new(Vec::<String>::new()));
+        let into = asked_for.clone();
+        let lookup = move |q: &str| {
+            into.lock().unwrap().push(q.to_string());
             r#"[{"name":"Tề Tĩnh Xuân","aliases":["Tề tiên sinh"]}]"#.to_string()
         };
-        let tools = tools_with(&lookup);
+        let tools = tools_with(lookup);
         let (out, _, found) = run_chunks_with(
-            &llm,
-            &|_: &str| "sys".to_string(),
+            llm.clone(),
             "",
-            Some(&tools),
+            Some(tools.clone()),
             &paragraphs,
-            None,
-            None,
-            None,
-            None,
             PARALLEL_DEFAULT,
         )
         .unwrap();
@@ -1996,19 +1945,14 @@ pub(crate) mod tests {
     fn without_tools_the_parts_are_asked_as_text() {
         let paragraphs = vec!["Một.".to_string(), "Hai.".to_string()];
         // The API refuses tools: the part is asked as text, and tools stay off.
-        let llm = Tooly::new(vec![Err(AiError::Http(400, "tools".into()))]);
+        let llm = Arc::new(Tooly::new(vec![Err(AiError::Http(400, "tools".into()))]));
         let lookup = |_: &str| "[]".to_string();
-        let tools = tools_with(&lookup);
+        let tools = tools_with(lookup);
         let (out, _, _) = run_chunks_with(
-            &llm,
-            &|_: &str| "sys".to_string(),
+            llm.clone(),
             "EXTRACT",
-            Some(&tools),
+            Some(tools.clone()),
             &paragraphs,
-            None,
-            None,
-            None,
-            None,
             PARALLEL_DEFAULT,
         )
         .unwrap();
@@ -2016,39 +1960,29 @@ pub(crate) mod tests {
         assert!(tools.off.load(Ordering::SeqCst));
         assert_eq!(*llm.texts.lock().unwrap(), 1);
         // A reply in words instead of the tool is the text, as a text answer is.
-        let llm = Tooly::new(vec![Ok(
+        let llm = Arc::new(Tooly::new(vec![Ok(
             serde_json::json!({ "role": "assistant", "content": "Một!\n\nHai!" }),
-        )]);
-        let tools = tools_with(&lookup);
+        )]));
+        let tools = tools_with(lookup);
         let (out, _, _) = run_chunks_with(
-            &llm,
-            &|_: &str| "sys".to_string(),
+            llm.clone(),
             "",
-            Some(&tools),
+            Some(tools.clone()),
             &paragraphs,
-            None,
-            None,
-            None,
-            None,
             PARALLEL_DEFAULT,
         )
         .unwrap();
         assert_eq!(out, vec!["Một!", "Hai!"]);
         // Arguments that are not JSON: asked again as text.
-        let llm = Tooly::new(vec![calls(vec![
+        let llm = Arc::new(Tooly::new(vec![calls(vec![
             serde_json::json!({ "id": "x", "function": { "name": "process_content", "arguments": "{\"paragraphs\": [\"cut" } }),
-        ])]);
-        let tools = tools_with(&lookup);
+        ])]));
+        let tools = tools_with(lookup);
         let (out, _, _) = run_chunks_with(
-            &llm,
-            &|_: &str| "sys".to_string(),
+            llm.clone(),
             "",
-            Some(&tools),
+            Some(tools.clone()),
             &paragraphs,
-            None,
-            None,
-            None,
-            None,
             PARALLEL_DEFAULT,
         )
         .unwrap();

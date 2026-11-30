@@ -4,8 +4,12 @@ use crate::modules::translate::flows::prompts::context_prompt;
 use crate::modules::translate::reply_text::{
     clean, context_of, fit, fnv1a, reply_paragraphs, split_reply, IMAGE_MARK,
 };
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use crate::shared::AppError;
+use futures::channel::mpsc;
+use futures::StreamExt;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Text sent to the LLM in one go, in characters.
 pub const CHUNK_CHARS: usize = 3500;
@@ -13,36 +17,58 @@ pub const CHUNK_CHARS: usize = 3500;
 /// A chapter back from the LLM: its paragraphs, the title's reply, the wiki facts.
 pub type Parts = (Vec<String>, Option<String>, Vec<String>);
 
+/// The system prompt for a part's text.
+pub type SystemPrompt = Arc<dyn Fn(&str) -> String + Send + Sync>;
+/// Called with (parts done, parts in all).
+pub type Progress = Arc<dyn Fn(usize, usize) + Send + Sync>;
+
 /// How `run_parts` asks: each part's system prompt, and what goes with the parts.
-pub struct PartRun<'a> {
-    /// The system prompt for a part's text.
-    pub system: &'a (dyn Fn(&str) -> String + Sync),
+#[derive(Clone)]
+pub struct PartRun {
+    pub system: SystemPrompt,
     /// Added to a part asked as text, so its reply also brings the wiki facts.
-    pub extract: &'a str,
-    pub tools: Option<&'a PartTools<'a>>,
+    pub extract: String,
+    pub tools: Option<Arc<PartTools>>,
     /// A system prompt and the title, asked alongside the parts.
     pub title: Option<(String, String)>,
-    /// Called with (parts done, parts in all).
-    pub progress: Option<&'a (dyn Fn(usize, usize) + Send + Sync)>,
-    pub store: Option<&'a dyn PartStore>,
-    pub stop: Option<&'a AtomicBool>,
+    pub progress: Option<Progress>,
+    pub stop: Option<Arc<AtomicBool>>,
     /// Parts sent to the LLM at the same time (at least one).
     pub parallel: usize,
 }
 
-impl<'a> PartRun<'a> {
-    /// Parts asked as text with `system`, one at a time, nothing kept.
-    pub fn new(system: &'a (dyn Fn(&str) -> String + Sync)) -> Self {
+impl PartRun {
+    /// Parts asked as text with `system`, one at a time.
+    pub fn new(system: SystemPrompt) -> Self {
         Self {
             system,
-            extract: "",
+            extract: String::new(),
             tools: None,
             title: None,
             progress: None,
-            store: None,
             stop: None,
             parallel: 1,
         }
+    }
+
+    /// The reply to one request, on a worker thread.
+    fn answer(&self, llm: &dyn Chat, ask: &Ask) -> Result<String, AiError> {
+        match ask {
+            Ask::Part { paras, context, .. } => {
+                let system = &self.system;
+                let prompt = |text: &str| match context {
+                    Some(c) => format!("{}{}", system(text), context_prompt(c)),
+                    None => system(text),
+                };
+                let paras: Vec<&str> = paras.iter().map(String::as_str).collect();
+                answer_part(llm, &prompt, &self.extract, &paras, self.tools.as_deref())
+            }
+            Ask::Title(prompt, text) => AiError::keep_cut(llm.chat(prompt, text)),
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst))
     }
 }
 
@@ -59,12 +85,16 @@ impl<'a> PartRun<'a> {
 /// reply cut off by the model's length limit is asked again in two halves instead
 /// of losing its end; and a reply that put its paragraphs on single lines is split
 /// on those lines, so the parts do not run into each other.
-pub fn run_parts(llm: &dyn Chat, paragraphs: &[String], run: &PartRun) -> Result<Parts, AiError> {
-    let system = run.system;
+pub async fn run_parts<S: PartStore>(
+    llm: Arc<dyn Chat>,
+    paragraphs: &[String],
+    run: &PartRun,
+    store: Option<&S>,
+) -> Result<Parts, AppError> {
     // Whole blocks are gathered up to about `CHUNK_CHARS`: a part is the blocks
     // `start..start + len` of the chapter, and a picture ends the part before it.
-    let mut pieces: Vec<(usize, Vec<&str>)> = Vec::new();
-    let mut chunk: Vec<&str> = Vec::new();
+    let mut pieces: Vec<(usize, Vec<String>)> = Vec::new();
+    let mut chunk: Vec<String> = Vec::new();
     let mut size = 0;
     for (i, p) in paragraphs.iter().enumerate() {
         let picture = p.starts_with(IMAGE_MARK);
@@ -75,7 +105,7 @@ pub fn run_parts(llm: &dyn Chat, paragraphs: &[String], run: &PartRun) -> Result
         }
         if !picture {
             size += len;
-            chunk.push(p);
+            chunk.push(p.clone());
         }
     }
     if !chunk.is_empty() {
@@ -91,100 +121,105 @@ pub fn run_parts(llm: &dyn Chat, paragraphs: &[String], run: &PartRun) -> Result
             paras: paras.clone(),
             context: before.map(context_of),
         });
-        before = paras.last().copied();
+        before = paras.last().map(String::as_str);
     }
     let parts = asks.len();
     if let Some((prompt, text)) = &run.title {
-        asks.push(Ask::Title(prompt, text));
+        asks.push(Ask::Title(prompt.clone(), text.clone()));
     }
     let total = asks.len();
-    let replies: Vec<Mutex<Option<String>>> = (0..total).map(|_| Mutex::new(None)).collect();
-    let next = AtomicUsize::new(0);
-    let done = AtomicUsize::new(0);
-    let failed: Mutex<Option<AiError>> = Mutex::new(None);
     // A part's key in the cache; the title's is told apart from the text parts'.
     let key = |i: usize, text: &str| {
         let kind = if i < parts { "p" } else { "t" };
         format!("{kind}:{:016x}:{}", fnv1a(text), text.len())
     };
+    let mut replies: Vec<Option<String>> = vec![None; total];
     // The parts kept from an earlier try.
-    let mut kept = 0;
-    if let Some(c) = run.store {
+    if let Some(c) = store {
         for (i, ask) in asks.iter().enumerate() {
-            if let Some(reply) = c.get(&key(i, &ask.text()))? {
+            if let Some(reply) = c.get(&key(i, &ask.text())).await? {
                 if let Some((start, blocks)) = ask.blocks(&reply) {
-                    c.place(start, &blocks)?;
+                    c.place(start, &blocks).await?;
                 }
-                *replies[i].lock().unwrap() = Some(reply);
-                kept += 1;
+                replies[i] = Some(reply);
             }
         }
     }
-    done.store(kept, Ordering::SeqCst);
-    if let Some(p) = run.progress {
-        p(kept, total);
+    let mut done = replies.iter().filter(|r| r.is_some()).count();
+    if let Some(p) = &run.progress {
+        p(done, total);
     }
-    std::thread::scope(|s| {
-        for _ in 0..run.parallel.max(1).min(total) {
-            s.spawn(|| loop {
-                if failed.lock().unwrap().is_some() {
-                    return;
+
+    // why: `Chat` blocks, so the asks run on threads of their own and the replies
+    // come back here, where the store is written without blocking a runtime.
+    let asks = Arc::new(asks);
+    let todo: VecDeque<usize> = (0..total).filter(|&i| replies[i].is_none()).collect();
+    let workers = run.parallel.max(1).min(todo.len());
+    let todo = Arc::new(Mutex::new(todo));
+    let failed = Arc::new(AtomicBool::new(false));
+    let (tx, mut rx) = mpsc::unbounded::<(usize, Result<String, AiError>)>();
+    for _ in 0..workers {
+        let (llm, run, asks, todo, failed, tx) = (
+            llm.clone(),
+            run.clone(),
+            asks.clone(),
+            todo.clone(),
+            failed.clone(),
+            tx.clone(),
+        );
+        std::thread::spawn(move || loop {
+            if failed.load(Ordering::SeqCst) {
+                return;
+            }
+            let Some(i) = todo.lock().unwrap().pop_front() else {
+                return;
+            };
+            let reply = if run.stopped() {
+                Err(AiError::Stopped)
+            } else {
+                run.answer(llm.as_ref(), &asks[i])
+            };
+            let failed_now = reply.is_err();
+            if failed_now {
+                failed.store(true, Ordering::SeqCst);
+            }
+            if tx.unbounded_send((i, reply)).is_err() || failed_now {
+                return;
+            }
+        });
+    }
+    drop(tx);
+    let mut first_error: Option<AiError> = None;
+    while let Some((i, reply)) = rx.next().await {
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(e) => {
+                first_error.get_or_insert(e);
+                continue;
+            }
+        };
+        if let Some(c) = store {
+            // Not kept is only slower next time: the part is asked again.
+            if let Err(e) = c.put(&key(i, &asks[i].text()), &reply).await {
+                eprintln!("ai part cache: {e}");
+            }
+            // The part's blocks go in the translation where they belong.
+            if let Some((start, blocks)) = asks[i].blocks(&reply) {
+                if let Err(e) = c.place(start, &blocks).await {
+                    eprintln!("ai draft: {e}");
                 }
-                let i = next.fetch_add(1, Ordering::SeqCst);
-                let Some(ask) = asks.get(i) else {
-                    return;
-                };
-                if replies[i].lock().unwrap().is_some() {
-                    continue;
-                }
-                if run.stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
-                    failed.lock().unwrap().get_or_insert(AiError::Stopped);
-                    return;
-                }
-                let reply = match ask {
-                    Ask::Part { paras, context, .. } => {
-                        let prompt = |text: &str| match context {
-                            Some(c) => format!("{}{}", system(text), context_prompt(c)),
-                            None => system(text),
-                        };
-                        answer_part(llm, &prompt, run.extract, paras, run.tools)
-                    }
-                    Ask::Title(prompt, text) => AiError::keep_cut(llm.chat(prompt, text)),
-                };
-                match reply {
-                    Ok(reply) => {
-                        if let Some(c) = run.store {
-                            // Not kept is only slower next time: the part is asked again.
-                            if let Err(e) = c.put(&key(i, &ask.text()), &reply) {
-                                eprintln!("ai part cache: {e}");
-                            }
-                            // The part's blocks go in the translation where they belong.
-                            if let Some((start, blocks)) = ask.blocks(&reply) {
-                                if let Err(e) = c.place(start, &blocks) {
-                                    eprintln!("ai draft: {e}");
-                                }
-                            }
-                        }
-                        *replies[i].lock().unwrap() = Some(reply);
-                        let n = done.fetch_add(1, Ordering::SeqCst) + 1;
-                        if let Some(p) = run.progress {
-                            p(n, total);
-                        }
-                    }
-                    Err(e) => {
-                        failed.lock().unwrap().get_or_insert(e);
-                        return;
-                    }
-                }
-            });
+            }
         }
-    });
-    if let Some(e) = failed.into_inner().unwrap() {
-        return Err(e);
+        replies[i] = Some(reply);
+        done += 1;
+        if let Some(p) = &run.progress {
+            p(done, total);
+        }
     }
-    let mut replies = replies
-        .into_iter()
-        .map(|r| r.into_inner().unwrap().unwrap_or_default());
+    if let Some(e) = first_error {
+        return Err(e.into());
+    }
+    let mut replies = replies.into_iter().map(Option::unwrap_or_default);
     // Put back by place: pictures stay where they are, each part's blocks go where
     // the blocks it was made from are.
     let mut out: Vec<String> = paragraphs
@@ -218,79 +253,69 @@ pub fn run_parts(llm: &dyn Chat, paragraphs: &[String], run: &PartRun) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::FnChat;
-    use std::collections::HashMap;
+    use crate::testing::{FakePartStore, FnChat};
 
-    /// A store in memory: replies by key and the draft by position.
-    #[derive(Default)]
-    struct Kept {
-        replies: Mutex<HashMap<String, String>>,
-        draft: Mutex<Vec<(usize, Vec<String>)>>,
+    fn echo() -> Arc<FnChat> {
+        Arc::new(FnChat::new(|_, user| Ok(format!("[{user}]"))))
     }
 
-    impl PartStore for Kept {
-        fn get(&self, key: &str) -> Result<Option<String>, AiError> {
-            Ok(self.replies.lock().unwrap().get(key).cloned())
-        }
-        fn put(&self, key: &str, reply: &str) -> Result<(), AiError> {
-            self.replies
-                .lock()
-                .unwrap()
-                .insert(key.into(), reply.into());
-            Ok(())
-        }
-        fn place(&self, start: usize, blocks: &[String]) -> Result<(), AiError> {
-            self.draft.lock().unwrap().push((start, blocks.to_vec()));
-            Ok(())
-        }
+    fn system() -> SystemPrompt {
+        Arc::new(|_: &str| "sys".to_string())
     }
 
-    fn echo() -> FnChat {
-        FnChat::new(|_, user| Ok(format!("[{user}]")))
-    }
-
-    #[test]
-    fn parts_come_back_in_place_around_pictures_with_the_title() {
+    #[tokio::test]
+    async fn parts_come_back_in_place_around_pictures_with_the_title() {
         let paragraphs: Vec<String> = ["a", "\u{FFFC}img", "b"].map(String::from).to_vec();
-        let system = |_: &str| "sys".to_string();
         let run = PartRun {
             title: Some(("title".into(), "T".into())),
             parallel: 3,
-            ..PartRun::new(&system)
+            ..PartRun::new(system())
         };
-        let (out, title, found) = run_parts(&echo(), &paragraphs, &run).unwrap();
+        let (out, title, found) = run_parts(echo(), &paragraphs, &run, None::<&()>)
+            .await
+            .unwrap();
         assert_eq!(out, vec!["[a]", "\u{FFFC}img", "[b]"]);
         assert_eq!((title.as_deref(), found.len()), (Some("[T]"), 0));
     }
 
-    #[test]
-    fn kept_replies_are_not_asked_again_and_each_part_is_placed() {
+    #[tokio::test]
+    async fn kept_replies_are_not_asked_again_and_each_part_is_placed() {
         let paragraphs: Vec<String> = vec!["x".repeat(CHUNK_CHARS), "y".into()];
-        let system = |_: &str| String::new();
-        let store = Kept::default();
-        let run = PartRun {
-            store: Some(&store),
-            ..PartRun::new(&system)
-        };
+        let store = FakePartStore::default();
+        let run = PartRun::new(system());
         let llm = echo();
-        run_parts(&llm, &paragraphs, &run).unwrap();
+        run_parts(llm.clone(), &paragraphs, &run, Some(&store))
+            .await
+            .unwrap();
         assert_eq!(llm.calls().len(), 2);
-        assert_eq!(store.draft.lock().unwrap().len(), 2);
+        assert_eq!(store.placed().len(), 2);
         let again = echo();
-        let (out, _, _) = run_parts(&again, &paragraphs, &run).unwrap();
+        let (out, _, _) = run_parts(again.clone(), &paragraphs, &run, Some(&store))
+            .await
+            .unwrap();
         assert_eq!((again.calls().len(), out[1].as_str()), (0, "[y]"));
     }
 
-    #[test]
-    fn a_stop_ends_the_run() {
+    #[tokio::test]
+    async fn a_stop_ends_the_run() {
         let paragraphs = vec!["a".to_string()];
-        let system = |_: &str| String::new();
-        let stop = AtomicBool::new(true);
         let run = PartRun {
-            stop: Some(&stop),
-            ..PartRun::new(&system)
+            stop: Some(Arc::new(AtomicBool::new(true))),
+            ..PartRun::new(system())
         };
-        let err = run_parts(&echo(), &paragraphs, &run).unwrap_err();
-        assert!(matches!(err, AiError::Stopped));
+        let err = run_parts(echo(), &paragraphs, &run, None::<&()>)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Ai(AiError::Stopped)));
+    }
+
+    #[tokio::test]
+    async fn the_first_error_is_returned() {
+        let llm = Arc::new(FnChat::new(|_, _| Err(AiError::Other("down".into()))));
+        let run = PartRun::new(system());
+        let err = run_parts(llm, &["a".to_string()], &run, None::<&()>)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Ai(AiError::Other(m)) if m == "down"));
     }
 }

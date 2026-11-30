@@ -43,7 +43,7 @@ mod tests {
     use super::*;
     use crate::modules::translate::reply_text::WIKI_MARK;
     use crate::testing::FnChat;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn a_text_answer_keeps_its_facts_and_chatter_is_asked_again() {
@@ -56,10 +56,13 @@ mod tests {
                 _ => Ok(format!("Một.\n{WIKI_MARK}\n{{\"entries\":[]}}")),
             }
         });
-        let kept = Mutex::new(Vec::new());
-        let lookup = |_: &str| String::new();
-        let keep = |f: &str| kept.lock().unwrap().push(f.trim().to_string());
-        let tools = PartTools::new("", &lookup, &keep);
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let into = kept.clone();
+        let tools = PartTools::new(
+            "",
+            Arc::new(|_| String::new()),
+            Arc::new(move |f| into.lock().unwrap().push(f.trim().to_string())),
+        );
         let reply = answer_part(&llm, &|_| "sys".into(), "", &["Một."], Some(&tools)).unwrap();
         assert!(reply.starts_with("Một."));
         assert_eq!(kept.lock().unwrap().as_slice(), ["{\"entries\":[]}"]);
