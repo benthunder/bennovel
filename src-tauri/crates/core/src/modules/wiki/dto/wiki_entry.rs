@@ -4,6 +4,10 @@ use std::collections::BTreeMap;
 
 /// The key of a description in the book's own language.
 pub const RAW: &str = "raw";
+/// The one language the wiki is written in: names, descriptions, relations and notes
+/// are Vietnamese, whatever language a chapter is translated into. The original name
+/// (`name`, `aliases`) stays as the text writes it, for finding it in the raw text.
+pub const WIKI_LANG: &str = "vi";
 
 /// One thing the wiki knows: a character, place, faction, item, level, skill or term.
 #[derive(Debug, Clone, Serialize, PartialEq)]

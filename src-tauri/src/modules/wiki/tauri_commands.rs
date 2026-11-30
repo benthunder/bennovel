@@ -1,7 +1,8 @@
 //! Inbound adapter: Tauri commands of a book's wiki that need no AI.
 
-use crate::shared::user_db;
-use bennovel_core::modules::wiki::{BookWiki, WikiService};
+use super::SqliteNameIndex;
+use crate::shared::{user_db, user_db_path};
+use bennovel_core::modules::wiki::{BookWiki, WikiEntry, WikiService};
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::wiki::SeaOrmWikiRepo;
 use tauri::{AppHandle, Runtime};
@@ -9,9 +10,10 @@ use tauri::{AppHandle, Runtime};
 async fn service<R: Runtime>(
     app: &AppHandle<R>,
     user: &str,
-) -> Result<WikiService<SeaOrmWikiRepo>, AppError> {
+) -> Result<WikiService<SeaOrmWikiRepo, SqliteNameIndex>, AppError> {
+    let names = SqliteNameIndex::new(user_db_path(app, user)?);
     let db = user_db(app, user).await?;
-    Ok(WikiService::new(SeaOrmWikiRepo::new(db)))
+    Ok(WikiService::new(SeaOrmWikiRepo::new(db), names))
 }
 
 /// A book's wiki: entries, relations and its settings.
@@ -64,4 +66,45 @@ pub async fn wiki_unrelate<R: Runtime>(
     uid: String,
 ) -> Result<(), AppError> {
     service(&app, &user).await?.remove_relation(&uid).await
+}
+
+/// Unlinks a word from an entry; the AI and merges never add it back.
+#[tauri::command]
+pub async fn wiki_unlink<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    uid: String,
+    word: String,
+) -> Result<WikiEntry, AppError> {
+    service(&app, &user).await?.unlink(&uid, &word).await
+}
+
+/// Lets words unlinked before be the entry's aliases again.
+#[tauri::command]
+pub async fn wiki_unblock<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    uid: String,
+    words: Vec<String>,
+) -> Result<(), AppError> {
+    service(&app, &user).await?.unblock(&uid, &words).await
+}
+
+/// A relation the user added; returns its uid.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn wiki_relate<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    from_uid: String,
+    to_uid: String,
+    kind: String,
+    lang: String,
+    note: String,
+) -> Result<String, AppError> {
+    service(&app, &user)
+        .await?
+        .add_relation(novel_id, &from_uid, &to_uid, &kind, &lang, &note)
+        .await
 }

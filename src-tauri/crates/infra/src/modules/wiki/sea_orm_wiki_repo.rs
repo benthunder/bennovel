@@ -2,13 +2,16 @@ use super::chapter_shown::chapter_shown;
 use super::wiki_entry_row::WikiEntryRow;
 use super::wiki_relation_row::WikiRelationRow;
 use crate::entities::{wiki_book, wiki_entry, wiki_note, wiki_relation};
-use crate::{begin_write, db_err};
-use bennovel_core::modules::wiki::{WikiEntry, WikiNote, WikiRelation, WikiRepo};
+use crate::{begin_write, db_err, new_uid};
+use bennovel_core::modules::wiki::{NewRelation, WikiEntry, WikiNote, WikiRelation, WikiRepo};
 use bennovel_core::shared::AppError;
 use sea_orm::sea_query::{Expr, Query, SelectStatement};
+use sea_orm::ActiveValue::Set;
 use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+    Select,
 };
+use std::collections::BTreeMap;
 
 /// `WikiRepo` on the library file through SeaORM.
 pub struct SeaOrmWikiRepo {
@@ -30,32 +33,44 @@ fn entry_uids(cond: Condition) -> SelectStatement {
         .to_owned()
 }
 
+/// Entries with the columns a `WikiEntry` needs and their chapter's shown number.
+fn entry_select() -> Select<wiki_entry::Entity> {
+    use wiki_entry::Column as C;
+    wiki_entry::Entity::find()
+        .select_only()
+        .columns([
+            C::NovelId,
+            C::Uid,
+            C::Kind,
+            C::Name,
+            C::Names,
+            C::Aliases,
+            C::Summaries,
+            C::FirstChapter,
+            C::Source,
+            C::UpdatedAt,
+            C::Rank,
+            C::Meta,
+            C::Blocked,
+        ])
+        .expr_as(
+            chapter_shown(
+                (wiki_entry::Entity, C::NovelId),
+                (wiki_entry::Entity, C::FirstChapter),
+            ),
+            "first_chapter_shown",
+        )
+}
+
+/// A list as stored in a JSON text column.
+fn json(v: &[String]) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
+}
+
 impl WikiRepo for SeaOrmWikiRepo {
     async fn entries(&self, novel_id: i64) -> Result<Vec<WikiEntry>, AppError> {
         use wiki_entry::Column as C;
-        let rows = wiki_entry::Entity::find()
-            .select_only()
-            .columns([
-                C::Uid,
-                C::Kind,
-                C::Name,
-                C::Names,
-                C::Aliases,
-                C::Summaries,
-                C::FirstChapter,
-                C::Source,
-                C::UpdatedAt,
-                C::Rank,
-                C::Meta,
-                C::Blocked,
-            ])
-            .expr_as(
-                chapter_shown(
-                    (wiki_entry::Entity, C::NovelId),
-                    (wiki_entry::Entity, C::FirstChapter),
-                ),
-                "first_chapter_shown",
-            )
+        let rows = entry_select()
             .filter(C::NovelId.eq(novel_id))
             .filter(C::Deleted.eq(false))
             .order_by_asc(C::Kind)
@@ -173,6 +188,126 @@ impl WikiRepo for SeaOrmWikiRepo {
             .map_err(db_err)?;
         Ok(())
     }
+
+    async fn entry(&self, uid: &str) -> Result<Option<(i64, WikiEntry)>, AppError> {
+        let row = entry_select()
+            .filter(wiki_entry::Column::Uid.eq(uid))
+            .into_model::<WikiEntryRow>()
+            .one(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(row.map(|r| (r.novel_id, WikiEntry::from(r))))
+    }
+
+    async fn set_aliases(
+        &self,
+        uid: &str,
+        aliases: &[String],
+        blocked: &[String],
+        at: i64,
+    ) -> Result<(), AppError> {
+        wiki_entry::Entity::update_many()
+            .col_expr(wiki_entry::Column::Aliases, Expr::value(json(aliases)))
+            .col_expr(wiki_entry::Column::Blocked, Expr::value(json(blocked)))
+            .col_expr(wiki_entry::Column::UpdatedAt, Expr::value(at))
+            .filter(wiki_entry::Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn set_blocked(&self, uid: &str, blocked: &[String]) -> Result<(), AppError> {
+        wiki_entry::Entity::update_many()
+            .col_expr(wiki_entry::Column::Blocked, Expr::value(json(blocked)))
+            .filter(wiki_entry::Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn relation_kind_named(
+        &self,
+        from: &str,
+        to: &str,
+        words: &str,
+    ) -> Result<Option<String>, AppError> {
+        // Labels are JSON; a pair of entries has few relations, so they're matched here.
+        let rows = self.between(from, to).await?;
+        Ok(rows
+            .into_iter()
+            .find(|r| {
+                r.kind == words
+                    || serde_json::from_str::<BTreeMap<String, String>>(&r.labels)
+                        .is_ok_and(|l| l.values().any(|v| v == words))
+            })
+            .map(|r| r.kind))
+    }
+
+    async fn relation(
+        &self,
+        from: &str,
+        to: &str,
+        kind: &str,
+    ) -> Result<Option<(String, bool)>, AppError> {
+        let rows = self.between(from, to).await?;
+        Ok(rows
+            .into_iter()
+            .find(|r| r.kind == kind)
+            .map(|r| (r.uid, r.deleted)))
+    }
+
+    async fn revive_relation(&self, uid: &str, note: &str, at: i64) -> Result<(), AppError> {
+        let mut update = wiki_relation::Entity::update_many()
+            .col_expr(wiki_relation::Column::Deleted, Expr::value(false))
+            .col_expr(wiki_relation::Column::UpdatedAt, Expr::value(at));
+        if !note.is_empty() {
+            update = update.col_expr(wiki_relation::Column::Note, Expr::value(note));
+        }
+        update
+            .filter(wiki_relation::Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn insert_relation(&self, n: &NewRelation, at: i64) -> Result<String, AppError> {
+        let uid = new_uid(&self.db).await?;
+        let row = wiki_relation::ActiveModel {
+            uid: Set(uid.clone()),
+            novel_id: Set(n.novel_id),
+            from_uid: Set(n.from_uid.clone()),
+            to_uid: Set(n.to_uid.clone()),
+            kind: Set(n.kind.clone()),
+            note: Set(n.note.clone()),
+            first_chapter: Set(n.first_chapter),
+            deleted: Set(false),
+            updated_at: Set(at),
+            labels: Set(serde_json::to_string(&n.labels).unwrap_or_else(|_| "{}".into())),
+            embedding: Set(None),
+            model: Set(None),
+            ..Default::default()
+        };
+        wiki_relation::Entity::insert(row)
+            .exec_without_returning(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(uid)
+    }
+}
+
+impl SeaOrmWikiRepo {
+    /// Every relation from `from` to `to`, removed ones too.
+    async fn between(&self, from: &str, to: &str) -> Result<Vec<wiki_relation::Model>, AppError> {
+        wiki_relation::Entity::find()
+            .filter(wiki_relation::Column::FromUid.eq(from))
+            .filter(wiki_relation::Column::ToUid.eq(to))
+            .all(&self.db)
+            .await
+            .map_err(db_err)
+    }
 }
 
 #[cfg(test)]
@@ -183,6 +318,7 @@ mod tests {
         seed_book, seed_chapters, seed_wiki_entry, seed_wiki_note, seed_wiki_relation, test_db,
     };
     use bennovel_core::modules::wiki::WikiService;
+    use bennovel_core::testing::FakeNameIndex;
     use sea_orm::ActiveValue::Set;
 
     /// Book 1: entries a (ch 1), b (ch 5), c; relations ab, ac; notes on a. Book 2: entry z.
@@ -297,7 +433,7 @@ mod tests {
     #[tokio::test]
     async fn the_service_reads_a_chapter_view_through_sea_orm() {
         let db = seeded().await;
-        let service = WikiService::new(SeaOrmWikiRepo::new(db.clone()));
+        let service = WikiService::new(SeaOrmWikiRepo::new(db.clone()), FakeNameIndex::default());
         let w = service.at_chapter(1, 3).await.unwrap();
         assert_eq!(uids(&w.entries, |e| &e.uid), vec!["c", "a"]);
         assert_eq!(uids(&w.relations, |r| &r.uid), vec!["ac"]);
@@ -308,5 +444,67 @@ mod tests {
         // A removed book takes its wiki with it.
         novel::Entity::delete_by_id(1).exec(&db).await.unwrap();
         assert!(service.load(1).await.unwrap().entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn entry_reads_removed_ones_with_their_book() {
+        let repo = SeaOrmWikiRepo::new(seeded().await);
+        repo.remove_entries(&["a".into()], 9).await.unwrap();
+        let (book, a) = repo.entry("a").await.unwrap().unwrap();
+        assert_eq!((book, a.name.as_str()), (1, "Lin"));
+        assert_eq!(repo.entry("nope").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn the_service_unlinks_and_unblocks_through_sea_orm() {
+        let service = WikiService::new(
+            SeaOrmWikiRepo::new(seeded().await),
+            FakeNameIndex::default(),
+        );
+        let a = service.unlink("a", "Lin Er").await.unwrap();
+        assert!(a.aliases.is_empty());
+        assert_eq!(a.blocked, vec!["Lin Er"]);
+        service.unblock("a", &["lin er".into()]).await.unwrap();
+        let w = service.load(1).await.unwrap();
+        assert!(w.entries.iter().all(|e| e.blocked.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn the_service_adds_and_finds_free_relations_through_sea_orm() {
+        let service = WikiService::new(
+            SeaOrmWikiRepo::new(seeded().await),
+            FakeNameIndex::default(),
+        );
+        let uid = service
+            .add_relation(1, "b", "c", "cứu mạng", "vi", "n")
+            .await
+            .unwrap();
+        assert_eq!(uid.len(), 32);
+        let again = service
+            .add_relation(1, "b", "c", "cứu mạng", "en", "")
+            .await
+            .unwrap();
+        assert_eq!(uid, again);
+        let r = service
+            .load(1)
+            .await
+            .unwrap()
+            .relations
+            .into_iter()
+            .find(|r| r.uid == uid)
+            .unwrap();
+        assert_eq!(
+            (r.note.as_str(), r.labels.get("vi").map(String::as_str)),
+            ("n", Some("cứu mạng"))
+        );
+        // A removed typed relation comes back with a new note.
+        service.remove_relation("ab").await.unwrap();
+        assert_eq!(
+            service
+                .add_relation(1, "a", "b", "friend_of", "vi", "x")
+                .await
+                .unwrap(),
+            "ab"
+        );
     }
 }
