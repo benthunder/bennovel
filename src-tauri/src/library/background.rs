@@ -14,7 +14,7 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code, unused_imports))]
 
 use super::queue::{self, Progress, Queue, Running};
-use super::translate::Stage;
+use bennovel_core::modules::translate::Stage;
 use std::path::PathBuf;
 #[cfg(target_os = "android")]
 use std::sync::{mpsc, OnceLock};

@@ -149,8 +149,8 @@ pub fn rewrite(conn: &Connection, novel_id: i64, new: &[Rule]) -> rusqlite::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::translate::tests::book;
     use crate::library::wiki::{self, EntryInput};
+    use crate::testing::book;
     use std::collections::BTreeMap;
 
     fn add(conn: &Connection, novel: i64, kind: &str, raw: &str, vi: &str) -> String {

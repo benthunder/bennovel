@@ -253,7 +253,9 @@ pub async fn run_parts<S: PartStore>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{FakePartStore, FnChat};
+    use crate::modules::translate::reply_text::{split_paragraphs, CONTEXT_CHARS, WIKI_MARK};
+    use crate::testing::{FakeChat, FakePartStore, FnChat};
+    use serde_json::json;
 
     fn echo() -> Arc<FnChat> {
         Arc::new(FnChat::new(|_, user| Ok(format!("[{user}]"))))
@@ -261,6 +263,53 @@ mod tests {
 
     fn system() -> SystemPrompt {
         Arc::new(|_: &str| "sys".to_string())
+    }
+
+    /// Each paragraph of a request back as "[tr] …".
+    fn tr(user: &str) -> String {
+        let out: Vec<String> = split_paragraphs(user)
+            .iter()
+            .map(|p| format!("[tr] {p}"))
+            .collect();
+        out.join("\n\n")
+    }
+
+    fn translator() -> Arc<FnChat> {
+        Arc::new(FnChat::new(|_, user| Ok(tr(user))))
+    }
+
+    /// `n` paragraphs "p<i> " followed by `len` times `fill`.
+    fn long(n: usize, fill: &str, len: usize) -> Vec<String> {
+        (0..n)
+            .map(|i| format!("p{i} {}", fill.repeat(len)))
+            .collect()
+    }
+
+    async fn run_text(
+        llm: Arc<dyn Chat>,
+        paragraphs: &[String],
+        run: PartRun,
+    ) -> Result<Parts, AppError> {
+        run_parts(llm, paragraphs, &run, None::<&()>).await
+    }
+
+    /// A run through the tools; the lookup answers `found`.
+    fn with_tools(found: &'static str) -> (PartRun, Arc<PartTools>) {
+        let tools = Arc::new(PartTools::new(
+            "",
+            Arc::new(move |_: &str| found.to_string()),
+            Arc::new(|_| {}),
+        ));
+        let run = PartRun {
+            extract: "EXTRACT".into(),
+            tools: Some(tools.clone()),
+            ..PartRun::new(system())
+        };
+        (run, tools)
+    }
+
+    fn calls(list: &[(&str, serde_json::Value)]) -> serde_json::Value {
+        FakeChat::tool_calls(list)
     }
 
     #[tokio::test]
@@ -317,5 +366,170 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::Ai(AiError::Other(m)) if m == "down"));
+    }
+
+    #[tokio::test]
+    async fn as_many_parts_as_the_setting_go_to_the_llm_at_once() {
+        let paragraphs = long(8, "word ", CHUNK_CHARS / 5);
+        for want in [1, 2, 5] {
+            let llm = Arc::new(FnChat::new(|_, user| Ok(tr(user))).slow(30));
+            let run = PartRun {
+                parallel: want,
+                ..PartRun::new(system())
+            };
+            let (out, _, _) = run_text(llm.clone(), &paragraphs, run).await.unwrap();
+            assert_eq!((out.len(), llm.most_at_once()), (paragraphs.len(), want));
+        }
+    }
+
+    #[tokio::test]
+    async fn long_chapters_go_in_parts_at_once_and_come_back_in_order() {
+        let mut paragraphs = long(12, "x", 1200);
+        paragraphs.extend(["\u{FFFC}pic".to_string(), "last".to_string()]);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let run = PartRun {
+            title: Some(("title".into(), "Chapter 1".into())),
+            progress: Some(Arc::new(move |done, total| {
+                log.lock().unwrap().push((done, total))
+            })),
+            parallel: 3,
+            ..PartRun::new(system())
+        };
+        let llm = translator();
+        let (out, title, _) = run_text(llm.clone(), &paragraphs, run).await.unwrap();
+        let want: Vec<String> = paragraphs
+            .iter()
+            .map(|p| match p.starts_with(IMAGE_MARK) {
+                true => p.clone(),
+                false => format!("[tr] {p}"),
+            })
+            .collect();
+        assert_eq!(out, want);
+        assert_eq!(title.as_deref(), Some("[tr] Chapter 1"));
+        // 12 long paragraphs make 6 parts, the last line a 7th, plus the title.
+        assert_eq!(llm.calls().len(), 8);
+        assert_eq!(seen.lock().unwrap().last(), Some(&(8, 8)));
+    }
+
+    #[tokio::test]
+    async fn each_part_gets_the_end_of_the_part_before() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let llm = Arc::new(FnChat::new(move |system, user| {
+            log.lock()
+                .unwrap()
+                .push((system.to_string(), user.to_string()));
+            Ok(tr(user))
+        }));
+        let paragraphs = long(4, "x", 1500);
+        run_text(llm, &paragraphs, PartRun::new(system()))
+            .await
+            .unwrap();
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        let (first, second) = (&calls[0], &calls[1]);
+        assert!(first.1.starts_with("p0") && !first.0.contains("<<<"));
+        // The second part sees the end of p1, not p1 itself in full.
+        let context = format!("<<<\n{}\n>>>", "x".repeat(CONTEXT_CHARS));
+        assert!(second.0.contains(&context) && !second.1.contains("p1"));
+    }
+
+    /// Cuts every reply off when it was asked for more than `max` characters.
+    fn short(max: usize) -> Arc<FnChat> {
+        Arc::new(FnChat::new(move |_, user| {
+            let reply = format!("{}\n{WIKI_MARK}\n{{}}", tr(user));
+            match user.chars().count() > max {
+                true => Err(AiError::Truncated(reply.chars().take(max / 2).collect())),
+                false => Ok(reply),
+            }
+        }))
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_part_comes_back_whole_with_the_facts_of_each_piece() {
+        let paragraphs = long(6, "y", 500);
+        let llm = short(1200);
+        let (out, _, found) = run_text(llm.clone(), &paragraphs, PartRun::new(system()))
+            .await
+            .unwrap();
+        let want: Vec<String> = paragraphs.iter().map(|p| format!("[tr] {p}")).collect();
+        assert_eq!(out, want);
+        assert!(llm.calls().len() > 1);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].matches("{}").count() >= 2);
+    }
+
+    #[tokio::test]
+    async fn a_long_paragraph_cut_off_is_split_between_sentences() {
+        let long = format!("{}. ", "z".repeat(99))
+            .repeat(10)
+            .trim()
+            .to_string();
+        let (out, _, _) = run_text(
+            short(600),
+            std::slice::from_ref(&long),
+            PartRun::new(system()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.len(), 1, "still one paragraph: {out:?}");
+        assert_eq!(out[0].replace("[tr] ", ""), long);
+        // Too short to cut: the error stands.
+        let err = run_text(
+            short(10),
+            &["a b c d e f g h i j k l".into()],
+            PartRun::new(system()),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::Ai(AiError::Truncated(_))));
+    }
+
+    #[tokio::test]
+    async fn a_part_comes_back_through_the_tools_in_one_request() {
+        let paragraphs = ["Trần Bình An đối với Tề tiên sinh nói.", "Hắn đi."].map(String::from);
+        let facts = json!({ "entries": [{ "name": "Tề tiên sinh", "kind": "character" }] });
+        let text = json!({ "paragraphs": ["Trần Bình An nói với Tề tiên sinh.", "Hắn rời đi."] });
+        let llm = Arc::new(FakeChat::new(vec![calls(&[
+            ("process_content", text),
+            ("process_wiki", facts.clone()),
+        ])]));
+        let (run, _) = with_tools("[]");
+        let (out, _, found) = run_text(llm.clone(), &paragraphs, run).await.unwrap();
+        assert_eq!(
+            out,
+            vec!["Trần Bình An nói với Tề tiên sinh.", "Hắn rời đi."]
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].trim(), facts.to_string());
+        // One tool request; the prompt says how to answer, not the JSON way.
+        assert_eq!((llm.calls().len(), llm.tools().len()), (1, 1));
+        let system = llm.calls()[0][0]["content"].as_str().unwrap().to_string();
+        assert!(system.starts_with("sys") && system.contains("process_content"));
+        assert!(!system.contains("EXTRACT"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_in_words_or_bad_arguments_fall_back_to_text() {
+        let paragraphs = ["Một.", "Hai."].map(String::from);
+        // A reply in words instead of the tool is the text, as a text answer is.
+        let llm = Arc::new(FakeChat::new(vec![
+            json!({ "role": "assistant", "content": "Một!\n\nHai!" }),
+        ]));
+        let (out, _, _) = run_text(llm, &paragraphs, with_tools("[]").0)
+            .await
+            .unwrap();
+        assert_eq!(out, vec!["Một!", "Hai!"]);
+        // Arguments that are not JSON: asked again as text.
+        let bad = json!({ "role": "assistant", "content": null, "tool_calls": [
+            { "id": "x", "function": { "name": "process_content", "arguments": "{\"paragraphs\": [\"cut" } }
+        ] });
+        let llm = Arc::new(FakeChat::new(vec![bad, json!("[txt] Một.\n\n[txt] Hai.")]));
+        let (out, _, _) = run_text(llm.clone(), &paragraphs, with_tools("[]").0)
+            .await
+            .unwrap();
+        assert_eq!(out, vec!["[txt] Một.", "[txt] Hai."]);
+        assert_eq!(llm.calls().len() - llm.tools().len(), 1);
     }
 }

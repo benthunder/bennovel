@@ -25,7 +25,7 @@ pub fn shape(lang: &str) -> String {
     }
     format!(
         "\"people\": [{{\"name\": original name of a character, \"gender\": male, female or unknown, \"age\": child, teen, young adult, adult, middle-aged or elder}}] for the characters in the text, and \"address\": [{{\"from\": original name of the speaker, \"to\": original name of the one spoken to, \"self_raw\": how the speaker refers to themself as written in the original text, \"calls_raw\": how the speaker calls the other as written in the original text, \"self\": the same in the {lang} translation, \"calls\": the same in the {lang} translation, \"tone\": respectful, familiar, intimate, cold, hostile or playful}}] for each pair who speak to each other",
-        lang = super::translate::lang_name(lang)
+        lang = bennovel_core::shared::lang_name(lang)
     )
 }
 
@@ -354,7 +354,7 @@ fn context(conn: &Connection, novel_id: i64, text: &str, lang: &str) -> rusqlite
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::translate::tests::book;
+    use crate::testing::book;
 
     #[test]
     fn keeps_the_cast_raw_and_translated_and_puts_it_back_in_prompts() {

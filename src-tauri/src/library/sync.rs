@@ -99,7 +99,7 @@ fn snapshot(
             }
             None => {
                 // The LLM settings (with their API key) and the AI queue stay on this device.
-                super::translate::strip(&copy)?;
+                strip_ai(&copy)?;
                 // The wiki's per-book state points at this library's ids.
                 super::wiki::strip(&copy)?;
             }
@@ -513,6 +513,14 @@ fn copy_details(tx: &Transaction, rid: i64, lid: i64) -> rusqlite::Result<()> {
         params![lid, rid],
     )?;
     Ok(())
+}
+
+/// Takes the LLM settings and the AI queue out of a copy about to be synced.
+fn strip_ai(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "delete from llm_config; delete from ai_jobs; delete from ai_parts; delete from ai_books;
+         delete from wiki_merge_blocks;",
+    )
 }
 
 #[cfg(test)]
@@ -956,5 +964,28 @@ mod tests {
             merge(&mut b, &bytes, &pb.with_extension("in")),
             Err(SyncError::Outdated)
         ));
+    }
+
+    #[test]
+    fn strip_forgets_the_llm() {
+        let (conn, _) = crate::testing::book("strip");
+        crate::library::llm::save(
+            &conn,
+            Some(&crate::library::llm::Config {
+                provider: "custom".into(),
+                base_url: "http://x/v1/".into(),
+                api_key: "sk".into(),
+                model: "m".into(),
+            }),
+        )
+        .unwrap();
+        assert!(
+            crate::library::llm::settings(&conn)
+                .unwrap()
+                .unwrap()
+                .has_key
+        );
+        strip_ai(&conn).unwrap();
+        assert!(crate::library::llm::load(&conn).unwrap().is_none());
     }
 }

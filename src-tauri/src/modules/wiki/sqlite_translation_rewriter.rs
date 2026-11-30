@@ -52,8 +52,8 @@ mod tests {
     #[tokio::test]
     async fn a_merge_writes_the_kept_name_into_the_translations_only() {
         use super::super::SqliteNameIndex;
-        use crate::library::translate::tests::book;
         use crate::library::{rules, wiki};
+        use crate::testing::book;
         use bennovel_core::modules::wiki::{MergePick, WikiMergeService};
         use bennovel_infra::modules::wiki::{SeaOrmChapterFactsRepo, SeaOrmWikiRepo};
 
