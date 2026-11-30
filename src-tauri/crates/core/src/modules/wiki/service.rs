@@ -3,6 +3,7 @@ use super::missing_words::missing_words;
 use super::name_rules::is_blocked;
 use super::relate::relate;
 use super::save_user_entry::save_user_entry;
+use super::search_entries::search_entries;
 use super::{
     skip_key, BookWiki, Ladder, NameIndex, NewRelation, TranslationRewriter, WikiEntry,
     WikiEntryInput, WikiRepo, RAW, WIKI_LANG,
@@ -164,18 +165,8 @@ impl<R: WikiRepo, N: NameIndex, T: TranslationRewriter> WikiService<R, N, T> {
 
     /// Entries matching `query`: the exact name first, then names containing it.
     pub async fn search(&self, novel_id: i64, query: &str) -> Result<Vec<WikiEntry>, AppError> {
-        let q = query.trim().to_lowercase();
         let all = self.repo.entries(novel_id).await?;
-        if q.is_empty() {
-            return Ok(all.into_iter().take(SEARCH_MAX).collect());
-        }
-        let mut found: Vec<WikiEntry> = all.into_iter().filter(|e| mentions(e, &q)).collect();
-        found.sort_by_key(|e| {
-            let name = e.name.to_lowercase();
-            (name != q, !name.contains(&q), e.name.clone())
-        });
-        found.truncate(SEARCH_MAX);
-        Ok(found)
+        Ok(search_entries(all, query, SEARCH_MAX))
     }
 
     /// How many entries lack a name or description in `lang`, and free relations words
@@ -257,14 +248,6 @@ impl<R: WikiRepo, N: NameIndex, T: TranslationRewriter> WikiService<R, N, T> {
 const SEARCH_MAX: usize = 50;
 
 /// Whether `e` mentions `q` (lower case) in its names, aliases or descriptions.
-fn mentions(e: &WikiEntry, q: &str) -> bool {
-    let has = |s: &str| s.to_lowercase().contains(q);
-    has(&e.name)
-        || e.aliases.iter().any(|a| has(a))
-        || e.names.values().any(|n| has(n))
-        || e.summaries.values().any(|s| has(s))
-}
-
 fn invalid(code: &str) -> AppError {
     AppError::Invalid(code.into())
 }

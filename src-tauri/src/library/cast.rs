@@ -8,7 +8,7 @@
 //! Kept on this device only (`cast_people`, `cast_address_raw`, `cast_address`),
 //! whether or not the wiki learns.
 
-use super::names::Finder;
+use bennovel_core::shared::Finder;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;

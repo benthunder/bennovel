@@ -233,7 +233,7 @@ impl Hits {
         if self.items.is_empty() {
             return String::new();
         }
-        let finder = super::names::Finder::new(
+        let finder = bennovel_core::shared::Finder::new(
             &self
                 .items
                 .iter()
@@ -291,8 +291,9 @@ pub fn hits(
             items: Vec::new(),
         });
     }
-    let finder =
-        super::names::Finder::new(&rows.iter().map(|r| vec![r.0.as_str()]).collect::<Vec<_>>());
+    let finder = bennovel_core::shared::Finder::new(
+        &rows.iter().map(|r| vec![r.0.as_str()]).collect::<Vec<_>>(),
+    );
     let exact: Vec<usize> = finder
         .hits(text)
         .into_iter()

@@ -59,6 +59,15 @@ impl AiError {
         self.pauses() && !matches!(self, AiError::NotSet | AiError::Auth(_))
     }
 
+    /// The API or model does not take tools, so the JSON way is used instead.
+    pub fn refuses_tools(&self) -> bool {
+        match self {
+            AiError::Http(400 | 404 | 405 | 422 | 501, _) => true,
+            AiError::Other(m) => m == "tools-unsupported",
+            _ => false,
+        }
+    }
+
     /// A reply cut off at the length limit taken as it is, for callers that make do
     /// with the start of it (as they did before it was told apart).
     pub fn keep_cut(r: Result<String, AiError>) -> Result<String, AiError> {
@@ -83,6 +92,14 @@ mod tests {
     fn serializes_as_its_message() {
         let json = serde_json::to_string(&AiError::Http(429, "slow down".into())).unwrap();
         assert_eq!(json, "\"llm-http 429: slow down\"");
+    }
+
+    #[test]
+    fn a_refusal_of_tools_is_told_apart() {
+        assert!(AiError::Http(400, "tools".into()).refuses_tools());
+        assert!(AiError::Other("tools-unsupported".into()).refuses_tools());
+        assert!(!AiError::Http(429, "slow".into()).refuses_tools());
+        assert!(!AiError::Network("down".into()).refuses_tools());
     }
 
     #[test]

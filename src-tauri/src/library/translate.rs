@@ -244,10 +244,7 @@ fn run_state<S: Serialize + serde::de::DeserializeOwned>(
         .enable_all()
         .build()
         .map_err(|e| AiError::Other(e.to_string()))?;
-    runtime.block_on(flow.run(&mut ctx)).map_err(|e| match e {
-        AppError::Ai(e) => e,
-        e => AiError::Other(e.to_string()),
-    })?;
+    runtime.block_on(flow.run(&mut ctx)).map_err(AiError::from)?;
     let value = ctx.get(STATE).cloned().unwrap_or_default();
     serde_json::from_value(value).map_err(|e| AiError::Other(e.to_string()))
 }
@@ -314,14 +311,14 @@ fn chapter_flow(llm: Arc<dyn Chat>, hooks: Hooks) -> ai_kit::Flow {
         if h.learn_in_background {
             let (later, model) = (f.clone(), model.clone());
             std::thread::spawn(move || {
-                if let Err(e) = learn(&later, model.as_ref()) {
+                if let Err(e) = learn(&later, model) {
                     eprintln!("wiki learn: {e}");
                 }
             });
             return Ok((f, StepOutcome::Done));
         }
         entered(&h.stage, Stage::Learn);
-        learn(&f, model.as_ref())?;
+        learn(&f, model.clone())?;
         Ok((f, StepOutcome::Done))
     };
     ai_kit::Flow {
@@ -420,10 +417,9 @@ fn save_chapter(f: &Flow, model: &str) -> Result<(), AiError> {
 }
 
 /// The learn node's work: the chapter into the book's wiki (wiki.rs).
-fn learn(f: &Flow, llm: &dyn Chat) -> Result<(), AiError> {
-    let conn = super::db::open(std::path::Path::new(&f.db))?;
+fn learn(f: &Flow, llm: Arc<dyn Chat>) -> Result<(), AiError> {
     super::wiki::learn_quietly(
-        &conn,
+        std::path::Path::new(&f.db),
         llm,
         f.req.novel_id,
         f.req.chapter_id,
@@ -431,8 +427,7 @@ fn learn(f: &Flow, llm: &dyn Chat) -> Result<(), AiError> {
         &f.paragraphs.join("\n\n"),
         &f.out.join("\n\n"),
         &f.found,
-    )?;
-    Ok(())
+    )
 }
 
 fn check_request(req: &Request) -> Result<(), AiError> {
@@ -535,9 +530,7 @@ fn keep_part(f: &Flow, facts: &str) {
 
 /// `keep_part` for the library file at `db`.
 fn keep_in(db: &str, novel_id: i64, chapter_id: i64, lang: &str, facts: &str) {
-    let r = super::db::open(std::path::Path::new(db))
-        .map_err(AiError::from)
-        .and_then(|conn| super::wiki::learn_part(&conn, novel_id, chapter_id, lang, facts));
+    let r = super::wiki::learn_part(std::path::Path::new(db), novel_id, chapter_id, lang, facts);
     if let Err(e) = r {
         eprintln!("ai wiki part: {e}");
     }
@@ -984,7 +977,7 @@ fn ask_part_tools(
         let msg = match llm.chat_tools_with(&messages, &tools.defs, &choice) {
             Ok(m) => m,
             Err(AiError::Truncated(_)) => return Ok(None),
-            Err(e) if super::wiki::tools_refused(&e) => {
+            Err(e) if e.refuses_tools() => {
                 tools.off.store(true, Ordering::SeqCst);
                 return Ok(None);
             }
