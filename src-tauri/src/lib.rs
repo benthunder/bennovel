@@ -2,6 +2,27 @@ mod book;
 mod library;
 mod opened;
 
+/// Full-screen reading: on Android the status and navigation bars hide (a swipe from the
+/// edge shows them for a moment); elsewhere the window goes full screen. Async, so the
+/// Android call can wait for the UI thread without holding it.
+#[tauri::command]
+async fn set_fullscreen<R: tauri::Runtime>(
+    _app: tauri::AppHandle<R>,
+    _window: tauri::WebviewWindow<R>,
+    on: bool,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        _app.state::<tauri_plugin_system_bars::SystemBars<R>>()
+            .set_immersive(on)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        _window.set_fullscreen(on).map_err(|e| e.to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -31,6 +52,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_folder_picker::init())
+        .plugin(tauri_plugin_system_bars::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_background_work::init())
         .manage(book::commands::Books::default())
@@ -185,6 +207,7 @@ pub fn run() {
             library::commands::wiki_missing,
             library::commands::wiki_translate,
             opened::take_opened_files,
+            set_fullscreen,
         ])
         .build(tauri::generate_context!())
         .expect("error while building BenNovel")
