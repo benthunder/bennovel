@@ -31,9 +31,9 @@ use crate::book::{BookError, BookFormat, BookSource, Section, SectionMeta};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
-pub use bennovel_core::modules::books::LibraryBook;
 #[cfg(test)]
 use bennovel_core::modules::books::LastRead;
+pub use bennovel_core::modules::books::LibraryBook;
 
 /// Guesses the book language from a sample of its text: Hangul → ko, Han/kana → zh,
 /// Vietnamese letters → vi, anything else → en (the languages the schema allows).
