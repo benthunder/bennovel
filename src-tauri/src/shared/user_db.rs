@@ -35,7 +35,10 @@ pub async fn open_library(path: &Path) -> Result<DatabaseConnection, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bennovel_infra::entities::{novel, rule_list};
+    use bennovel_infra::entities::{
+        author, chapter, chapter_image, novel, novel_translation, reading_history, rule_list,
+        tombstone,
+    };
     use sea_orm::EntityTrait;
 
     async fn migrated() -> DatabaseConnection {
@@ -50,7 +53,13 @@ mod tests {
     #[tokio::test]
     async fn every_entity_reads_from_a_migrated_library() {
         let db = migrated().await;
+        author::Entity::find().one(&db).await.unwrap();
+        chapter::Entity::find().one(&db).await.unwrap();
+        chapter_image::Entity::find().one(&db).await.unwrap();
         novel::Entity::find().one(&db).await.unwrap();
+        novel_translation::Entity::find().one(&db).await.unwrap();
+        reading_history::Entity::find().one(&db).await.unwrap();
         rule_list::Entity::find().one(&db).await.unwrap();
+        tombstone::Entity::find().one(&db).await.unwrap();
     }
 }

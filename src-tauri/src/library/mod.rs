@@ -29,38 +29,11 @@ pub mod wiki;
 use crate::book::image::{self, Image};
 use crate::book::{BookError, BookFormat, BookSource, Section, SectionMeta};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
 use std::path::Path;
 
-/// A book in the library list.
-#[derive(Debug, Serialize, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct LibraryBook {
-    pub novel_id: i64,
-    pub title: String,
-    /// None for books whose author is not known.
-    pub author: Option<String>,
-    pub description: String,
-    pub lang: String,
-    pub format: Option<String>,
-    pub source_name: Option<String>,
-    pub chapter_count: i64,
-    pub created_at: String,
-    /// A cover picture was found in the book (served as `bookimg:` `cover/{id}/{user}`).
-    pub has_cover: bool,
-    pub last_read: Option<LastRead>,
-}
-
-/// Where the reader stopped, from `reading_history`.
-#[derive(Debug, Serialize, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct LastRead {
-    /// 0-based section index (`chapter_number - 1`).
-    pub index: usize,
-    /// Scroll position inside the chapter, 0..1.
-    pub progress: f64,
-    pub last_read_at: String,
-}
+pub use bennovel_core::modules::books::LibraryBook;
+#[cfg(test)]
+use bennovel_core::modules::books::LastRead;
 
 /// Guesses the book language from a sample of its text: Hangul → ko, Han/kana → zh,
 /// Vietnamese letters → vi, anything else → en (the languages the schema allows).
@@ -106,29 +79,7 @@ pub(super) fn word_count(text: &str) -> i64 {
     n
 }
 
-fn slug(title: &str) -> String {
-    let mut s = String::new();
-    for c in title.chars() {
-        if c.is_ascii_alphanumeric() {
-            s.push(c.to_ascii_lowercase());
-        } else if !s.is_empty() && !s.ends_with('-') {
-            s.push('-');
-        }
-        if s.len() >= 60 {
-            break;
-        }
-    }
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let s = s.trim_matches('-');
-    if s.is_empty() {
-        format!("book-{millis}")
-    } else {
-        format!("{s}-{millis}")
-    }
-}
+use bennovel_core::shared::unique_slug as slug;
 
 /// Copies a book into the library. `on_progress(done, total)` is called after each
 /// chapter. Returns the new novel id.
@@ -368,6 +319,8 @@ fn urlish_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+// why: legacy rusqlite twin of `modules::books`, kept for legacy tests until sync moves.
+#[cfg(test)]
 const LIST_SQL: &str = "
     select n.id, t.title, n.original_lang, n.source_format, n.source_name, n.chapter_count,
            n.created_at, h.chapter_number, h.progress, h.last_read_at,
@@ -378,6 +331,7 @@ const LIST_SQL: &str = "
     join authors a on a.id = n.author_id
     left join reading_history h on h.novel_id = n.id";
 
+#[cfg(test)]
 fn row_to_book(r: &rusqlite::Row) -> rusqlite::Result<LibraryBook> {
     let number: Option<i64> = r.get(7)?;
     Ok(LibraryBook {
@@ -405,6 +359,7 @@ fn row_to_book(r: &rusqlite::Row) -> rusqlite::Result<LibraryBook> {
     })
 }
 
+#[cfg(test)]
 /// Library books, most recently read (or imported) first.
 pub fn list(conn: &Connection) -> rusqlite::Result<Vec<LibraryBook>> {
     let sql = format!("{LIST_SQL} order by coalesce(h.last_read_at, n.created_at) desc, n.id desc");
@@ -413,11 +368,13 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<LibraryBook>> {
     rows.collect()
 }
 
+#[cfg(test)]
 pub fn get(conn: &Connection, novel_id: i64) -> rusqlite::Result<Option<LibraryBook>> {
     let sql = format!("{LIST_SQL} where n.id = ?1");
     conn.query_row(&sql, [novel_id], row_to_book).optional()
 }
 
+#[cfg(test)]
 /// Records where the reader is: section `index`, scrolled `progress` (0..1) into it.
 pub fn save_progress(
     conn: &Connection,
@@ -483,6 +440,7 @@ fn author_id(conn: &Connection, name: &str) -> rusqlite::Result<i64> {
     }
 }
 
+#[cfg(test)]
 /// Changes a book's title, author and description (in its original language).
 /// An empty author makes it "Unknown"; authors left with no books are dropped.
 pub fn update_details(
@@ -521,6 +479,7 @@ pub fn update_details(
     get(conn, novel_id)
 }
 
+#[cfg(test)]
 /// Removes a book with its chapters, pictures and history; drops authors left with
 /// no books. The caller removes a kept original file. A tombstone keeps the next
 /// sync from bringing the book back from another device.

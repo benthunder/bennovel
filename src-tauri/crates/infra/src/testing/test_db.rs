@@ -1,5 +1,7 @@
 use crate::connect;
-use crate::entities::{novel, rule_list};
+use crate::entities::{
+    author, chapter, chapter_image, novel, novel_translation, reading_history, rule_list, tombstone,
+};
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Schema};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -14,8 +16,15 @@ pub async fn test_db() -> DatabaseConnection {
         let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
     }
     let db = connect(&path).await.expect("test db");
+    // Parents before children, for the foreign keys.
+    create(&db, author::Entity).await;
     create(&db, novel::Entity).await;
+    create(&db, novel_translation::Entity).await;
+    create(&db, chapter::Entity).await;
+    create(&db, chapter_image::Entity).await;
+    create(&db, reading_history::Entity).await;
     create(&db, rule_list::Entity).await;
+    create(&db, tombstone::Entity).await;
     db
 }
 

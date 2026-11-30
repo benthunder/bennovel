@@ -13,4 +13,5 @@ bennovel-core = { workspace = true }
 sea-orm = { workspace = true }
 
 [dev-dependencies]
+bennovel-core = { workspace = true, features = ["testing"] }
 tokio = { workspace = true }

@@ -12,6 +12,7 @@ testing = []
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+chrono = { workspace = true }
 # why: `AiError::Db` lets legacy rusqlite code use `?`; drop once that code is migrated.
 rusqlite = { workspace = true }
 
