@@ -4,6 +4,7 @@ use sea_orm::FromQueryResult;
 /// A `wiki_entries` row with its chapter's shown number; JSON columns still as text.
 #[derive(Debug, FromQueryResult)]
 pub struct WikiEntryRow {
+    pub novel_id: i64,
     pub uid: String,
     pub kind: String,
     pub name: String,
@@ -47,6 +48,7 @@ mod tests {
     #[test]
     fn parses_json_columns_and_tolerates_broken_ones() {
         let row = WikiEntryRow {
+            novel_id: 1,
             uid: "a".into(),
             kind: "character".into(),
             name: "Lin".into(),

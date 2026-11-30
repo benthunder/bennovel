@@ -19,8 +19,14 @@
 //!   language in.
 
 use super::llm::{AiError, Chat};
+pub(crate) use bennovel_core::modules::wiki::name_rules::{
+    clean_list, is_blocked, name_piece, name_words,
+};
+use bennovel_core::modules::wiki::relation_kind::{english_rel, rel_kind_in};
+pub use bennovel_core::modules::wiki::relation_kind::{rel_type, REL_TYPES, REL_VI_OTHER};
 #[cfg(test)]
 pub use bennovel_core::modules::wiki::BookWiki as Wiki;
+pub use bennovel_core::modules::wiki::WIKI_LANG;
 pub use bennovel_core::modules::wiki::{
     WikiEntry as Entry, WikiMeta as Meta, WikiRelation as Relation, RAW,
 };
@@ -40,32 +46,6 @@ pub const KINDS: &[&str] = &[
     "term",
     "other",
 ];
-/// Relation types, as `from` to `to` ("A master_of B"). The app shows each in the
-/// reading language and from the other side too ("B disciple of A"). Anything else is
-/// a free relation in someone's own words.
-pub const REL_TYPES: &[&str] = &[
-    "master_of",
-    "disciple_of",
-    "parent_of",
-    "child_of",
-    "sibling_of",
-    "spouse_of",
-    "lover_of",
-    "friend_of",
-    "enemy_of",
-    "member_of",
-    "leader_of",
-    "located_in",
-    "owns",
-    "has_level",
-    "has_skill",
-    "equivalent_to",
-];
-/// The one language the wiki is written in: names, descriptions, relations and notes
-/// are Vietnamese, whatever language a chapter is translated into. The original name
-/// (`name`, `aliases`) stays as the text writes it, for finding it in the raw text.
-pub const WIKI_LANG: &str = "vi";
-
 /// Text of the entries or relations put in one request of `translate_missing`, in
 /// characters (about 1,500 tokens): the reply is about as long, so both stay well inside
 /// any model's limits however long the descriptions are.
@@ -127,257 +107,6 @@ fn entry_row(r: &Row) -> rusqlite::Result<Entry> {
         meta: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or_default(),
         blocked: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
     })
-}
-
-/// Words a model writes for a relation type in English or Vietnamese instead of its
-/// code, so "sư phụ của", "Teacher" or "kẻ thù" land on the type, named the same way in
-/// every language, and not on a free relation in a mix of languages.
-const REL_WORDS: &[(&str, &[&str])] = &[
-    (
-        "master_of",
-        &[
-            "master",
-            "teacher",
-            "mentor",
-            "sư phụ",
-            "sư tôn",
-            "thầy",
-            "thầy giáo",
-        ],
-    ),
-    (
-        "disciple_of",
-        &[
-            "disciple",
-            "student",
-            "apprentice",
-            "pupil",
-            "đệ tử",
-            "đồ đệ",
-            "đồ nhi",
-            "học trò",
-            "học sinh",
-        ],
-    ),
-    (
-        "parent_of",
-        &[
-            "parent",
-            "father",
-            "mother",
-            "cha",
-            "bố",
-            "mẹ",
-            "phụ thân",
-            "mẫu thân",
-            "cha mẹ",
-        ],
-    ),
-    (
-        "child_of",
-        &["child", "son", "daughter", "con", "con trai", "con gái"],
-    ),
-    (
-        "sibling_of",
-        &[
-            "sibling",
-            "brother",
-            "sister",
-            "anh em",
-            "chị em",
-            "anh trai",
-            "em trai",
-            "chị gái",
-            "em gái",
-            "huynh đệ",
-            "tỷ muội",
-            "huynh muội",
-            "tỷ đệ",
-        ],
-    ),
-    (
-        "spouse_of",
-        &[
-            "spouse",
-            "husband",
-            "wife",
-            "vợ",
-            "chồng",
-            "vợ chồng",
-            "phu quân",
-            "thê tử",
-            "phu nhân",
-        ],
-    ),
-    (
-        "lover_of",
-        &[
-            "lover",
-            "partner",
-            "girlfriend",
-            "boyfriend",
-            "người yêu",
-            "tình nhân",
-            "người tình",
-        ],
-    ),
-    (
-        "friend_of",
-        &[
-            "friend",
-            "ally",
-            "allied",
-            "allies",
-            "alliance",
-            "bạn",
-            "bạn bè",
-            "bằng hữu",
-            "bạn thân",
-            "đồng minh",
-        ],
-    ),
-    (
-        "enemy_of",
-        &[
-            "enemy",
-            "rival",
-            "foe",
-            "nemesis",
-            "kẻ thù",
-            "kẻ địch",
-            "đối thủ",
-            "cừu nhân",
-            "kẻ thù của",
-        ],
-    ),
-    (
-        "member_of",
-        &[
-            "member",
-            "belongs to",
-            "thành viên",
-            "thuộc",
-            "người của",
-            "đệ tử của tông",
-        ],
-    ),
-    (
-        "leader_of",
-        &[
-            "leader",
-            "head",
-            "chief",
-            "ruler",
-            "lord",
-            "thủ lĩnh",
-            "tông chủ",
-            "chưởng môn",
-            "gia chủ",
-            "bang chủ",
-            "cốc chủ",
-            "lãnh đạo",
-        ],
-    ),
-    (
-        "located_in",
-        &[
-            "located in",
-            "inside",
-            "part of",
-            "nằm ở",
-            "nằm trong",
-            "thuộc vùng",
-            "ở trong",
-        ],
-    ),
-    (
-        "owns",
-        &[
-            "owner",
-            "owns",
-            "has",
-            "possesses",
-            "sở hữu",
-            "chủ nhân",
-            "có",
-        ],
-    ),
-    (
-        "has_level",
-        &["level", "realm", "rank", "cảnh giới", "cấp bậc", "tu vi"],
-    ),
-    (
-        "equivalent_to",
-        &[
-            "equivalent",
-            "equivalent to",
-            "equals",
-            "tương đương",
-            "tương đương với",
-            "ngang với",
-            "ngang hàng",
-        ],
-    ),
-    (
-        "has_skill",
-        &[
-            "skill",
-            "technique",
-            "knows",
-            "công pháp",
-            "võ công",
-            "kỹ năng",
-            "chiêu thức",
-            "bí thuật",
-        ],
-    ),
-];
-
-/// A relation type's code for `kind` ("Master of", "sư phụ của" → master_of), if it is
-/// one.
-pub fn rel_type(kind: &str) -> Option<&'static str> {
-    let k = kind.trim().to_lowercase();
-    let code = k.replace([' ', '-'], "_");
-    if let Some(t) = REL_TYPES.iter().find(|t| **t == code) {
-        return Some(t);
-    }
-    let k = k.replace('_', " ");
-    let words = k
-        .trim_end_matches(" with")
-        .trim_end_matches(" to")
-        .trim_end_matches(" of")
-        .trim_end_matches(" của")
-        .trim_start_matches("is ")
-        .trim_start_matches("là ")
-        .trim();
-    REL_WORDS
-        .iter()
-        .find(|(_, w)| w.contains(&words))
-        .map(|(t, _)| *t)
-}
-
-/// The words a free relation is kept with when the AI wrote it as an English code in a
-/// Vietnamese wiki ("other", "seeks_to_negotiate"): the note says the rest.
-pub const REL_VI_OTHER: &str = "liên quan đến";
-
-/// A relation the AI wrote in English ("ally_of", "other", "seeks to negotiate") where
-/// the wiki is Vietnamese: only letters of the plain Latin alphabet, which Vietnamese
-/// words (with their marks) almost never are.
-fn english_rel(kind: &str) -> bool {
-    let k = kind.trim();
-    k.chars().any(|c| c.is_ascii_alphabetic())
-        && k.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '-' | '/'))
-}
-
-/// A relation's kind as kept in a wiki written in `lang`: a type when it is one, else
-/// the words given, but never an English code in a Vietnamese wiki.
-fn rel_kind_in(kind: &str, lang: &str) -> String {
-    match rel_type(kind) {
-        Some(t) => t.to_string(),
-        None if lang == WIKI_LANG && english_rel(kind) => REL_VI_OTHER.to_string(),
-        None => kind.trim().to_string(),
-    }
 }
 
 /// `text` with the entries' original names written as the wiki's Vietnamese ones ("Seol-Hwi"
@@ -668,44 +397,6 @@ pub(crate) fn by_uid(conn: &Connection, uid: &str) -> rusqlite::Result<Option<En
     .optional()
 }
 
-fn clean_list(items: impl IntoIterator<Item = String>, name: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for a in items {
-        let a = a.trim().to_string();
-        if !a.is_empty() && a != name && !out.contains(&a) {
-            out.push(a);
-        }
-    }
-    out
-}
-
-/// The words of a name, split at spaces and hyphens, in lower case: "Goo Jong-myung" →
-/// goo, jong, myung.
-fn name_words(s: &str) -> Vec<String> {
-    s.split(|c: char| c.is_whitespace() || matches!(c, '-' | '‐' | '‑' | '·' | '・'))
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect()
-}
-
-/// An alias that is only one word of one of the entry's longer names ("Minh" of "Cố
-/// Tông Minh", "Myung" of "Goo Jong-myung"): such a word stands for many others in the
-/// text (a sect "hệ Minh", another "Minh"), so it is never kept as an alias.
-pub(crate) fn name_piece<'a>(alias: &str, full: impl IntoIterator<Item = &'a str>) -> bool {
-    let a = name_words(alias);
-    let [w] = a.as_slice() else { return false };
-    full.into_iter().any(|n| {
-        let ws = name_words(n);
-        ws.len() > 1 && ws.iter().any(|x| x == w)
-    })
-}
-
-/// Whether the user unlinked `word` from an entry (`blocked`), whatever its case.
-pub(crate) fn is_blocked(blocked: &[String], word: &str) -> bool {
-    let w = word.trim().to_lowercase();
-    !w.is_empty() && blocked.iter().any(|b| b.trim().to_lowercase() == w)
-}
-
 /// `aliases` as kept: without the name itself, repeats, words the user unlinked and
 /// pieces of the entry's longer names.
 fn kept_aliases(
@@ -888,6 +579,7 @@ pub fn remove(conn: &Connection, uid: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 /// Unlinks `word` from an entry, as the user asked (a wrong alias, or a word the reader
 /// marked as it): the alias goes, and the word is kept in `blocked`, so no merge or
 /// extraction adds it back and the reader no longer marks it as this entry. Returns the
@@ -930,6 +622,7 @@ pub fn unlink(conn: &Connection, uid: &str, word: &str) -> Result<Entry, AiError
     Ok(by_uid(conn, uid)?.expect("unlinked entry"))
 }
 
+#[cfg(test)]
 /// Lets words unlinked before (`unlink`) be an entry's aliases again: the user wrote
 /// them back themselves.
 pub fn unblock(conn: &Connection, uid: &str, words: &[String]) -> rusqlite::Result<()> {
@@ -1149,6 +842,7 @@ fn relate(
     }
 }
 
+#[cfg(test)]
 /// A relation the user added between two entries.
 pub fn add_relation(
     conn: &Connection,

@@ -1,24 +1,27 @@
-use crate::modules::wiki::{WikiEntry, WikiMeta, WikiNote, WikiRelation, WikiRepo};
+use crate::modules::wiki::{NewRelation, WikiEntry, WikiMeta, WikiNote, WikiRelation, WikiRepo};
 use crate::shared::AppError;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-/// In-memory `WikiRepo` for one book; removal drops rows (sync isn't modelled).
+/// In-memory `WikiRepo` for book 1; removed rows stay, flagged, as in the real store.
 #[derive(Default)]
 pub struct FakeWikiRepo {
-    entries: Mutex<Vec<WikiEntry>>,
-    relations: Mutex<Vec<WikiRelation>>,
+    /// (entry, removed).
+    entries: Mutex<Vec<(WikiEntry, bool)>>,
+    /// (relation, removed).
+    relations: Mutex<Vec<(WikiRelation, bool)>>,
     notes: Vec<WikiNote>,
 }
 
 impl FakeWikiRepo {
+    /// A character `uid` (also its name) with alias "Lin Er".
     pub fn with_entry(self, uid: &str, first_chapter: Option<i64>) -> Self {
-        self.entries.lock().unwrap().push(WikiEntry {
+        let entry = WikiEntry {
             uid: uid.into(),
             kind: "character".into(),
             name: uid.into(),
             names: BTreeMap::new(),
-            aliases: vec![],
+            aliases: vec!["Lin Er".into()],
             blocked: vec![],
             summaries: BTreeMap::from([("vi".to_string(), format!("about {uid}"))]),
             rank: None,
@@ -27,12 +30,13 @@ impl FakeWikiRepo {
             first_chapter_shown: None,
             source: "ai".into(),
             updated_at: 0,
-        });
+        };
+        self.entries.lock().unwrap().push((entry, false));
         self
     }
 
     pub fn with_relation(self, uid: &str, from: &str, to: &str, first: Option<i64>) -> Self {
-        self.relations.lock().unwrap().push(WikiRelation {
+        let relation = WikiRelation {
             uid: uid.into(),
             from_uid: from.into(),
             to_uid: to.into(),
@@ -41,7 +45,8 @@ impl FakeWikiRepo {
             note: String::new(),
             first_chapter: first,
             first_chapter_shown: None,
-        });
+        };
+        self.relations.lock().unwrap().push((relation, false));
         self
     }
 
@@ -54,15 +59,44 @@ impl FakeWikiRepo {
         });
         self
     }
+
+    fn live_uids(&self) -> Vec<String> {
+        let entries = self.entries.lock().unwrap();
+        entries
+            .iter()
+            .filter(|(_, removed)| !removed)
+            .map(|(e, _)| e.uid.clone())
+            .collect()
+    }
+
+    fn edit_entry(&self, uid: &str, f: impl FnOnce(&mut WikiEntry)) {
+        let mut entries = self.entries.lock().unwrap();
+        if let Some((e, _)) = entries.iter_mut().find(|(e, _)| e.uid == uid) {
+            f(e);
+        }
+    }
 }
 
 impl WikiRepo for FakeWikiRepo {
     async fn entries(&self, _novel_id: i64) -> Result<Vec<WikiEntry>, AppError> {
-        Ok(self.entries.lock().unwrap().clone())
+        let entries = self.entries.lock().unwrap();
+        Ok(entries
+            .iter()
+            .filter(|(_, removed)| !removed)
+            .map(|(e, _)| e.clone())
+            .collect())
     }
 
     async fn relations(&self, _novel_id: i64) -> Result<Vec<WikiRelation>, AppError> {
-        Ok(self.relations.lock().unwrap().clone())
+        let live = self.live_uids();
+        let relations = self.relations.lock().unwrap();
+        Ok(relations
+            .iter()
+            .filter(|(r, removed)| {
+                !removed && live.contains(&r.from_uid) && live.contains(&r.to_uid)
+            })
+            .map(|(r, _)| r.clone())
+            .collect())
     }
 
     async fn state(&self, _novel_id: i64) -> Result<(bool, Option<String>), AppError> {
@@ -74,19 +108,111 @@ impl WikiRepo for FakeWikiRepo {
     }
 
     async fn remove_entries(&self, uids: &[String], _at: i64) -> Result<usize, AppError> {
-        let mut entries = self.entries.lock().unwrap();
-        let before = entries.len();
-        entries.retain(|e| !uids.contains(&e.uid));
-        self.relations
-            .lock()
-            .unwrap()
-            .retain(|r| !uids.contains(&r.from_uid) && !uids.contains(&r.to_uid));
-        Ok(before - entries.len())
+        let mut n = 0;
+        for (e, removed) in self.entries.lock().unwrap().iter_mut() {
+            if !*removed && uids.contains(&e.uid) {
+                *removed = true;
+                n += 1;
+            }
+        }
+        Ok(n)
     }
 
     async fn remove_relation(&self, uid: &str, _at: i64) -> Result<(), AppError> {
-        self.relations.lock().unwrap().retain(|r| r.uid != uid);
+        for (r, removed) in self.relations.lock().unwrap().iter_mut() {
+            if r.uid == uid {
+                *removed = true;
+            }
+        }
         Ok(())
+    }
+
+    async fn entry(&self, uid: &str) -> Result<Option<(i64, WikiEntry)>, AppError> {
+        let entries = self.entries.lock().unwrap();
+        Ok(entries
+            .iter()
+            .find(|(e, _)| e.uid == uid)
+            .map(|(e, _)| (1, e.clone())))
+    }
+
+    async fn set_aliases(
+        &self,
+        uid: &str,
+        aliases: &[String],
+        blocked: &[String],
+        at: i64,
+    ) -> Result<(), AppError> {
+        self.edit_entry(uid, |e| {
+            e.aliases = aliases.to_vec();
+            e.blocked = blocked.to_vec();
+            e.updated_at = at;
+        });
+        Ok(())
+    }
+
+    async fn set_blocked(&self, uid: &str, blocked: &[String]) -> Result<(), AppError> {
+        self.edit_entry(uid, |e| e.blocked = blocked.to_vec());
+        Ok(())
+    }
+
+    async fn relation_kind_named(
+        &self,
+        from: &str,
+        to: &str,
+        words: &str,
+    ) -> Result<Option<String>, AppError> {
+        let relations = self.relations.lock().unwrap();
+        Ok(relations
+            .iter()
+            .map(|(r, _)| r)
+            .find(|r| {
+                r.from_uid == from
+                    && r.to_uid == to
+                    && (r.kind == words || r.labels.values().any(|l| l == words))
+            })
+            .map(|r| r.kind.clone()))
+    }
+
+    async fn relation(
+        &self,
+        from: &str,
+        to: &str,
+        kind: &str,
+    ) -> Result<Option<(String, bool)>, AppError> {
+        let relations = self.relations.lock().unwrap();
+        Ok(relations
+            .iter()
+            .find(|(r, _)| r.from_uid == from && r.to_uid == to && r.kind == kind)
+            .map(|(r, removed)| (r.uid.clone(), *removed)))
+    }
+
+    async fn revive_relation(&self, uid: &str, note: &str, _at: i64) -> Result<(), AppError> {
+        for (r, removed) in self.relations.lock().unwrap().iter_mut() {
+            if r.uid == uid {
+                *removed = false;
+                if !note.is_empty() {
+                    r.note = note.into();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn insert_relation(&self, n: &NewRelation, _at: i64) -> Result<String, AppError> {
+        let mut relations = self.relations.lock().unwrap();
+        let uid = format!("r{}", relations.len() + 1);
+        let relation = WikiRelation {
+            uid: uid.clone(),
+            from_uid: n.from_uid.clone(),
+            to_uid: n.to_uid.clone(),
+            kind: n.kind.clone(),
+            labels: n.labels.clone(),
+            note: n.note.clone(),
+            first_chapter: n.first_chapter,
+            first_chapter_shown: None,
+        };
+        relations.push((relation, false));
+        Ok(uid)
     }
 }
 
@@ -95,14 +221,18 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn remove_entries_counts_what_it_removed() {
-        let repo = FakeWikiRepo::default().with_entry("a", None);
+    async fn removed_entries_hide_their_relations_but_stay_readable() {
+        let repo = FakeWikiRepo::default()
+            .with_entry("a", None)
+            .with_entry("b", None)
+            .with_relation("ab", "a", "b", None);
         assert_eq!(
-            repo.remove_entries(&["a".into(), "b".into()], 0)
+            repo.remove_entries(&["a".into(), "z".into()], 0)
                 .await
                 .unwrap(),
             1
         );
-        assert!(repo.entries(1).await.unwrap().is_empty());
+        assert!(repo.relations(1).await.unwrap().is_empty());
+        assert!(repo.entry("a").await.unwrap().is_some());
     }
 }

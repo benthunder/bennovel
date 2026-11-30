@@ -1,4 +1,4 @@
-use crate::modules::wiki::{WikiEntry, WikiNote, WikiRelation};
+use crate::modules::wiki::{NewRelation, WikiEntry, WikiNote, WikiRelation};
 use crate::shared::AppError;
 use std::future::Future;
 
@@ -37,6 +37,59 @@ pub trait WikiRepo: Send + Sync {
         uid: &str,
         at: i64,
     ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// Entry `uid`, removed or not, with its book.
+    fn entry(
+        &self,
+        uid: &str,
+    ) -> impl Future<Output = Result<Option<(i64, WikiEntry)>, AppError>> + Send;
+
+    /// Writes an entry's aliases and unlinked words.
+    fn set_aliases(
+        &self,
+        uid: &str,
+        aliases: &[String],
+        blocked: &[String],
+        at: i64,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// Writes only the unlinked words; not a change that syncs on its own.
+    fn set_blocked(
+        &self,
+        uid: &str,
+        blocked: &[String],
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// The kind of the relation from `from` to `to` named `words` (its kind or a label).
+    fn relation_kind_named(
+        &self,
+        from: &str,
+        to: &str,
+        words: &str,
+    ) -> impl Future<Output = Result<Option<String>, AppError>> + Send;
+
+    /// (uid, removed) of the relation from `from` to `to` of `kind`.
+    fn relation(
+        &self,
+        from: &str,
+        to: &str,
+        kind: &str,
+    ) -> impl Future<Output = Result<Option<(String, bool)>, AppError>> + Send;
+
+    /// Brings a relation back; a non-empty `note` replaces its note.
+    fn revive_relation(
+        &self,
+        uid: &str,
+        note: &str,
+        at: i64,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// Adds a relation and returns its new uid.
+    fn insert_relation(
+        &self,
+        relation: &NewRelation,
+        at: i64,
+    ) -> impl Future<Output = Result<String, AppError>> + Send;
 }
 
 #[cfg(test)]
