@@ -17,7 +17,7 @@ use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
     Select,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// `WikiRepo` on the library file through SeaORM.
 pub struct SeaOrmWikiRepo {
@@ -611,6 +611,18 @@ impl WikiRepo for SeaOrmWikiRepo {
         Ok(())
     }
 
+    async fn skips(&self, novel_id: i64) -> Result<HashSet<String>, AppError> {
+        let keys: Vec<String> = wiki_merge_skip::Entity::find()
+            .select_only()
+            .column(wiki_merge_skip::Column::Uids)
+            .filter(wiki_merge_skip::Column::NovelId.eq(novel_id))
+            .into_tuple()
+            .all(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(keys.into_iter().collect())
+    }
+
     async fn add_skip(&self, novel_id: i64, key: &str, at: i64) -> Result<(), AppError> {
         let row = wiki_merge_skip::ActiveModel {
             novel_id: Set(novel_id),
@@ -671,7 +683,7 @@ mod tests {
         seed_wiki_relation, test_db, wiki_entry_row,
     };
     use bennovel_core::modules::wiki::{WikiMergeService, WikiService};
-    use bennovel_core::testing::{FakeNameIndex, FakeTranslationRewriter};
+    use bennovel_core::testing::{FakeChapterFactsRepo, FakeNameIndex, FakeTranslationRewriter};
     use sea_orm::ActiveValue::Set;
 
     /// Book 1: entries a (ch 1), b (ch 5), c; relations ab, ac; notes on a. Book 2: entry z.
@@ -964,6 +976,12 @@ mod tests {
         let skips = wiki_merge_skip::Entity::find().all(&db).await.unwrap();
         assert_eq!(skips.len(), 1);
         assert_eq!(skips[0].uids, "a+b");
+        let repo = SeaOrmWikiRepo::new(db);
+        assert_eq!(
+            repo.skips(1).await.unwrap(),
+            HashSet::from(["a+b".to_string()])
+        );
+        assert!(repo.skips(2).await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1057,6 +1075,7 @@ mod tests {
         seed_wiki_note(&db, "b", "vi", 5, "moves").await;
         let service = WikiMergeService::new(
             SeaOrmWikiRepo::new(db.clone()),
+            FakeChapterFactsRepo::default(),
             FakeNameIndex::default(),
             FakeTranslationRewriter::default(),
         );

@@ -1087,18 +1087,6 @@ pub async fn wiki_apply_to_text<R: Runtime>(
     .await
 }
 
-/// The book's wiki entries that look like one written two ways, for the user to review
-/// before anything is merged.
-#[tauri::command]
-pub async fn wiki_merge_suggest<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-) -> Result<Vec<super::smart_merge::Suggestion>, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(super::smart_merge::suggest(&db::open(&path)?, novel_id)?)).await
-}
-
 /// More pairs for smart merge, found by the user's LLM from the names, aliases and
 /// descriptions (a title and the name of the one who holds it).
 #[tauri::command]
@@ -1180,50 +1168,6 @@ pub async fn wiki_merge_ai_control<R: Runtime>(
             .kick(path, user);
     }
     Ok(status)
-}
-
-/// Smart merge for one entry: the original names translated as its name, and the
-/// entries that look like it.
-#[tauri::command]
-pub async fn wiki_merge_entry<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    uid: String,
-) -> Result<super::smart_merge::EntryMerge, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        Ok(super::smart_merge::for_entry(
-            &db::open(&path)?,
-            novel_id,
-            &uid,
-        )?)
-    })
-    .await
-}
-
-/// The user allowed the merge found for one entry: `from_uids` go into `into_uid`, and
-/// the original names `raws` become its aliases (many into one).
-#[tauri::command]
-pub async fn wiki_merge_entry_allow<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    into_uid: String,
-    from_uids: Vec<String>,
-    raws: Option<Vec<super::smart_merge::RawName>>,
-) -> Result<super::smart_merge::Allowed, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        super::smart_merge::allow(
-            &db::open(&path)?,
-            novel_id,
-            &into_uid,
-            &from_uids,
-            raws.as_deref().unwrap_or_default(),
-        )
-    })
-    .await
 }
 
 /// Asks the user's LLM to translate one name again (an entry, or words selected in a

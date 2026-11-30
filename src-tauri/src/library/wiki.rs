@@ -2765,19 +2765,11 @@ pub fn found_names(
     let rows: Vec<(i64, String)> = stmt
         .query_map(params![novel_id, lang], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut out = Vec::new();
-    for (number, facts) in rows {
-        let found: Vec<String> = serde_json::from_str(&facts).unwrap_or_default();
-        for answer in found.iter().filter_map(|f| AiAnswer::parse(f)) {
-            for item in answer.entries {
-                let (raw, tr) = (item.name.trim(), item.translated.trim());
-                if !raw.is_empty() && !tr.is_empty() {
-                    out.push((raw.to_string(), tr.to_string(), number));
-                }
-            }
-        }
-    }
-    Ok(out)
+    let chapters: Vec<(i64, Vec<String>)> = rows
+        .into_iter()
+        .map(|(n, facts)| (n, serde_json::from_str(&facts).unwrap_or_default()))
+        .collect();
+    Ok(bennovel_core::modules::wiki::found_names(&chapters))
 }
 
 #[cfg(test)]

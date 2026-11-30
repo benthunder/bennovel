@@ -216,6 +216,16 @@ mod tests {
     }
 
     #[test]
+    fn a_name_inside_the_kept_one_or_too_short_gets_no_rule() {
+        let a = entry("a", "Lin Dong", "Lâm Động");
+        let b = entry("b", "Dong", "Động");
+        let c = entry("c", "Xiao", "Tiểu");
+        let all = [a.clone(), b.clone(), c.clone()];
+        assert!(rules_for(&b, &a, &all).is_empty());
+        assert!(rules_for(&c, &a, &all).is_empty());
+    }
+
+    #[test]
     fn a_title_is_not_a_misspelt_name() {
         assert!(rule_ok("Cổ Đại Viêm", "Cố Đại Diễm"));
         assert!(rule_ok("Dạ Tô Quang", "Dữ Tú Quang"));

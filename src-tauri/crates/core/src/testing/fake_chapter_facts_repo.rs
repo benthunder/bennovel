@@ -47,6 +47,21 @@ impl ChapterFactsRepo for FakeChapterFactsRepo {
         Ok(kept)
     }
 
+    async fn facts_in(
+        &self,
+        _novel_id: i64,
+        lang: &str,
+    ) -> Result<Vec<(i64, Vec<String>)>, AppError> {
+        let mut out: Vec<(i64, Vec<String>)> = self
+            .kept
+            .iter()
+            .filter(|k| k.lang == lang)
+            .map(|k| (k.chapter_id, k.found.clone()))
+            .collect();
+        out.sort_by_key(|(n, _)| *n);
+        Ok(out)
+    }
+
     async fn learnt(&self, chapter_id: i64) -> Result<bool, AppError> {
         Ok(self.is_learnt(chapter_id))
     }

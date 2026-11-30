@@ -65,6 +65,30 @@ impl ChapterFactsRepo for SeaOrmChapterFactsRepo {
             .collect())
     }
 
+    async fn facts_in(
+        &self,
+        novel_id: i64,
+        lang: &str,
+    ) -> Result<Vec<(i64, Vec<String>)>, AppError> {
+        use chapter_wiki_fact::Column as C;
+        let rows: Vec<(i64, String)> = chapter_wiki_fact::Entity::find()
+            .select_only()
+            .column(chapter::Column::Number)
+            .column(C::Facts)
+            .inner_join(chapter::Entity)
+            .filter(chapter::Column::NovelId.eq(novel_id))
+            .filter(C::Lang.eq(lang))
+            .order_by_asc(chapter::Column::Number)
+            .into_tuple()
+            .all(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|(n, facts)| (n, serde_json::from_str(&facts).unwrap_or_default()))
+            .collect())
+    }
+
     async fn learnt(&self, chapter_id: i64) -> Result<bool, AppError> {
         let row = wiki_chapter::Entity::find_by_id(chapter_id)
             .one(&self.db)
@@ -137,6 +161,11 @@ mod tests {
         let kept = repo.kept(1).await.unwrap();
         let order: Vec<_> = kept.iter().map(|k| k.found[0].as_str()).collect();
         assert_eq!(order, vec!["a-new", "a-old", "b"]);
+        let vi = repo.facts_in(1, "vi").await.unwrap();
+        assert_eq!(
+            vi,
+            vec![(1, vec!["a-new".to_string()]), (2, vec!["b".to_string()])]
+        );
         repo.mark_learnt(1, 5).await.unwrap();
         repo.mark_learnt(2, 5).await.unwrap();
         assert!(repo.learnt(2).await.unwrap());

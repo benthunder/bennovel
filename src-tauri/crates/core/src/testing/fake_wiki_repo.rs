@@ -2,7 +2,7 @@ use crate::modules::wiki::{
     EntryFields, NewRelation, WikiEntry, WikiMeta, WikiNote, WikiRelation, WikiRepo,
 };
 use crate::shared::AppError;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 
 /// In-memory `WikiRepo` for book 1; removed rows stay, flagged, as in the real store.
@@ -412,6 +412,10 @@ impl WikiRepo for FakeWikiRepo {
     async fn set_error(&self, _novel_id: i64, error: Option<&str>) -> Result<(), AppError> {
         *self.error.lock().unwrap() = error.map(str::to_string);
         Ok(())
+    }
+
+    async fn skips(&self, _novel_id: i64) -> Result<HashSet<String>, AppError> {
+        Ok(self.skips.lock().unwrap().iter().cloned().collect())
     }
 
     async fn add_skip(&self, _novel_id: i64, key: &str, _at: i64) -> Result<(), AppError> {
