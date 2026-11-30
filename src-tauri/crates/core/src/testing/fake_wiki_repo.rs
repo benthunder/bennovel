@@ -12,8 +12,13 @@ pub struct FakeWikiRepo {
     entries: Mutex<Vec<(WikiEntry, bool)>>,
     /// (relation, removed).
     relations: Mutex<Vec<(WikiRelation, bool)>>,
-    notes: Vec<WikiNote>,
+    notes: Mutex<Vec<WikiNote>>,
     skips: Mutex<Vec<String>>,
+    titles: Vec<String>,
+    error: Mutex<Option<String>>,
+    lang: Option<String>,
+    /// Unset means on.
+    off: Mutex<bool>,
 }
 
 impl FakeWikiRepo {
@@ -38,6 +43,29 @@ impl FakeWikiRepo {
         self
     }
 
+    /// Any entry, as given.
+    pub fn with(self, entry: WikiEntry) -> Self {
+        self.entries.lock().unwrap().push((entry, false));
+        self
+    }
+
+    /// `name` is a chapter's title in book 1.
+    pub fn with_title(mut self, name: &str) -> Self {
+        self.titles.push(name.into());
+        self
+    }
+
+    /// Book 1 is written in `lang` (Vietnamese otherwise).
+    pub fn in_lang(mut self, lang: &str) -> Self {
+        self.lang = Some(lang.into());
+        self
+    }
+
+    /// The last error kept by `set_error`.
+    pub fn error(&self) -> Option<String> {
+        self.error.lock().unwrap().clone()
+    }
+
     pub fn with_relation(self, uid: &str, from: &str, to: &str, first: Option<i64>) -> Self {
         let relation = WikiRelation {
             uid: uid.into(),
@@ -53,8 +81,8 @@ impl FakeWikiRepo {
         self
     }
 
-    pub fn with_note(mut self, entry_uid: &str, lang: &str, chapter: i64, summary: &str) -> Self {
-        self.notes.push(WikiNote {
+    pub fn with_note(self, entry_uid: &str, lang: &str, chapter: i64, summary: &str) -> Self {
+        self.notes.lock().unwrap().push(WikiNote {
             entry_uid: entry_uid.into(),
             lang: lang.into(),
             chapter,
@@ -120,11 +148,11 @@ impl WikiRepo for FakeWikiRepo {
     }
 
     async fn state(&self, _novel_id: i64) -> Result<(bool, Option<String>), AppError> {
-        Ok((true, None))
+        Ok((!*self.off.lock().unwrap(), self.error()))
     }
 
     async fn notes(&self, _novel_id: i64) -> Result<Vec<WikiNote>, AppError> {
-        Ok(self.notes.clone())
+        Ok(self.notes.lock().unwrap().clone())
     }
 
     async fn remove_entries(&self, uids: &[String], _at: i64) -> Result<usize, AppError> {
@@ -256,6 +284,7 @@ impl WikiRepo for FakeWikiRepo {
         &self,
         _novel_id: i64,
         f: &EntryFields,
+        first_chapter: Option<i64>,
         at: i64,
     ) -> Result<String, AppError> {
         let mut entries = self.entries.lock().unwrap();
@@ -270,7 +299,7 @@ impl WikiRepo for FakeWikiRepo {
             summaries: BTreeMap::new(),
             rank: None,
             meta: WikiMeta::default(),
-            first_chapter: None,
+            first_chapter,
             first_chapter_shown: None,
             source: String::new(),
             updated_at: 0,
@@ -280,9 +309,8 @@ impl WikiRepo for FakeWikiRepo {
         Ok(uid)
     }
 
-    /// Book 1 is in Vietnamese.
     async fn book_lang(&self, _novel_id: i64) -> Result<String, AppError> {
-        Ok("vi".into())
+        Ok(self.lang.clone().unwrap_or_else(|| "vi".into()))
     }
 
     async fn set_level(
@@ -298,6 +326,45 @@ impl WikiRepo for FakeWikiRepo {
             e.source = "user".into();
             e.updated_at = at;
         });
+        Ok(())
+    }
+
+    async fn entry_by_name(
+        &self,
+        _novel_id: i64,
+        name: &str,
+    ) -> Result<Option<(WikiEntry, bool)>, AppError> {
+        let name = name.trim();
+        let entries = self.entries.lock().unwrap();
+        let mut found: Vec<&(WikiEntry, bool)> = entries
+            .iter()
+            .filter(|(e, _)| e.name == name || e.aliases.iter().any(|a| a == name))
+            .collect();
+        found.sort_by_key(|(e, removed)| (*removed, e.name != name));
+        Ok(found.first().map(|(e, removed)| (e.clone(), *removed)))
+    }
+
+    async fn put_note(&self, note: &WikiNote) -> Result<(), AppError> {
+        let mut notes = self.notes.lock().unwrap();
+        notes.retain(|n| {
+            (n.entry_uid.as_str(), n.lang.as_str(), n.chapter)
+                != (note.entry_uid.as_str(), note.lang.as_str(), note.chapter)
+        });
+        notes.push(note.clone());
+        Ok(())
+    }
+
+    async fn is_chapter_title(&self, _novel_id: i64, name: &str) -> Result<bool, AppError> {
+        Ok(self.titles.iter().any(|t| t == name.trim()))
+    }
+
+    async fn set_auto(&self, _novel_id: i64, auto: bool) -> Result<(), AppError> {
+        *self.off.lock().unwrap() = !auto;
+        Ok(())
+    }
+
+    async fn set_error(&self, _novel_id: i64, error: Option<&str>) -> Result<(), AppError> {
+        *self.error.lock().unwrap() = error.map(str::to_string);
         Ok(())
     }
 

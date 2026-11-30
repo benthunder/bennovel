@@ -1,15 +1,21 @@
 //! Code used by two or more modules.
 
 mod app_error;
+mod detect_lang;
 mod head;
 mod library_file;
 mod now_iso;
 mod now_ms;
+mod parse_object;
+mod replace_words;
 mod unique_slug;
 
 pub use app_error::AppError;
+pub use detect_lang::detect_lang;
 pub use head::head;
 pub use library_file::library_file;
 pub use now_iso::now_iso;
 pub use now_ms::now_ms;
+pub use parse_object::parse_object;
+pub use replace_words::replace_words;
 pub use unique_slug::unique_slug;

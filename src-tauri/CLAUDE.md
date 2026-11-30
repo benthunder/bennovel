@@ -96,14 +96,14 @@ pub struct Prompt { pub name: &'static str, pub system: String, pub user: String
 pub trait Tool: Send + Sync {
     fn name(&self) -> &'static str;              // snake_case, English
     fn schema(&self) -> serde_json::Value;       // OpenAI function schema
-    fn run(&self, args: serde_json::Value, ctx: &mut FlowCtx) -> Result<serde_json::Value, AppError>;
+    fn run<'a>(&'a self, args: Value, ctx: &'a mut FlowCtx) -> BoxFuture<'a, Result<Value, AppError>>;
 }
 
 pub struct Agent { pub prompt: Prompt, pub tools: Vec<Arc<dyn Tool>>, pub llm: Arc<dyn Chat>, pub max_turns: u8 }
 
 pub trait Step: Send + Sync {
     fn name(&self) -> &'static str;
-    fn run(&self, ctx: &mut FlowCtx) -> Result<StepOutcome, AppError>;
+    fn run<'a>(&'a self, ctx: &'a mut FlowCtx) -> BoxFuture<'a, Result<StepOutcome, AppError>>;
 }
 pub enum StepOutcome { Next, Goto(&'static str), Done }
 
@@ -111,7 +111,9 @@ pub struct FlowCtx { pub vars: serde_json::Map<String, serde_json::Value>, pub t
 pub struct StepTrace { pub step: &'static str, pub input: Value, pub output: Value, pub ms: u64 }
 
 pub struct Flow { pub name: &'static str, pub steps: Vec<Box<dyn Step>> }
-impl Flow { pub fn run(&self, ctx: &mut FlowCtx) -> Result<(), AppError> { /* loop + trace */ } }
+impl Flow { pub async fn run(&self, ctx: &mut FlowCtx) -> Result<(), AppError> { /* loop + trace */ } }
+// why async: tools and steps call async repo ports. `Chat` stays sync (blocking HTTP),
+// so the app runs a flow on a blocking thread (`spawn_blocking` + `block_on`).
 ```
 
 Built-in steps live in `ai_kit` (`AgentStep`, `FnStep`, `ParallelStep`, ...). A feature flow:

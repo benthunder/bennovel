@@ -36,9 +36,9 @@ pub async fn open_library(path: &Path) -> Result<DatabaseConnection, AppError> {
 mod tests {
     use super::*;
     use bennovel_infra::entities::{
-        ai_book, author, chapter, chapter_image, global_wiki, novel, novel_translation,
-        reading_history, rule_list, tombstone, wiki_book, wiki_entry, wiki_merge_skip, wiki_note,
-        wiki_relation,
+        ai_book, author, chapter, chapter_image, chapter_wiki_fact, global_wiki, novel,
+        novel_translation, reading_history, rule_list, segment, tombstone, wiki_book, wiki_chapter,
+        wiki_entry, wiki_merge_skip, wiki_note, wiki_relation,
     };
     use sea_orm::EntityTrait;
 
@@ -58,13 +58,16 @@ mod tests {
         author::Entity::find().one(&db).await.unwrap();
         chapter::Entity::find().one(&db).await.unwrap();
         chapter_image::Entity::find().one(&db).await.unwrap();
+        chapter_wiki_fact::Entity::find().one(&db).await.unwrap();
         global_wiki::Entity::find().one(&db).await.unwrap();
         novel::Entity::find().one(&db).await.unwrap();
         novel_translation::Entity::find().one(&db).await.unwrap();
         reading_history::Entity::find().one(&db).await.unwrap();
         rule_list::Entity::find().one(&db).await.unwrap();
+        segment::Entity::find().one(&db).await.unwrap();
         tombstone::Entity::find().one(&db).await.unwrap();
         wiki_book::Entity::find().one(&db).await.unwrap();
+        wiki_chapter::Entity::find().one(&db).await.unwrap();
         wiki_entry::Entity::find().one(&db).await.unwrap();
         wiki_merge_skip::Entity::find().one(&db).await.unwrap();
         wiki_note::Entity::find().one(&db).await.unwrap();

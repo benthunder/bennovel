@@ -1,4 +1,4 @@
-use crate::ai_kit::{Agent, FlowCtx, Step, StepOutcome};
+use crate::ai_kit::{Agent, BoxFuture, FlowCtx, Step, StepOutcome};
 use crate::shared::AppError;
 
 /// Runs an agent and keeps its reply in the var named after the step.
@@ -18,10 +18,12 @@ impl Step for AgentStep {
         self.name
     }
 
-    fn run(&self, ctx: &mut FlowCtx) -> Result<StepOutcome, AppError> {
-        let reply = self.agent.run(ctx)?;
-        ctx.set(self.name, reply);
-        Ok(StepOutcome::Next)
+    fn run<'a>(&'a self, ctx: &'a mut FlowCtx) -> BoxFuture<'a, Result<StepOutcome, AppError>> {
+        Box::pin(async move {
+            let reply = self.agent.run(ctx).await?;
+            ctx.set(self.name, reply);
+            Ok(StepOutcome::Next)
+        })
     }
 }
 
@@ -45,17 +47,19 @@ mod tests {
         )
     }
 
-    #[test]
-    fn keeps_the_reply_under_the_step_name() {
+    #[tokio::test]
+    async fn keeps_the_reply_under_the_step_name() {
         let mut ctx = FlowCtx::new().with("text", "long text");
-        let outcome = step(FakeChat::new(vec![json!("short")])).run(&mut ctx);
+        let outcome = step(FakeChat::new(vec![json!("short")]))
+            .run(&mut ctx)
+            .await;
         assert_eq!(outcome.unwrap(), StepOutcome::Next);
         assert_eq!(ctx.str("summary").unwrap(), "short");
     }
 
-    #[test]
-    fn an_llm_error_fails_the_step() {
+    #[tokio::test]
+    async fn an_llm_error_fails_the_step() {
         let mut ctx = FlowCtx::new().with("text", "x");
-        assert!(step(FakeChat::new(vec![])).run(&mut ctx).is_err());
+        assert!(step(FakeChat::new(vec![])).run(&mut ctx).await.is_err());
     }
 }

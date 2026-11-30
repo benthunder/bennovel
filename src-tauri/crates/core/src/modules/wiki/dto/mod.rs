@@ -1,5 +1,9 @@
+mod ai_answer;
+mod ai_entry;
+mod ai_relation;
 mod book_wiki;
 mod entry_fields;
+mod kept_facts;
 mod new_relation;
 mod wiki_entry;
 mod wiki_entry_input;
@@ -7,8 +11,12 @@ mod wiki_meta;
 mod wiki_note;
 mod wiki_relation;
 
+pub use ai_answer::AiAnswer;
+pub use ai_entry::AiEntry;
+pub use ai_relation::AiRelation;
 pub use book_wiki::BookWiki;
 pub use entry_fields::EntryFields;
+pub use kept_facts::KeptFacts;
 pub use new_relation::NewRelation;
 pub use wiki_entry::{WikiEntry, RAW, WIKI_LANG};
 pub use wiki_entry_input::WikiEntryInput;

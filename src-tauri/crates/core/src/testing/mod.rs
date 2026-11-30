@@ -2,6 +2,7 @@
 //! Never define a fake inside one test file.
 
 mod fake_books_repo;
+mod fake_chapter_facts_repo;
 mod fake_chat;
 mod fake_global_wiki_repo;
 mod fake_library_archive;
@@ -13,6 +14,7 @@ mod fake_translation_rewriter;
 mod fake_wiki_repo;
 
 pub use fake_books_repo::FakeBooksRepo;
+pub use fake_chapter_facts_repo::FakeChapterFactsRepo;
 pub use fake_chat::FakeChat;
 pub use fake_global_wiki_repo::FakeGlobalWikiRepo;
 pub use fake_library_archive::FakeLibraryArchive;

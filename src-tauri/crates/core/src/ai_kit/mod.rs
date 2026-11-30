@@ -2,6 +2,7 @@
 
 mod agent;
 mod ai_error;
+mod box_future;
 mod chat;
 mod flow;
 mod flow_ctx;
@@ -14,6 +15,7 @@ mod tool;
 
 pub use agent::Agent;
 pub use ai_error::AiError;
+pub use box_future::BoxFuture;
 pub use chat::Chat;
 pub use flow::Flow;
 pub use flow_ctx::FlowCtx;

@@ -111,8 +111,41 @@ pub trait WikiRepo: Send + Sync {
         &self,
         novel_id: i64,
         fields: &EntryFields,
+        first_chapter: Option<i64>,
         at: i64,
     ) -> impl Future<Output = Result<String, AppError>> + Send;
+
+    /// The entry with `name` as its name or an alias, in the book's source language, with
+    /// whether it was removed. A live one wins, then one named so over an alias.
+    fn entry_by_name(
+        &self,
+        novel_id: i64,
+        name: &str,
+    ) -> impl Future<Output = Result<Option<(WikiEntry, bool)>, AppError>> + Send;
+
+    /// Keeps an entry's description as of a chapter.
+    fn put_note(&self, note: &WikiNote) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// Whether `name` is a chapter's title: a paragraph right after a heading paragraph.
+    fn is_chapter_title(
+        &self,
+        novel_id: i64,
+        name: &str,
+    ) -> impl Future<Output = Result<bool, AppError>> + Send;
+
+    /// Whether translating the book updates its wiki.
+    fn set_auto(
+        &self,
+        novel_id: i64,
+        auto: bool,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// Keeps (or clears) the book's last learning error.
+    fn set_error(
+        &self,
+        novel_id: i64,
+        error: Option<&str>,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
 
     /// The book's language for its wiki: the one the AI found when it looked, else the
     /// import's; blank for a missing book.
