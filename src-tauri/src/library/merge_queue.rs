@@ -217,6 +217,55 @@ pub fn status(conn: &Connection, novel_id: i64) -> rusqlite::Result<Status> {
     Ok(s)
 }
 
+/// Takes the groups the user just merged out of the run's answers, as they are done
+/// with: one whose entries are all in a merged set (or gone since) is not built again
+/// against the wiki now, where its name or original name may still differ from what
+/// the user kept, and come back after each merge. `sets` are each merge's entries.
+pub fn drop_applied(
+    conn: &Connection,
+    novel_id: i64,
+    sets: &[Vec<String>],
+) -> rusqlite::Result<usize> {
+    if sets.is_empty() {
+        return Ok(0);
+    }
+    let mut stmt = conn.prepare(
+        "select idx, groups from wiki_merge_blocks where novel_id = ?1 and status = 'done'",
+    )?;
+    let rows: Vec<(i64, Option<String>)> = stmt
+        .query_map([novel_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut dropped = 0;
+    for (idx, groups) in rows {
+        let Some(groups) = groups else { continue };
+        let list: Vec<Answered> = serde_json::from_str(&groups).unwrap_or_default();
+        let before = list.len();
+        let kept: Vec<Answered> = list
+            .into_iter()
+            .filter(|a| {
+                !sets.iter().any(|set| {
+                    a.uids.iter().any(|u| set.contains(u))
+                        && a.uids
+                            .iter()
+                            .all(|u| set.contains(u) || !super::wiki::by_uid_live(conn, u))
+                })
+            })
+            .collect();
+        if kept.len() < before {
+            dropped += before - kept.len();
+            conn.execute(
+                "update wiki_merge_blocks set groups = ?3 where novel_id = ?1 and idx = ?2",
+                params![
+                    novel_id,
+                    idx,
+                    serde_json::to_string(&kept).unwrap_or_default()
+                ],
+            )?;
+        }
+    }
+    Ok(dropped)
+}
+
 /// Asks about one block; a lost connection, a busy server or a rate limit is tried
 /// again after `WAITS`.
 fn ask(rec: &Records, llm: &dyn Chat, uids: &[String]) -> Result<Vec<Answered>, AiError> {
@@ -471,5 +520,46 @@ mod tests {
         // Clearing ends the run.
         control(&conn, novel, "clear").unwrap();
         assert_eq!(counts(&conn, novel).unwrap().total, 0);
+    }
+
+    #[test]
+    fn merged_groups_leave_the_run_even_when_the_user_changed_their_name() {
+        let (conn, novel) = book("merge-queue-applied");
+        let a = add(&conn, novel, "Ngụy Lương", "Ngụy Lương");
+        let b = add(&conn, novel, "Ngụy Diễn", "Ngụy Diễn");
+        let c = add(&conn, novel, "Lục Phường", "Lục Phường");
+        let d = add(&conn, novel, "Lục Phảng", "Lục Phảng");
+        let answers = serde_json::json!([
+            { "uids": [a, b], "keep": b, "name": "Ngụy Diễn", "why": "" },
+            { "uids": [c, d], "keep": c, "name": "Lục Phảng", "why": "" },
+        ]);
+        conn.execute(
+            "insert into wiki_merge_blocks (novel_id, idx, uids, created_at, status, groups)
+             values (?1, 0, '[]', 0, 'done', ?2)",
+            params![novel, answers.to_string()],
+        )
+        .unwrap();
+        assert_eq!(status(&conn, novel).unwrap().groups.len(), 2);
+        // The user keeps another final name for the first group: the AI's still differs.
+        let picks = vec![smart_merge_ai::GroupPick {
+            into_uid: b.clone(),
+            from_uids: vec![a.clone()],
+            name: "Ngụy Diễn Chân".into(),
+            raw: String::new(),
+        }];
+        smart_merge_ai::apply_groups(&conn, novel, &picks, &mut HashMap::new()).unwrap();
+        let left = status(&conn, novel).unwrap().groups;
+        assert_eq!(
+            left.len(),
+            2,
+            "without dropping, the merged group comes back: {left:?}"
+        );
+        assert_eq!(
+            drop_applied(&conn, novel, &[vec![b.clone(), a.clone()]]).unwrap(),
+            1
+        );
+        let left = status(&conn, novel).unwrap().groups;
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].into.uid == c || left[0].into.uid == d);
     }
 }
