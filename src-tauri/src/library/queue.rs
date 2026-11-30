@@ -1,6 +1,6 @@
 //! The AI translation queue: "translate the whole book" (or "from this chapter on")
 //! puts one row per chapter in `ai_jobs`, and one tokio task works through them, a
-//! chapter at a time, with the graph in translate.rs. Rows stay in the library file,
+//! chapter at a time, with the flow in translate.rs. Rows stay in the library file,
 //! so a queue cut short by closing the app carries on the next time it starts.
 //!
 //! A book's queue can be paused and carried on (`pause`, `resume`): the chapter being
@@ -15,7 +15,7 @@
 //! `ai-done` once the
 //! last chapter of a request is through. A system notification shows when a request
 //! starts its first chapter and when its last one is through.
-//! `ai-live` as the chapter being worked on moves through the graph's nodes (null once
+//! `ai-live` as the chapter being worked on moves through the flow's steps (null once
 //! the worker stops), so the book's page can show the pipeline.
 //!
 //! The wiki has a queue of its own: the translation keeps each chapter's wiki facts and
@@ -311,7 +311,7 @@ struct PausedEvent {
     error: String,
 }
 
-/// The chapter the worker is on: which one, the graph node it is in, and how many of
+/// The chapter the worker is on: which one, the flow step it is in, and how many of
 /// its parts are back from the LLM (translate and rewrite only).
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -334,7 +334,7 @@ struct LiveEvent {
 }
 
 /// A chapter translated now from the reader (not through the queue): where it is in
-/// the graph, and the error it ended with, kept until the user tries it again or
+/// the flow, and the error it ended with, kept until the user tries it again or
 /// clears it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -475,7 +475,7 @@ impl Queue {
         stop
     }
 
-    /// Changes a chapter from the reader as it moves through the graph.
+    /// Changes a chapter from the reader as it moves through the flow.
     pub fn manual_update(
         &self,
         db: &PathBuf,
