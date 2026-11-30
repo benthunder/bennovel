@@ -4,6 +4,7 @@
 mod fake_ai_queue_repo;
 mod fake_book_memory;
 mod fake_books_repo;
+mod fake_cast_repo;
 mod fake_chapter_facts_repo;
 mod fake_chat;
 mod fake_global_wiki_repo;
@@ -29,6 +30,7 @@ mod wiki_entry;
 pub use fake_ai_queue_repo::FakeAiQueueRepo;
 pub use fake_book_memory::FakeBookMemory;
 pub use fake_books_repo::FakeBooksRepo;
+pub use fake_cast_repo::FakeCastRepo;
 pub use fake_chapter_facts_repo::FakeChapterFactsRepo;
 pub use fake_chat::FakeChat;
 pub use fake_global_wiki_repo::FakeGlobalWikiRepo;

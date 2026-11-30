@@ -1,5 +1,7 @@
 use super::memory_notes::MemoryNotes;
-use crate::library::{cast, db, genre_terms, global_wiki, wiki};
+use crate::library::{db, genre_terms, global_wiki, wiki};
+use crate::modules::cast::cast_service;
+use crate::shared::block_on_library;
 use bennovel_core::ai_kit::{AiError, Chat};
 use bennovel_core::modules::translate::reply_text::WIKI_MARK;
 use bennovel_core::modules::translate::{BookMemory, MemoryAt};
@@ -55,8 +57,10 @@ impl BookMemory for LegacyBookMemory {
         glossary: &[(String, String)],
         llm: Option<&dyn Chat>,
     ) -> Result<Value, AppError> {
+        let cast = block_on_library(&self.db, |db| async move {
+            cast_service(db).load(at.novel_id, text, &at.lang).await
+        })?;
         let conn = self.open()?;
-        let cast = cast::load(&conn, at.novel_id, text, &at.lang).map_err(AiError::from)?;
         let mut terms = genre_terms::load(genre, &at.lang).without(glossary);
         // Spellings the table has no exact match for, through its vector table.
         terms.near(text);
@@ -123,7 +127,11 @@ impl BookMemory for LegacyBookMemory {
     fn keep_found(&self, at: &MemoryAt, found: &[String]) -> Result<(), AppError> {
         let conn = self.open()?;
         wiki::keep_found(&conn, at.chapter_id, wiki::WIKI_LANG, found).map_err(AiError::from)?;
-        cast::keep(&conn, at.novel_id, at.chapter_id, &at.lang, found).map_err(AiError::from)?;
+        block_on_library(&self.db, |db| async move {
+            cast_service(db)
+                .keep(at.novel_id, at.chapter_id, &at.lang, found)
+                .await
+        })?;
         Ok(())
     }
 

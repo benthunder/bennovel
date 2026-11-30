@@ -1,4 +1,5 @@
-use crate::library::{cast, genre_terms, global_wiki, wiki};
+use crate::library::{genre_terms, global_wiki, wiki};
+use bennovel_core::modules::cast::Cast;
 use serde::{Deserialize, Serialize};
 
 /// What the book's memory recalled for a text, kept in the flow's state.
@@ -11,7 +12,7 @@ pub struct MemoryNotes {
     /// The proper nouns the text names and what the wiki knows of them.
     pub recall: wiki::Recall,
     /// Genders, ages and forms of address found before.
-    pub cast: cast::Cast,
+    pub cast: Cast,
 }
 
 #[cfg(test)]

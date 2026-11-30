@@ -5,7 +5,6 @@
 
 pub mod background;
 pub mod blocks;
-pub mod cast;
 pub mod commands;
 pub mod db;
 pub mod folder;
@@ -13,7 +12,6 @@ pub mod genre_terms;
 pub mod global_wiki;
 pub mod ocr;
 pub mod queue;
-pub mod rules;
 pub mod segments;
 pub mod smart_merge;
 pub mod sync;
