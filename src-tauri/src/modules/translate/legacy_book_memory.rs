@@ -1,6 +1,7 @@
 use super::memory_notes::MemoryNotes;
-use crate::library::{db, genre_terms, wiki};
+use crate::library::{db, wiki};
 use crate::modules::cast::cast_service;
+use crate::modules::genre_terms;
 use crate::modules::global_wiki::global_wiki_service;
 use crate::shared::block_on_library;
 use bennovel_core::ai_kit::{AiError, Chat};
@@ -67,7 +68,7 @@ impl BookMemory for LegacyBookMemory {
         let conn = self.open()?;
         let mut terms = genre_terms::load(genre, &at.lang).without(glossary);
         // Spellings the table has no exact match for, through its vector table.
-        terms.near(text);
+        genre_terms::near(&mut terms, text);
         wiki::index_names(&conn, None, at.novel_id, &at.lang)?;
         let recall =
             wiki::recall(&conn, llm, at.novel_id, text, &at.lang).map_err(AiError::from)?;

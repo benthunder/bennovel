@@ -1,5 +1,6 @@
-use crate::library::{genre_terms, wiki};
+use crate::library::wiki;
 use bennovel_core::modules::cast::Cast;
+use bennovel_core::modules::genre_terms::GenreTerms;
 use bennovel_core::modules::global_wiki::GlobalHits;
 use serde::{Deserialize, Serialize};
 
@@ -7,7 +8,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MemoryNotes {
     /// The genre's shared terms the text names (less the glossary's and global ones).
-    pub genre_terms: genre_terms::Terms,
+    pub genre_terms: GenreTerms,
     /// The rows of the user's global wiki the text names.
     pub global: GlobalHits,
     /// The proper nouns the text names and what the wiki knows of them.
