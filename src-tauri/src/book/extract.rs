@@ -157,7 +157,11 @@ impl Sink {
     }
 
     /// Starts a new section named `label` (or unnamed), without adding a paragraph.
+    /// The same title as the open section's continues that section.
     pub fn start_section(&mut self, label: Option<&str>) {
+        if super::epub::same_title(self.label.as_deref(), label) {
+            return;
+        }
         self.close_section();
         self.label = label.map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
     }

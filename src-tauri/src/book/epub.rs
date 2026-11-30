@@ -542,18 +542,46 @@ fn parts<R: Read + Seek>(
                 }
             }
         }
+        let label = entries.into_iter().next().map(|e| e.label);
+        // A TOC naming the same chapter again (a chapter split over two files, or
+        // listed twice) continues that chapter.
+        if let Some(last) = parts
+            .last_mut()
+            .filter(|p| same_title(p.label.as_deref(), label.as_deref()))
+        {
+            last.more.push(i);
+            continue;
+        }
         parts.push(Part {
             spine: i,
             range: None,
-            label: entries.into_iter().next().map(|e| e.label),
+            label,
             more: Vec::new(),
         });
     }
     parts
 }
 
+/// Whether two TOC titles name the same chapter (both present, equal apart from
+/// spacing and case).
+pub(crate) fn same_title(a: Option<&str>, b: Option<&str>) -> bool {
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    match (a, b) {
+        (Some(a), Some(b)) => !a.trim().is_empty() && norm(a) == norm(b),
+        _ => false,
+    }
+}
+
 /// Byte ranges of `html` starting at each entry's anchor (the first piece starts at
-/// the beginning of the file), keeping only anchors found in increasing order.
+/// the beginning of the file), keeping only anchors found in increasing order. An
+/// entry with the title of the one before is the same chapter, and a piece with no
+/// text (only up to the next anchor, e.g. a title the TOC points to separately)
+/// joins the next piece, which keeps its own title.
 fn split_at_anchors(html: &str, entries: &[TocEntry]) -> Vec<((usize, usize), String)> {
     let mut starts: Vec<(usize, &str)> = Vec::new();
     for (n, e) in entries.iter().enumerate() {
@@ -562,8 +590,25 @@ fn split_at_anchors(html: &str, entries: &[TocEntry]) -> Vec<((usize, usize), St
         } else {
             e.fragment.as_deref().and_then(|f| anchor_pos(html, f))
         };
-        if let Some(pos) = pos.filter(|&p| starts.last().is_none_or(|&(last, _)| p > last)) {
-            starts.push((pos, &e.label));
+        let Some(pos) = pos.filter(|&p| starts.last().is_none_or(|&(last, _)| p > last)) else {
+            continue;
+        };
+        if starts
+            .last()
+            .is_some_and(|&(_, last)| same_title(Some(last), Some(&e.label)))
+        {
+            continue;
+        }
+        starts.push((pos, &e.label));
+    }
+    let mut n = 0;
+    while n + 1 < starts.len() {
+        let piece = &html[starts[n].0..starts[n + 1].0];
+        if html_to_paragraphs(piece, |_| None).is_empty() {
+            starts[n + 1].0 = starts[n].0;
+            starts.remove(n);
+        } else {
+            n += 1;
         }
     }
     starts
@@ -875,6 +920,83 @@ pub(crate) mod tests {
             vec!["Một", "Một", "Một tiếp", "Một tiếp"]
         );
         assert_eq!(book.load(2).unwrap().paragraphs.len(), 4);
+    }
+
+    #[test]
+    fn a_chapter_listed_twice_is_one_section() {
+        // Each chapter is in the TOC twice: its file, and (nested) the title inside.
+        let point = |i: usize, src: &str, inner: &str| {
+            format!(
+                r#"<navPoint id="n{i}{src}"><navLabel><text>Chương {i}: Tên</text></navLabel><content src="{src}"/>{inner}</navPoint>"#
+            )
+        };
+        let nav: String = (1..=2)
+            .map(|i| {
+                point(
+                    i,
+                    &format!("c{i}.xhtml"),
+                    &point(i, &format!("c{i}.xhtml#t{i}"), ""),
+                )
+            })
+            .collect();
+        let ncx = format!(
+            r#"<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><navMap>{nav}</navMap></ncx>"#
+        );
+        let page = |i: usize| {
+            format!(
+                r#"<html><head><title>Chương {i}</title></head><body><h2 id="t{i}">Chương {i}: Tên</h2><p>Nội dung {i}.</p></body></html>"#
+            )
+        };
+        let epub = build(&[
+            (
+                "OEBPS/content.opf",
+                &opf(
+                    "2.0",
+                    "<dc:title>T</dc:title>",
+                    r#"<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>"#,
+                    r#" toc="ncx"><itemref idref="c1"/><itemref idref="c2"/>"#,
+                ),
+            ),
+            ("OEBPS/toc.ncx", &ncx),
+            ("OEBPS/c1.xhtml", &page(1)),
+            ("OEBPS/c2.xhtml", &page(2)),
+        ]);
+        let mut book = EpubBook::open(Cursor::new(epub)).unwrap();
+        assert_eq!(
+            labels(&book),
+            vec![Some("Chương 1: Tên".into()), Some("Chương 2: Tên".into())]
+        );
+        assert_eq!(
+            book.load(0).unwrap().paragraphs,
+            vec!["Chương 1: Tên", "Nội dung 1."]
+        );
+    }
+
+    #[test]
+    fn a_piece_with_no_text_joins_the_next() {
+        let entries = |labels: &[(&str, Option<&str>)]| -> Vec<TocEntry> {
+            labels
+                .iter()
+                .map(|&(l, f)| TocEntry {
+                    path: "a.xhtml".into(),
+                    fragment: f.map(String::from),
+                    label: l.into(),
+                })
+                .collect()
+        };
+        let html = r#"<html><body><div id="v"></div><h2 id="c1">Chương 1</h2><p>một</p><h2 id="c2">Chương 2</h2><p>hai</p></body></html>"#;
+        let got: Vec<String> = split_at_anchors(
+            html,
+            &entries(&[
+                ("Quyển 1", None),
+                ("Chương 1", Some("c1")),
+                ("Chương 2", Some("c2")),
+            ]),
+        )
+        .into_iter()
+        .map(|(_, l)| l)
+        .collect();
+        assert_eq!(got, vec!["Chương 1", "Chương 2"]);
     }
 
     #[test]
