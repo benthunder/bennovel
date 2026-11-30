@@ -85,8 +85,7 @@ where
             .source(req.chapter_id)
             .await?
             .ok_or_else(|| AiError::Other("chapter has no text".into()))?;
-        let blocks: Vec<&str> = source.blocks.iter().map(|(_, p)| p.as_str()).collect();
-        let content = blocks.join("\n\n");
+        let content = source.content();
         check_rewrite(&req.lang, &content)?;
         let terms = match req.glossary {
             true => self.texts.glossary(req.novel_id, &req.lang).await?,

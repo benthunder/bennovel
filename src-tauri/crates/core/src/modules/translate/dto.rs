@@ -217,6 +217,14 @@ pub struct SourceText {
     pub blocks: Vec<(i64, String)>,
 }
 
+impl SourceText {
+    /// The blocks as one text, a blank line between them.
+    pub fn content(&self) -> String {
+        let blocks: Vec<&str> = self.blocks.iter().map(|(_, p)| p.as_str()).collect();
+        blocks.join("\n\n")
+    }
+}
+
 /// A whole AI text to publish: one paragraph per block of the original, an entry's
 /// index being its position.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -262,5 +270,14 @@ mod tests {
     #[test]
     fn a_mode_goes_out_in_lowercase() {
         assert_eq!(serde_json::to_value(Mode::Rewrite).unwrap(), "rewrite");
+    }
+
+    #[test]
+    fn a_source_text_joins_its_blocks() {
+        let text = SourceText {
+            title: "T".into(),
+            blocks: vec![(0, "a".into()), (2, "b".into())],
+        };
+        assert_eq!(text.content(), "a\n\nb");
     }
 }
