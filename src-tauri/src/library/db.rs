@@ -689,6 +689,13 @@ create view novel_wiki_relation as
   join wiki_entries a on a.uid = r.from_uid join wiki_entries b on b.uid = r.to_uid
   where r.deleted = 0;
 "#,
+    r#"
+-- The wiki keeps only proper nouns, aliases and translated names included: the AI now
+-- says whether a name is proper or common. `wiki::drop_common_all` runs after this one:
+-- aliases such as "tên này", "hắn", "the old man" and translated names such as "đường"
+-- go, then the AI's entries that are not proper nouns.
+select 1;
+"#,
 ];
 
 /// The migration (1-based) after which `content` holds blocks.
@@ -701,6 +708,9 @@ const TIDY_VERSION: usize = 24;
 /// The migration (1-based) after which aliases that are a piece of the entry's name are
 /// cleaned out by `wiki::drop_pieces_all`.
 const PIECES_VERSION: usize = 26;
+/// The migration (1-based) after which common nouns among aliases and translated names
+/// are cleaned out by `wiki::drop_common_all`.
+const COMMON_VERSION: usize = 28;
 
 /// Epoch milliseconds now.
 pub fn now_ms() -> i64 {
@@ -815,6 +825,9 @@ fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
             if i + 1 == MIGRATIONS.len() && done < PIECES_VERSION {
                 super::wiki::drop_pieces_all(&tx)?;
                 super::wiki::tidy_vi_all(&tx)?;
+            }
+            if i + 1 == MIGRATIONS.len() && done < COMMON_VERSION {
+                super::wiki::drop_common_all(&tx)?;
             }
             tx.pragma_update(None, "user_version", i as i64 + 1)?;
             tx.commit()?;
@@ -1137,5 +1150,7 @@ mod tests {
         assert!(MIGRATIONS[TIDY_VERSION - 1].contains("tidy_all"));
         assert_eq!(PIECES_VERSION, 26);
         assert!(MIGRATIONS[PIECES_VERSION - 1].contains("drop_pieces_all"));
+        assert_eq!(COMMON_VERSION, MIGRATIONS.len());
+        assert!(MIGRATIONS[COMMON_VERSION - 1].contains("drop_common_all"));
     }
 }

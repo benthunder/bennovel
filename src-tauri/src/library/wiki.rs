@@ -1208,6 +1208,46 @@ pub fn drop_pieces_all(conn: &Connection) -> rusqlite::Result<usize> {
     Ok(changed)
 }
 
+/// Cleans the common nouns older versions let into the wiki (`common_noun`): aliases
+/// such as "tên này", "hắn", "the old man" of every entry (the reader marked them
+/// everywhere), translated names such as "đường" of the AI's entries, and then the AI's
+/// entries that are not proper nouns (`tidy_all`). Returns the entries changed.
+pub fn drop_common_all(conn: &Connection) -> rusqlite::Result<usize> {
+    let mut stmt = conn.prepare(&format!("select {ENTRY_COLS} from wiki_entries e"))?;
+    let all: Vec<Entry> = stmt
+        .query_map([], entry_row)?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut changed = 0;
+    for e in all {
+        let aliases = proper_aliases(e.aliases.clone());
+        let mut names = e.names.clone();
+        if e.source == "ai" {
+            names.retain(|_, v| !common_noun(v));
+        }
+        if aliases == e.aliases && names == e.names {
+            continue;
+        }
+        conn.execute(
+            "update wiki_entries set aliases = ?2, names = ?3, updated_at = ?4 where uid = ?1",
+            params![
+                e.uid,
+                to_json(&aliases, "[]"),
+                to_json(&names, "{}"),
+                super::db::now_ms()
+            ],
+        )?;
+        // Nor does the translation's names table know them any more.
+        conn.execute(
+            "delete from wiki_names where entry_uid = ?1 and raw <> ?2
+               and raw not in (select value from json_each(?3))",
+            params![e.uid, e.name, to_json(&aliases, "[]")],
+        )?;
+        changed += 1;
+    }
+    tidy_all(conn)?;
+    Ok(changed)
+}
+
 /// Adds (or, from the user, brings back) a relation; returns its uid, or None when the
 /// user removed it before and the AI asks again. `kind` is a relation type, or free
 /// words written in `lang`.
@@ -1522,6 +1562,10 @@ pub fn tidy_all(conn: &Connection) -> rusqlite::Result<()> {
 #[derive(Debug, Deserialize)]
 struct AiEntry {
     name: String,
+    /// What the AI says the name is: "proper" or "common". A common noun is never kept,
+    /// however the rest reads (`upsert_ai_entry`).
+    #[serde(default)]
+    noun: String,
     #[serde(default)]
     kind: String,
     #[serde(default)]
@@ -1639,15 +1683,220 @@ fn capitalised_name(name: &str) -> Option<bool> {
     )
 }
 
+/// Common nouns, pronouns, ways of calling someone and generic titles, lower case, that
+/// the AI sometimes gives as a name or an alias: capitalised at the start of a sentence
+/// ("Đường", "Hắn", "Master") or written in a script without capitals ("师父", "这家伙"),
+/// they would pass for one. Never a wiki entry, an entry's translated name or an alias.
+const COMMON_WORDS: &[&str] = &[
+    // Vietnamese
+    "đường",
+    "con đường",
+    "ngõ",
+    "phố",
+    "núi",
+    "sông",
+    "suối",
+    "biển",
+    "rừng",
+    "làng",
+    "nhà",
+    "cửa",
+    "kiếm",
+    "đao",
+    "linh khí",
+    "chân khí",
+    "tông môn",
+    "môn phái",
+    "sơn môn",
+    "trời",
+    "đất",
+    "người",
+    "tên",
+    "gã",
+    "hắn",
+    "nàng",
+    "chàng",
+    "lão",
+    "ông",
+    "bà",
+    "ta",
+    "ngươi",
+    "mình",
+    "nó",
+    "họ",
+    "bọn họ",
+    "chúng ta",
+    "sư phụ",
+    "sư tôn",
+    "sư huynh",
+    "sư tỷ",
+    "sư đệ",
+    "sư muội",
+    "trưởng lão",
+    "chưởng môn",
+    "tông chủ",
+    "lão già",
+    "ông lão",
+    "lão nhân",
+    "tiểu tử",
+    "thiếu niên",
+    "thiếu nữ",
+    "cô nương",
+    "công tử",
+    "tiểu thư",
+    "thiếu gia",
+    "lão gia",
+    "tiền bối",
+    "vãn bối",
+    "đạo hữu",
+    "các hạ",
+    "đại ca",
+    "đại nhân",
+    "bệ hạ",
+    "điện hạ",
+    "hoàng thượng",
+    "phu nhân",
+    "cha",
+    "mẹ",
+    "phụ thân",
+    "mẫu thân",
+    "đứa bé",
+    "tiểu cô nương",
+    "kẻ đó",
+    "người đó",
+    "người này",
+    "tên này",
+    "tên kia",
+    "gã này",
+    // English
+    "he",
+    "she",
+    "him",
+    "her",
+    "they",
+    "it",
+    "man",
+    "woman",
+    "boy",
+    "girl",
+    "master",
+    "teacher",
+    "elder",
+    "senior",
+    "junior",
+    "sir",
+    "lady",
+    "lord",
+    "brother",
+    "sister",
+    "father",
+    "mother",
+    "old man",
+    "the old man",
+    "this guy",
+    "that guy",
+    "this man",
+    "road",
+    "path",
+    "way",
+    "street",
+    "sword",
+    "mountain",
+    "river",
+    "city",
+    "town",
+    "village",
+    "sect",
+    "clan",
+    "spirit energy",
+    "qi",
+    // Chinese
+    "他",
+    "她",
+    "它",
+    "我",
+    "你",
+    "此人",
+    "那人",
+    "这人",
+    "这家伙",
+    "那家伙",
+    "老头",
+    "老者",
+    "少年",
+    "少女",
+    "姑娘",
+    "公子",
+    "师父",
+    "师尊",
+    "师兄",
+    "师姐",
+    "师弟",
+    "师妹",
+    "前辈",
+    "道友",
+    "长老",
+    "掌门",
+    "宗主",
+    "路",
+    "道路",
+    "山",
+    "河",
+    "城",
+    "剑",
+    "宗门",
+    "灵气",
+    // Korean, Japanese
+    "그",
+    "그녀",
+    "사부",
+    "스승",
+    "선배",
+    "장로",
+    "그놈",
+    "彼",
+    "彼女",
+    "師匠",
+    "先輩",
+];
+
+/// Demonstratives that make a description of whatever comes before them ("tên này",
+/// "người kia", "lão già đó"): such a phrase is never a name.
+const DEMONSTRATIVES: &[&str] = &["này", "kia", "đó", "ấy", "nọ", "đấy"];
+
+/// Whether `s` is a common noun rather than a name: empty or one letter, a chapter's
+/// heading, one of `COMMON_WORDS` (in any case), a phrase ending in a demonstrative
+/// ("tên này"), or written in lower case in a script with capitals ("đường", "the old
+/// man", "núi Lạc Phách"; `capitalised_name`).
+pub(crate) fn common_noun(s: &str) -> bool {
+    let t = s.trim();
+    if t.chars().count() < 2 || chapter_heading(t) {
+        return true;
+    }
+    let lower = t.to_lowercase();
+    let lower = lower.trim_matches(|c: char| !c.is_alphanumeric());
+    if COMMON_WORDS.contains(&lower) {
+        return true;
+    }
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    if words.len() > 1 && words.last().is_some_and(|w| DEMONSTRATIVES.contains(w)) {
+        return true;
+    }
+    capitalised_name(t) == Some(false)
+}
+
 /// Whether the AI's `name` (as the original writes it) with its `translated` form reads
-/// as a proper noun: two letters at least, and capitalised as a name wherever its script
-/// has capitals (`capitalised_name`: "núi", "linh khí", "Bé gái váy hồng" are not). A
-/// Chinese name has no capitals, so its translation tells.
+/// as a proper noun: two letters at least, not a common word (`common_noun`), and
+/// capitalised as a name wherever its script has capitals (`capitalised_name`: "núi",
+/// "linh khí", "Bé gái váy hồng" are not), its translation too. A Chinese name has no
+/// capitals, so its translation tells.
 fn proper_noun(name: &str, translated: &str) -> bool {
     if name.trim().chars().count() < 2
         || chapter_heading(name)
         || chapter_heading(translated)
         || numbered(name)
+        || common_noun(name)
+        || (!translated.trim().is_empty() && common_noun(translated))
     {
         return false;
     }
@@ -1655,6 +1904,12 @@ fn proper_noun(name: &str, translated: &str) -> bool {
         Some(ok) => ok,
         None => capitalised_name(translated).unwrap_or(true),
     }
+}
+
+/// `aliases` without the common nouns among them (`common_noun`): "tên này", "hắn",
+/// "the old man" stand for anyone, and the reader would mark them everywhere.
+fn proper_aliases(aliases: Vec<String>) -> Vec<String> {
+    aliases.into_iter().filter(|a| !common_noun(a)).collect()
 }
 
 /// Whether a name ends in a part number in brackets, as a chapter's title split over
@@ -1897,9 +2152,11 @@ fn upsert_ai_entry(
     mut item: AiEntry,
 ) -> rusqlite::Result<Option<String>> {
     let mut name = item.name.trim().to_string();
-    if name.is_empty() {
+    // The AI said it is a common noun: never an entry, nor a new name of a known one.
+    if name.is_empty() || item.noun.trim().eq_ignore_ascii_case("common") {
         return Ok(None);
     }
+    item.aliases = proper_aliases(std::mem::take(&mut item.aliases));
     // A Vietnamese name written as the original of a book that is not Vietnamese takes
     // its original from the other names given, and becomes the translation.
     if let Some(raw) = raw_alias(&name, &item.aliases).map(str::to_string) {
@@ -1936,7 +2193,7 @@ fn upsert_ai_entry(
             // A name keeps its first translation: the parts and chapters after it write
             // it the same way (the user can still change it on the wiki screen).
             let _ = own_name;
-            if !translated.is_empty() && !names.contains_key(lang) {
+            if !translated.is_empty() && !names.contains_key(lang) && !common_noun(&translated) {
                 names.insert(lang.to_string(), translated);
             }
             let mut summaries = e.summaries.clone();
@@ -2852,6 +3109,13 @@ fn meta_schema(vi: bool, full: bool) -> Value {
     schema
 }
 
+/// What the `noun` field of an entry asks: whether its name is a proper noun. Only a
+/// proper noun is kept; the field makes the AI decide before it writes one.
+const NOUN_VI: &str = "proper nếu tên là danh từ riêng (tên riêng của một người, nơi, thế lực, vật, cảnh giới, công pháp cụ thể); common nếu là danh từ chung, đại từ hay cách gọi (đường, núi, kiếm, tên này, hắn, sư phụ, ông lão). Chỉ ghi mục proper; mục common sẽ bị bỏ.";
+const NOUN_EN: &str = "proper when the name is a proper noun (the own name of one specific person, place, faction, item, level or technique); common for a common noun, pronoun or way of calling someone (road, mountain, sword, this guy, he, master, the old man). Only record proper ones; a common one is dropped.";
+const ALIASES_VI: &str = "Tên riêng khác của cùng người hay vật này trong văn bản gốc (tên tự, biệt hiệu, danh hiệu riêng), viết hoa như tên riêng. Không ghi đại từ, danh từ chung hay cách gọi chung (tên này, hắn, nàng, sư phụ, ông lão, đường).";
+const ALIASES_EN: &str = "Other proper names the original uses for this same one (courtesy names, nicknames, titles of its own), capitalised as names. Never a pronoun, a common noun or a generic way of calling someone (this guy, he, she, master, the old man, the road).";
+
 /// The tools a translation or rewrite request offers: `process_content` for the text,
 /// `process_wiki` for the facts of the part (the shape `extract_prompt` asks for as JSON,
 /// read the same way) and `lookup_wiki` to look up a name the prompt does not list.
@@ -2864,14 +3128,15 @@ pub fn part_tools(lang: &str) -> Value {
         "type": "object",
         "properties": {
             "name": s(t("Tên đúng như văn bản gốc viết.", "The name exactly as the original writes it.".into())),
+            "noun": { "type": "string", "enum": ["proper", "common"], "description": t(NOUN_VI, NOUN_EN.into()) },
             "kind": { "type": "string", "enum": KINDS },
-            "translated": s(t("Tên dùng trong bản tiếng Việt.", format!("The name as the {l} text writes it."))),
-            "aliases": { "type": "array", "items": { "type": "string" }, "description": t("Biệt danh, danh hiệu, cách gọi khác của cùng người hay vật này trong văn bản gốc.", "Nicknames, titles and other ways the original refers to this same one.".into()) },
+            "translated": s(t("Tên dùng trong bản tiếng Việt, viết hoa như tên riêng.", format!("The name as the {l} text writes it, capitalised as a name."))),
+            "aliases": { "type": "array", "items": { "type": "string" }, "description": t(ALIASES_VI, ALIASES_EN.into()) },
             "summary": s(t("Tối đa ba câu tiếng Việt.", format!("At most three sentences in {l}."))),
             "rank": { "type": "integer", "description": t("Chỉ cho level: thứ bậc trong thang, 1 là thấp nhất.", "Level only: its place in its ladder, 1 for the lowest.".into()) },
             "meta": meta_schema(vi, false)
         },
-        "required": ["name", "kind"]
+        "required": ["name", "noun", "kind"]
     });
     let relation = json!({
         "type": "object",
@@ -3061,14 +3326,15 @@ fn tools(lang: &str) -> Value {
                     "type": "object",
                     "properties": {
                         "name": { "type": "string", "description": t("Tên đúng như văn bản gốc viết.", "The name exactly as written in the original text.".to_string()) },
+                        "noun": { "type": "string", "enum": ["proper", "common"], "description": t(NOUN_VI, NOUN_EN.to_string()) },
                         "kind": { "type": "string", "enum": KINDS },
                         "translated": { "type": "string", "description": t("Tên dùng trong bản tiếng Việt.", format!("The name as used in the {lang} translation.")) },
-                        "aliases": { "type": "array", "items": { "type": "string" }, "description": t("Mọi cách khác văn bản gốc dùng để chỉ cùng người hay vật này: biệt danh, danh hiệu, cách gọi, mô tả thay cho tên.", "Every other way the original text refers to this same one: nicknames, titles, epithets, descriptions that stand for it (\"the girl in green\").".to_string()) },
+                        "aliases": { "type": "array", "items": { "type": "string" }, "description": t(ALIASES_VI, ALIASES_EN.to_string()) },
                         "summary": { "type": "string", "description": t("Bằng tiếng Việt, tối đa ba câu: người hay vật này là gì, theo những gì đã biết. Viết lại cả tóm tắt, gồm cả thông tin cũ.", format!("In {lang}, at most three sentences: who or what it is, as known so far. Write the whole summary, old facts included.")) },
                         "rank": { "type": "integer", "description": t("Chỉ cho loại level: thứ bậc trong thang cảnh giới hay cấp bậc, 1 là thấp nhất.", "Only for kind level: its place in its ladder of ranks or cultivation realms, 1 for the lowest.".to_string()) },
                         "meta": meta_schema(vi, true)
                     },
-                    "required": ["name", "kind"]
+                    "required": ["name", "noun", "kind"]
                 }
             }
         },
@@ -3108,7 +3374,7 @@ fn learn_rules(lang: &str, genre: &str, full: bool) -> String {
         };
         let profile = if full { VI_PROFILE } else { "." };
         return format!(
-            "Bạn ghi wiki cho một truyện đang được chuyển sang tiếng Việt. Từ văn bản dưới đây, chỉ ghi các danh từ riêng có vai trò trong truyện: tên riêng của nhân vật, địa danh, thế lực hay tông môn, vật phẩm, cảnh giới hay cấp bậc (kèm số bậc, tên thang cấp bậc và bậc nhỏ trong meta) và công pháp hay chiêu thức có tên. Không ghi danh từ chung hay từ mô tả, dù quan trọng với cảnh truyện: một nơi hay một vật chỉ được ghi khi nó có tên riêng. Tên riêng thường viết hoa; cụm không viết hoa hoặc chỉ là mô tả (người, đồ vật, nơi chốn chung chung) thì không phải tên riêng. Một từ viết hoa chỉ vì đứng đầu câu, hay một danh xưng chung (sư phụ, trưởng lão, ông lão, thiếu niên) thì không phải tên riêng; tên dịch (translated) phải là tên riêng viết hoa từng chữ, không phải từ mô tả. Ghi mỗi tên trọn vẹn, đúng như văn bản gốc viết, không cắt một phần của từ hay tên dài hơn. Biệt danh, danh hiệu, cách gọi hay mô tả dùng để chỉ một nhân vật hay nơi đã có tên thì không phải mục mới: ghi vào tên gọi khác (aliases) của mục đó. Với nhân vật, ghi cảnh giới hiện tại vào meta (level, stage){profile} Ghi các quan hệ: giữa nhân vật với nhau, với thế lực, cảnh giới hiện tại, công pháp nhân vật biết, nơi nào nằm trong nơi nào; mỗi quan hệ kèm ghi chú bằng tiếng Việt về hoàn cảnh (vì sao có quan hệ đó, hai bên gọi nhau thế nào). Viết mọi tên dịch, tóm tắt, quan hệ tự do và ghi chú chỉ bằng tiếng Việt, không trộn ngôn ngữ: tên dịch (translated) của người, phái, nơi chốn trong truyện Hàn, Trung, Nhật luôn là âm Hán Việt, kể cả khi bản gốc là tiếng Anh đã phiên âm Latin (Seol-Hwi → Tuyết Huy, Ah Ryeong → A Linh, Hye Un → Huệ Vân), không bao giờ giữ phiên âm Latin; trong tóm tắt và ghi chú cũng gọi các mục bằng tên tiếng Việt đó; quan hệ là một mã trong danh sách hoặc vài chữ tiếng Việt, không bao giờ là chữ tiếng Anh. Ghi hết những gì văn bản cho biết về một mục, kể cả tình tiết về sau (không cần tránh tiết lộ nội dung), và liên kết nó với các mục liên quan; không đoán.{names}"
+            "Bạn ghi wiki cho một truyện đang được chuyển sang tiếng Việt. Từ văn bản dưới đây, chỉ ghi các danh từ riêng có vai trò trong truyện: tên riêng của nhân vật, địa danh, thế lực hay tông môn, vật phẩm, cảnh giới hay cấp bậc (kèm số bậc, tên thang cấp bậc và bậc nhỏ trong meta) và công pháp hay chiêu thức có tên. Không ghi danh từ chung hay từ mô tả, dù quan trọng với cảnh truyện: một nơi hay một vật chỉ được ghi khi nó có tên riêng. Tên riêng thường viết hoa; cụm không viết hoa hoặc chỉ là mô tả (người, đồ vật, nơi chốn chung chung) thì không phải tên riêng. Một từ viết hoa chỉ vì đứng đầu câu, hay một danh xưng chung (sư phụ, trưởng lão, ông lão, thiếu niên) thì không phải tên riêng; tên dịch (translated) phải là tên riêng viết hoa từng chữ, không phải từ mô tả. Ghi mỗi tên trọn vẹn, đúng như văn bản gốc viết, không cắt một phần của từ hay tên dài hơn. Danh từ chung, đại từ hay cách gọi (đường, núi, kiếm, tên này, người kia, hắn, nàng, sư phụ, ông lão) không bao giờ được ghi: không thành mục, không thành tên dịch, không thành tên gọi khác. Với mỗi mục, ghi noun là proper khi chắc chắn đó là danh từ riêng, ngược lại là common. Biệt danh hay danh hiệu riêng (viết hoa như tên riêng) của một nhân vật hay nơi đã có tên thì không phải mục mới: ghi vào tên gọi khác (aliases) của mục đó. Với nhân vật, ghi cảnh giới hiện tại vào meta (level, stage){profile} Ghi các quan hệ: giữa nhân vật với nhau, với thế lực, cảnh giới hiện tại, công pháp nhân vật biết, nơi nào nằm trong nơi nào; mỗi quan hệ kèm ghi chú bằng tiếng Việt về hoàn cảnh (vì sao có quan hệ đó, hai bên gọi nhau thế nào). Viết mọi tên dịch, tóm tắt, quan hệ tự do và ghi chú chỉ bằng tiếng Việt, không trộn ngôn ngữ: tên dịch (translated) của người, phái, nơi chốn trong truyện Hàn, Trung, Nhật luôn là âm Hán Việt, kể cả khi bản gốc là tiếng Anh đã phiên âm Latin (Seol-Hwi → Tuyết Huy, Ah Ryeong → A Linh, Hye Un → Huệ Vân), không bao giờ giữ phiên âm Latin; trong tóm tắt và ghi chú cũng gọi các mục bằng tên tiếng Việt đó; quan hệ là một mã trong danh sách hoặc vài chữ tiếng Việt, không bao giờ là chữ tiếng Anh. Ghi hết những gì văn bản cho biết về một mục, kể cả tình tiết về sau (không cần tránh tiết lộ nội dung), và liên kết nó với các mục liên quan; không đoán.{names}"
         );
     }
     let l = super::translate::lang_name(lang);
@@ -3119,7 +3385,7 @@ fn learn_rules(lang: &str, genre: &str, full: bool) -> String {
     };
     let profile = if full { EN_PROFILE } else { "." };
     format!(
-        "You keep the wiki of a novel being translated into {l}. From the chapter below, record only proper nouns that matter to the story: the names of specific characters, places, factions or sects, items, levels (ranks, cultivation realms, each with its rank number, its ladder and stage in meta) and skills (named techniques, martial arts, spells). Never record a common noun or a generic word, however important to the scene (mountain, river, sword, city, sect, spirit energy, núi, sông, kiếm, thành, linh khí, tông môn): a place or thing is kept only under its own name. A word capitalised only because it opens a sentence, or a generic title (master, elder, the old man, the boy), is not a name; the translated name must be a capitalised name, never a description. Write each name whole and exactly as the original text writes it, never a piece of a longer word or name (not a surname cut out of another word). A nickname, title, epithet or description that stands for a character or place already named (\"the girl in green\", \"bé áo xanh\", \"the old man\", \"Sư phụ\" for one person) is not a new entry: put it in that entry's aliases. For a character, put its current level in meta (level, stage){profile} Record the relationships: between characters, with factions, a character's current level, the skills a character has, which place lies in which (the map), each with a note in {l} on the circumstances (how it came about, what one calls the other). Write every translated name, summary, free relation and note in {l} only, never mixing languages. In Vietnamese, the translated name of a person, sect or place of a Korean, Chinese or Japanese story is always its Sino-Vietnamese (Hán-Việt) reading, also when the original is an English translation that romanizes it (Seol-Hwi → Tuyết Huy, Ah Ryeong → A Linh, Hye Un → Huệ Vân), never the Latin romanization; summaries and notes call entries by those names; a relation is one of the codes or a few {l} words, never English words. Record all the chapter shows about an entry, later events included (spoilers are fine), and link it to the others it involves; do not guess.{names}"
+        "You keep the wiki of a novel being translated into {l}. From the chapter below, record only proper nouns that matter to the story: the names of specific characters, places, factions or sects, items, levels (ranks, cultivation realms, each with its rank number, its ladder and stage in meta) and skills (named techniques, martial arts, spells). Never record a common noun or a generic word, however important to the scene (mountain, river, sword, city, sect, spirit energy, núi, sông, kiếm, thành, linh khí, tông môn): a place or thing is kept only under its own name. A word capitalised only because it opens a sentence, or a generic title (master, elder, the old man, the boy), is not a name; the translated name must be a capitalised name, never a description. Write each name whole and exactly as the original text writes it, never a piece of a longer word or name (not a surname cut out of another word). A common noun, pronoun or generic way of calling someone (road, mountain, sword, this guy, he, she, master, the old man, đường, tên này, hắn) is never recorded: not as an entry, not as a translated name, not as an alias. For each entry, set noun to proper only when it surely is a proper noun, else common. A nickname or title of its own (capitalised as a name) for a character or place already named is not a new entry: put it in that entry's aliases. For a character, put its current level in meta (level, stage){profile} Record the relationships: between characters, with factions, a character's current level, the skills a character has, which place lies in which (the map), each with a note in {l} on the circumstances (how it came about, what one calls the other). Write every translated name, summary, free relation and note in {l} only, never mixing languages. In Vietnamese, the translated name of a person, sect or place of a Korean, Chinese or Japanese story is always its Sino-Vietnamese (Hán-Việt) reading, also when the original is an English translation that romanizes it (Seol-Hwi → Tuyết Huy, Ah Ryeong → A Linh, Hye Un → Huệ Vân), never the Latin romanization; summaries and notes call entries by those names; a relation is one of the codes or a few {l} words, never English words. Record all the chapter shows about an entry, later events included (spoilers are fine), and link it to the others it involves; do not guess.{names}"
     )
 }
 
@@ -3141,11 +3407,11 @@ fn json_shape(lang: &str, full: bool) -> String {
     let meta = meta_doc(lang == "vi", full);
     if lang == "vi" {
         return format!(
-            "{{\"entries\": [{{\"name\": tên gốc, \"kind\": một trong {KINDS_VI}, \"translated\": tên trong bản tiếng Việt, \"aliases\": [biệt danh, danh hiệu và các cách văn bản gốc gọi mục này], \"summary\": tối đa ba câu tiếng Việt, \"rank\": số bậc, chỉ cho level, \"meta\": {meta}}}], \"relations\": [{{\"from\": tên gốc, \"to\": tên gốc, \"relation\": một trong {RELS_VI} (nếu không có loại nào hợp thì vài chữ tiếng Việt), \"note\": hoàn cảnh, bằng tiếng Việt}}]}}"
+            "{{\"entries\": [{{\"name\": tên gốc, \"noun\": \"proper\" (danh từ riêng) hoặc \"common\" (danh từ chung, sẽ bị bỏ), \"kind\": một trong {KINDS_VI}, \"translated\": tên riêng trong bản tiếng Việt, \"aliases\": [tên riêng khác, biệt hiệu của mục này; không ghi đại từ hay cách gọi chung], \"summary\": tối đa ba câu tiếng Việt, \"rank\": số bậc, chỉ cho level, \"meta\": {meta}}}], \"relations\": [{{\"from\": tên gốc, \"to\": tên gốc, \"relation\": một trong {RELS_VI} (nếu không có loại nào hợp thì vài chữ tiếng Việt), \"note\": hoàn cảnh, bằng tiếng Việt}}]}}"
         );
     }
     format!(
-        "{{\"entries\": [{{\"name\": original name, \"kind\": one of {}, \"translated\": name in the translation, \"aliases\": [nicknames, titles and other ways the original refers to it], \"summary\": at most three sentences in {l}, \"rank\": number for a level only, \"meta\": {meta}}}], \"relations\": [{{\"from\": original name, \"to\": original name, \"relation\": one of {} (else a few words in {l}), \"note\": the circumstances in {l}}}]}}",
+        "{{\"entries\": [{{\"name\": original name, \"noun\": \"proper\" (a proper noun) or \"common\" (a common noun, dropped), \"kind\": one of {}, \"translated\": the name in the translation, \"aliases\": [other proper names and nicknames of it; never a pronoun or generic way of calling it], \"summary\": at most three sentences in {l}, \"rank\": number for a level only, \"meta\": {meta}}}], \"relations\": [{{\"from\": original name, \"to\": original name, \"relation\": one of {} (else a few words in {l}), \"note\": the circumstances in {l}}}]}}",
         KINDS.join(", "),
         REL_TYPES.join(", "),
         l = super::translate::lang_name(lang),
@@ -4405,12 +4671,143 @@ mod tests {
     fn ai(name: &str, kind: &str, translated: &str, aliases: &[&str]) -> AiEntry {
         AiEntry {
             name: name.into(),
+            noun: String::new(),
             kind: kind.into(),
             translated: translated.into(),
             aliases: aliases.iter().map(|a| a.to_string()).collect(),
             summary: String::new(),
             rank: None,
             meta: Default::default(),
+        }
+    }
+
+    #[test]
+    fn common_nouns_never_enter_the_wiki() {
+        for w in [
+            "tên này",
+            "đường",
+            "Đường",
+            "Hắn",
+            "người kia",
+            "the old man",
+            "Master",
+            "这家伙",
+            "sư phụ",
+            "Sư phụ",
+            "núi Lạc Phách",
+        ] {
+            assert!(common_noun(w), "{w}");
+        }
+        for w in [
+            "Ly Châu động thiên",
+            "Ninh Diêu",
+            "Trần Bình An",
+            "宁姚",
+            "Lạc Phách sơn",
+            "Baek Ho",
+        ] {
+            assert!(!common_noun(w), "{w}");
+        }
+        let (conn, novel) = book("common-nouns");
+        // The AI says it is a common noun: dropped, whatever its case.
+        let road = AiEntry {
+            noun: "common".into(),
+            ..ai("Đường", "place", "Đường", &[])
+        };
+        assert_eq!(upsert_ai(&conn, novel, "vi", Some(1), road).unwrap(), None);
+        // A common word given as a name, in a script without capitals.
+        assert_eq!(
+            upsert_ai(&conn, novel, "vi", Some(1), ai("路", "place", "đường", &[])).unwrap(),
+            None
+        );
+        assert_eq!(
+            upsert_ai(
+                &conn,
+                novel,
+                "vi",
+                Some(1),
+                ai("这家伙", "character", "Tên này", &[])
+            )
+            .unwrap(),
+            None
+        );
+        // A name keeps its proper aliases only.
+        let ninh = AiEntry {
+            noun: "proper".into(),
+            ..ai(
+                "宁姚",
+                "character",
+                "Ninh Diêu",
+                &["tên này", "她", "Tiểu Ninh", "sư phụ"],
+            )
+        };
+        let uid = upsert_ai(&conn, novel, "vi", Some(1), ninh)
+            .unwrap()
+            .unwrap();
+        let e = by_uid(&conn, &uid).unwrap().unwrap();
+        assert_eq!(e.aliases, vec!["Tiểu Ninh".to_string()]);
+        // A later chapter's common translated name or alias is not taken either.
+        let later = ai("宁姚", "character", "", &["hắn", "the old man"]);
+        upsert_ai(&conn, novel, "vi", Some(2), later).unwrap();
+        assert_eq!(
+            by_uid(&conn, &uid).unwrap().unwrap().aliases,
+            vec!["Tiểu Ninh".to_string()]
+        );
+        assert_eq!(entries(&conn, novel).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_cleanup_drops_common_aliases_and_names_older_versions_kept() {
+        let (conn, novel) = book("common-cleanup");
+        let uid = upsert_ai(
+            &conn,
+            novel,
+            "vi",
+            Some(1),
+            ai("宁姚", "character", "Ninh Diêu", &[]),
+        )
+        .unwrap()
+        .unwrap();
+        let road = upsert_ai(
+            &conn,
+            novel,
+            "vi",
+            Some(1),
+            ai("Dao Lu", "place", "Đạo Lộ", &[]),
+        )
+        .unwrap()
+        .unwrap();
+        // What an older version wrote.
+        conn.execute(
+            "update wiki_entries set aliases = '[\"tên này\",\"Tiểu Ninh\"]' where uid = ?1",
+            [&uid],
+        )
+        .unwrap();
+        conn.execute(
+            "update wiki_entries set names = '{\"vi\":\"đường\"}' where uid = ?1",
+            [&road],
+        )
+        .unwrap();
+        assert!(drop_common_all(&conn).unwrap() >= 2);
+        let e = by_uid(&conn, &uid).unwrap().unwrap();
+        assert_eq!(e.aliases, vec!["Tiểu Ninh".to_string()]);
+        assert!(!by_uid(&conn, &road)
+            .unwrap()
+            .unwrap()
+            .names
+            .contains_key("vi"));
+    }
+
+    #[test]
+    fn the_tools_ask_whether_a_name_is_proper() {
+        for lang in ["vi", "en"] {
+            let part = part_tools(lang).to_string();
+            let learn = tools(lang).to_string();
+            for t in [&part, &learn] {
+                assert!(t.contains("\"noun\""), "{lang}");
+                assert!(t.contains("\"common\""), "{lang}");
+            }
+            assert!(json_shape(lang, true).contains("noun"), "{lang}");
         }
     }
 
@@ -5014,7 +5411,7 @@ mod tests {
             novel,
             "vi",
             Some(3),
-            ai("Thiếu Gia", "character", "Thiếu Gia", &[]),
+            ai("Lâm Thiếu", "character", "Lâm Thiếu", &[]),
         )
         .unwrap()
         .unwrap();
@@ -5030,7 +5427,7 @@ mod tests {
         add_relation(&conn, novel, &b, &sect, "member_of", "vi", "").unwrap();
         add_relation(&conn, novel, &a, &b, "friend_of", "vi", "").unwrap();
         let merged = merge(&conn, novel, &b, &a, true).unwrap();
-        assert_eq!(merged.aliases, vec!["Thiếu Gia"]);
+        assert_eq!(merged.aliases, vec!["Lâm Thiếu"]);
         assert_eq!(merged.source, "user");
         let w = load(&conn, novel).unwrap();
         assert_eq!(w.entries.len(), 2);
@@ -5049,7 +5446,7 @@ mod tests {
             novel,
             "vi",
             Some(5),
-            ai("Thiếu Gia", "character", "", &[]),
+            ai("Lâm Thiếu", "character", "", &[]),
         )
         .unwrap()
         .unwrap();
@@ -5337,6 +5734,7 @@ mod tests {
         .unwrap();
         let ai = |name: &str, translated: &str| AiEntry {
             name: name.into(),
+            noun: String::new(),
             kind: "item".into(),
             translated: translated.into(),
             aliases: vec!["小动".into()],
@@ -5717,6 +6115,7 @@ mod tests {
         let (conn, novel) = book("at");
         let ai = |name: &str, kind: &str, summary: &str| AiEntry {
             name: name.into(),
+            noun: String::new(),
             kind: kind.into(),
             translated: String::new(),
             aliases: vec![],
