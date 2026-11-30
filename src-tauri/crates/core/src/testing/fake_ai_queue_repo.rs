@@ -167,4 +167,12 @@ impl AiQueueRepo for FakeAiQueueRepo {
             .contains_key(&novel_id)
             .then(|| format!("Book {novel_id}")))
     }
+
+    async fn chapter_index(&self, chapter_id: i64) -> Result<i64, AppError> {
+        Ok(self
+            .chapters
+            .values()
+            .find_map(|ids| ids.iter().position(|&id| id == chapter_id))
+            .unwrap_or_default() as i64)
+    }
 }

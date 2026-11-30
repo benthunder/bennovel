@@ -8,8 +8,11 @@ pub mod langs;
 pub mod parts;
 mod passage_service;
 mod ports;
+mod queue_events;
 mod queue_service;
 pub mod queue_tally;
+mod queue_turn;
+mod queue_worker;
 pub mod reply_text;
 mod repo_part_store;
 mod settings_service;
@@ -24,7 +27,10 @@ pub use dto::{
 };
 pub use passage_service::PassageService;
 pub use ports::{AiQueueRepo, BookMemory, PartCacheRepo, TranslateSettingsRepo, TranslationRepo};
+pub use queue_events::{OnBegin, OnStarted, QueueEvents};
 pub use queue_service::AiQueueService;
+pub use queue_turn::QueueTurn;
+pub use queue_worker::QueueWorker;
 pub use repo_part_store::RepoPartStore;
 pub use settings_service::{
     TranslateSettingsService, PARALLEL_DEFAULT, PARALLEL_MAX, PARALLEL_MIN,

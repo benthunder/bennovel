@@ -8,7 +8,7 @@ use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::ActiveValue::Set;
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait, JoinType,
-    QueryFilter, QueryOrder, QuerySelect, RelationTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, RelationTrait,
 };
 use std::collections::HashSet;
 
@@ -295,6 +295,23 @@ impl AiQueueRepo for SeaOrmAiQueueRepo {
                 .map(|t| t.title),
         )
     }
+
+    async fn chapter_index(&self, chapter_id: i64) -> Result<i64, AppError> {
+        let Some(me) = chapter::Entity::find_by_id(chapter_id)
+            .one(&self.db)
+            .await
+            .map_err(db_err)?
+        else {
+            return Ok(0);
+        };
+        let before = chapter::Entity::find()
+            .filter(chapter::Column::NovelId.eq(me.novel_id))
+            .filter(chapter::Column::Number.lt(me.number))
+            .count(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(before as i64)
+    }
 }
 
 #[cfg(test)]
@@ -355,5 +372,12 @@ mod tests {
         assert_eq!((job.chapter_id, job.glossary), (3, false));
         s.set_paused(job.id).await.unwrap();
         assert_eq!(s.progress(1).await.unwrap()[0].paused, 1);
+    }
+
+    #[tokio::test]
+    async fn a_chapter_index_is_its_place_in_reading_order() {
+        let repo = SeaOrmAiQueueRepo::new(seeded().await);
+        assert_eq!(repo.chapter_index(3).await.unwrap(), 2);
+        assert_eq!(repo.chapter_index(99).await.unwrap(), 0);
     }
 }

@@ -66,6 +66,16 @@ where
         })
     }
 
+    /// Whether the chapter already has its published AI text in the request's language
+    /// and style.
+    pub async fn is_published(&self, req: &ChapterRequest) -> Result<bool, AppError> {
+        Ok(self
+            .texts
+            .published(req.chapter_id, &req.lang, &req.style)
+            .await?
+            .is_some())
+    }
+
     /// The flow's state before it runs: the chapter's own text, the glossary, the
     /// book's prefs and how many parts go at once.
     async fn load(&self, req: ChapterRequest) -> Result<ChapterState, AppError> {
@@ -188,6 +198,8 @@ mod tests {
         assert!(!s.memory.kept.lock().unwrap().is_empty());
         let saved = s.texts.published(7, "vi", "natural").await.unwrap();
         assert_eq!(saved.unwrap().model.as_deref(), Some(chat_model().as_str()));
+        assert!(s.is_published(&req("vi")).await.unwrap());
+        assert!(!s.is_published(&req("en")).await.unwrap());
     }
 
     #[tokio::test]

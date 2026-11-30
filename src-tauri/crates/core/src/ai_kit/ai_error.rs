@@ -114,5 +114,7 @@ mod tests {
         assert!(AiError::Auth(String::new()).pauses());
         assert!(!AiError::Auth(String::new()).retry_later());
         assert!(!AiError::Empty.pauses());
+        assert!(AiError::Http(429, String::new()).pauses());
+        assert!(!AiError::Http(400, String::new()).pauses());
     }
 }
