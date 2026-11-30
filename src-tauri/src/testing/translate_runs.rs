@@ -1,5 +1,5 @@
-use crate::library::llm::{AiError, Chat};
 use crate::modules::translate::{chapter_service, passage_service, translation_service};
+use bennovel_core::ai_kit::{AiError, Chat};
 use bennovel_core::modules::translate::{
     ChapterHooks, ChapterRequest, Passage, PassageRequest, Translated,
 };

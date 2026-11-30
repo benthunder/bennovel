@@ -318,7 +318,6 @@ dependencies = [
  "tauri-plugin-system-bars",
  "thiserror 2.0.21",
  "tokio",
- "ureq",
  "zip",
 ]
 
@@ -344,6 +343,7 @@ dependencies = [
  "sea-orm",
  "serde_json",
  "tokio",
+ "ureq",
 ]
 
 [[package]]

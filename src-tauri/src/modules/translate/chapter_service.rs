@@ -25,8 +25,8 @@ pub fn chapter_service(db: DatabaseConnection, path: &Path) -> AppChapterService
 
 #[cfg(test)]
 mod tests {
-    use crate::library::llm::{AiError, Chat};
     use crate::testing::{book, passage, passage_req, published, read_texts, req, run, run_with};
+    use bennovel_core::ai_kit::{AiError, Chat};
     use bennovel_core::modules::translate::flows::prompts::translate_prompt;
     use bennovel_core::modules::translate::langs::{already_in, AUTO};
     use bennovel_core::modules::translate::reply_text::WIKI_MARK;

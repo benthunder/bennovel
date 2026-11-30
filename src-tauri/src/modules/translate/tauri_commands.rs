@@ -3,9 +3,9 @@
 use super::{
     chapter_service, passage_service, queue_service, settings_service, translation_service,
 };
-use crate::library::llm::{AiError, Chat};
 use crate::library::queue::{Live, Manual, Queue};
 use crate::shared::{block_on_library, open_library, user_db, user_db_path, user_llm};
+use bennovel_core::ai_kit::{AiError, Chat};
 use bennovel_core::modules::translate::parts::Progress;
 use bennovel_core::modules::translate::{
     AiDraft, AiParallel, BookProgress, ChapterHooks, ChapterRequest, Mark, Mode, OnStage, Passage,

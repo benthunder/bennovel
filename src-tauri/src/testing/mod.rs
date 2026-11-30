@@ -2,7 +2,9 @@
 //! adapters. Never define a helper like these inside one test file.
 
 mod test_book;
+mod test_llm;
 mod translate_runs;
 
 pub use test_book::book;
+pub use test_llm::{llm_config, save_llm, saved_llm};
 pub use translate_runs::{passage, passage_req, published, read_texts, req, run, run_with};

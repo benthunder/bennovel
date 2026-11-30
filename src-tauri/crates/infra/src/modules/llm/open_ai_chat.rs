@@ -1,144 +1,15 @@
-//! The user's own LLM for AI translation on this device: any chat API in the OpenAI
-//! format (`POST {base_url}/chat/completions`), so OpenAI, Gemini, DeepSeek,
-//! OpenRouter, a local Ollama… all work by their base URL, key and model name.
-//! The settings live in the library file (`llm_config`) and go into backups, key
-//! included (`sync::backup_to`); the key never goes back to the web side.
-
-use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use bennovel_core::ai_kit::{AiError, Chat};
+use bennovel_core::modules::llm::{is_local, normalize_base, LlmConfig};
 use std::time::Duration;
 
-pub use bennovel_core::ai_kit::{AiError, Chat};
-
-/// The saved LLM. `provider` is the preset picked in the app ("openai", "custom"…).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Config {
-    pub provider: String,
-    pub base_url: String,
-    pub api_key: String,
-    pub model: String,
-}
-
-/// The saved LLM as shown in the app: no key.
-#[derive(Debug, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Settings {
-    pub provider: String,
-    pub base_url: String,
-    pub model: String,
-    pub has_key: bool,
-}
-
-pub fn load(conn: &Connection) -> rusqlite::Result<Option<Config>> {
-    conn.query_row(
-        "select provider, base_url, api_key, model from llm_config where id = 1",
-        [],
-        |r| {
-            Ok(Config {
-                provider: r.get(0)?,
-                base_url: r.get(1)?,
-                api_key: r.get(2)?,
-                model: r.get(3)?,
-            })
-        },
-    )
-    .optional()
-}
-
-pub fn settings(conn: &Connection) -> rusqlite::Result<Option<Settings>> {
-    Ok(load(conn)?.map(|c| Settings {
-        provider: c.provider,
-        base_url: c.base_url,
-        model: c.model,
-        has_key: !c.api_key.is_empty(),
-    }))
-}
-
-/// `config` with the saved key when its key is left empty, as long as it is for the
-/// same provider and address (a key is never sent to another server).
-pub fn with_saved_key(conn: &Connection, mut config: Config) -> rusqlite::Result<Config> {
-    config.base_url = normalize_base(&config.base_url);
-    if config.api_key.trim().is_empty() {
-        if let Some(saved) = load(conn)? {
-            if saved.provider == config.provider.trim() && saved.base_url == config.base_url {
-                config.api_key = saved.api_key;
-            }
-        }
-    }
-    Ok(config)
-}
-
-/// Saves the LLM as given (None forgets it).
-pub fn save(conn: &Connection, config: Option<&Config>) -> rusqlite::Result<()> {
-    match config {
-        None => {
-            conn.execute("delete from llm_config", [])?;
-        }
-        Some(c) => {
-            conn.execute(
-                "insert into llm_config (id, provider, base_url, api_key, model, updated_at)
-                 values (1, ?1, ?2, ?3, ?4, ?5)
-                 on conflict (id) do update set provider = excluded.provider,
-                   base_url = excluded.base_url, model = excluded.model,
-                   api_key = excluded.api_key, updated_at = excluded.updated_at",
-                params![
-                    c.provider.trim(),
-                    normalize_base(&c.base_url),
-                    c.api_key.trim(),
-                    c.model.trim(),
-                    super::db::now_ms()
-                ],
-            )?;
-        }
-    }
-    Ok(())
-}
-
-/// `https://api.openai.com/v1/` → `https://api.openai.com/v1`; a full
-/// `…/chat/completions` URL pasted by mistake is cut back too.
-pub fn normalize_base(url: &str) -> String {
-    let url = url.trim().trim_end_matches('/');
-    url.strip_suffix("/chat/completions")
-        .unwrap_or(url)
-        .trim_end_matches('/')
-        .to_string()
-}
-
-/// Whether the API runs on this computer or the local network.
-fn is_local(base_url: &str) -> bool {
-    let rest = base_url
-        .split_once("://")
-        .map(|(_, r)| r)
-        .unwrap_or(base_url);
-    let host = rest.split(['/', '?']).next().unwrap_or("");
-    let host = if host.starts_with('[') {
-        host.split(']').next().unwrap_or("").trim_start_matches('[')
-    } else {
-        host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host)
-    };
-    let host = host.to_ascii_lowercase();
-    host == "localhost"
-        || host.ends_with(".local")
-        || host
-            .parse::<std::net::IpAddr>()
-            .map(|ip| match ip {
-                std::net::IpAddr::V4(v4) => {
-                    v4.is_loopback() || v4.is_private() || v4.is_link_local()
-                }
-                std::net::IpAddr::V6(v6) => v6.is_loopback(),
-            })
-            .unwrap_or(false)
-}
-
 /// An OpenAI-compatible chat API.
-pub struct OpenAi {
-    config: Config,
+pub struct OpenAiChat {
+    config: LlmConfig,
     agent: ureq::Agent,
 }
 
-impl OpenAi {
-    pub fn new(config: Config) -> Self {
+impl OpenAiChat {
+    pub fn new(config: LlmConfig) -> Self {
         let agent = ureq::AgentBuilder::new()
             // A model on this computer or the home network (Ollama, LM Studio) is
             // reached directly, not through the system proxy.
@@ -152,7 +23,8 @@ impl OpenAi {
         Self { config, agent }
     }
 
-    fn post(&self, body: &serde_json::Value) -> Result<String, AiError> {
+    /// A plain (not streamed) chat request's text.
+    pub(super) fn post(&self, body: &serde_json::Value) -> Result<String, AiError> {
         reply_text(&self.post_to("chat/completions", body)?).ok_or(AiError::Empty)
     }
 
@@ -239,7 +111,7 @@ impl OpenAi {
     }
 }
 
-impl Chat for OpenAi {
+impl Chat for OpenAiChat {
     fn chat(&self, system: &str, user: &str) -> Result<String, AiError> {
         let body = serde_json::json!({
             "model": self.config.model,
@@ -388,110 +260,13 @@ fn error_message(body: &str) -> String {
         .unwrap_or_else(|| body.chars().take(300).collect())
 }
 
-/// Checks that the API answers with these settings (a tiny request).
-pub fn check(config: &Config) -> Result<(), AiError> {
-    let api = OpenAi::new(config.clone());
-    api.post(&serde_json::json!({
-        "model": config.model,
-        "messages": [{ "role": "user", "content": "Reply with OK." }],
-        "max_tokens": 5,
-    }))?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::serve_http;
 
-    #[test]
-    fn local_servers_skip_the_proxy() {
-        assert!(is_local("http://localhost:11434/v1"));
-        assert!(is_local("http://127.0.0.1:1234/v1"));
-        assert!(is_local("http://192.168.1.5:8000/v1"));
-        assert!(is_local("http://[::1]:8080/v1"));
-        assert!(!is_local("https://api.openai.com/v1"));
-    }
-
-    #[test]
-    fn base_urls_are_normalized() {
-        assert_eq!(
-            normalize_base(" https://api.openai.com/v1/ "),
-            "https://api.openai.com/v1"
-        );
-        assert_eq!(
-            normalize_base("http://localhost:11434/v1/chat/completions"),
-            "http://localhost:11434/v1"
-        );
-    }
-
-    #[test]
-    fn a_saved_key_stays_with_its_server() {
-        let (conn, _) = crate::testing::book("key");
-        let c = |provider: &str, base: &str, key: &str| Config {
-            provider: provider.into(),
-            base_url: base.into(),
-            api_key: key.into(),
-            model: "m".into(),
-        };
-        save(
-            &conn,
-            Some(&c("openai", "https://api.openai.com/v1", "sk-1")),
-        )
-        .unwrap();
-        let same = with_saved_key(&conn, c("openai", "https://api.openai.com/v1/", "")).unwrap();
-        assert_eq!(same.api_key, "sk-1");
-        let other = with_saved_key(&conn, c("custom", "http://localhost:11434/v1", "")).unwrap();
-        assert_eq!(other.api_key, "");
-    }
-
-    /// A one-request HTTP server answering `status` and `body`; returns its base URL
-    /// and the request it got.
-    fn serve(
-        status: &'static str,
-        body: &'static str,
-    ) -> (String, std::thread::JoinHandle<String>) {
-        serve_typed(status, "application/json", body)
-    }
-
-    /// `serve` with its own Content-Type.
-    fn serve_typed(
-        status: &'static str,
-        content_type: &'static str,
-        body: &'static str,
-    ) -> (String, std::thread::JoinHandle<String>) {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/v1", listener.local_addr().unwrap());
-        let handle = std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
-            let mut req = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = s.read(&mut buf).unwrap();
-                req.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&req);
-                if let Some(i) = text.find("\r\n\r\n") {
-                    let len = text[..i]
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if req.len() >= i + 4 + len {
-                        break;
-                    }
-                }
-            }
-            write!(s, "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            String::from_utf8_lossy(&req).into_owned()
-        });
-        (url, handle)
-    }
-
-    fn config(base_url: String) -> Config {
-        Config {
+    fn config(base_url: String) -> LlmConfig {
+        LlmConfig {
             provider: "custom".into(),
             base_url,
             api_key: "sk-test".into(),
@@ -501,11 +276,14 @@ mod tests {
 
     #[test]
     fn talks_to_an_openai_compatible_api() {
-        let (url, server) = serve(
+        let (url, server) = serve_http(
             "200 OK",
+            "application/json",
             r#"{"choices":[{"message":{"role":"assistant","content":"Xin chào"}}]}"#,
         );
-        let reply = OpenAi::new(config(url)).chat("Translate", "Hello").unwrap();
+        let reply = OpenAiChat::new(config(url))
+            .chat("Translate", "Hello")
+            .unwrap();
         assert_eq!(reply, "Xin chào");
         let req = server.join().unwrap();
         assert!(req.starts_with("POST /v1/chat/completions"));
@@ -514,25 +292,13 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_key_is_an_auth_error() {
-        let (url, server) = serve(
-            "401 Unauthorized",
-            r#"{"error":{"message":"Incorrect API key"}}"#,
-        );
-        match check(&config(url)) {
-            Err(AiError::Auth(m)) => assert_eq!(m, "Incorrect API key"),
-            other => panic!("{other:?}"),
-        }
-        server.join().unwrap();
-    }
-
-    #[test]
     fn sends_tools_and_returns_the_calls() {
-        let (url, server) = serve(
+        let (url, server) = serve_http(
             "200 OK",
+            "application/json",
             r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"wiki_search","arguments":"{\"query\":\"x\"}"}}]}}]}"#,
         );
-        let msg = OpenAi::new(config(url))
+        let msg = OpenAiChat::new(config(url))
             .chat_tools(
                 &[serde_json::json!({ "role": "user", "content": "hi" })],
                 &serde_json::json!([{ "type": "function", "function": { "name": "wiki_search" } }]),
@@ -545,12 +311,14 @@ mod tests {
 
     #[test]
     fn streams_the_reply() {
-        let (url, server) = serve_typed(
+        let (url, server) = serve_http(
             "200 OK",
             "text/event-stream",
             "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"hmm\"}}]}\n\n: keep-alive\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"Xin \"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"chào\"}}]}\n\ndata: [DONE]\n\n",
         );
-        let reply = OpenAi::new(config(url)).chat("Translate", "Hello").unwrap();
+        let reply = OpenAiChat::new(config(url))
+            .chat("Translate", "Hello")
+            .unwrap();
         assert_eq!(reply, "Xin chào");
         let req = server.join().unwrap();
         assert!(req.contains(r#""stream":true"#));

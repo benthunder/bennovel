@@ -11,6 +11,7 @@ pub mod chapter_translation;
 pub mod chapter_wiki_fact;
 pub mod global_wiki;
 pub mod glossary_entry;
+pub mod llm_config;
 pub mod novel;
 pub mod novel_translation;
 pub mod reading_history;
