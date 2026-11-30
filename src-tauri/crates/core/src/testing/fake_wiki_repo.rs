@@ -447,6 +447,34 @@ impl WikiRepo for FakeWikiRepo {
         }
         Ok(())
     }
+
+    async fn set_entry_words(
+        &self,
+        uid: &str,
+        names: &BTreeMap<String, String>,
+        summaries: &BTreeMap<String, String>,
+        at: Option<i64>,
+    ) -> Result<(), AppError> {
+        self.edit_entry(uid, |e| {
+            e.names = names.clone();
+            e.summaries = summaries.clone();
+            e.updated_at = at.unwrap_or(e.updated_at);
+        });
+        Ok(())
+    }
+
+    async fn set_relation_labels(
+        &self,
+        uid: &str,
+        labels: &BTreeMap<String, String>,
+        _at: Option<i64>,
+    ) -> Result<(), AppError> {
+        let mut rels = self.relations.lock().unwrap();
+        if let Some((r, _)) = rels.iter_mut().find(|(r, _)| r.uid == uid) {
+            r.labels = labels.clone();
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

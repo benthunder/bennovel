@@ -1,7 +1,7 @@
 use super::flows::levels_flow::ask_ladders;
+use super::missing_words::missing_words;
 use super::name_rules::is_blocked;
 use super::relate::relate;
-use super::relation_kind::rel_type;
 use super::save_user_entry::save_user_entry;
 use super::{
     skip_key, BookWiki, Ladder, NameIndex, NewRelation, TranslationRewriter, WikiEntry,
@@ -182,25 +182,13 @@ impl<R: WikiRepo, N: NameIndex, T: TranslationRewriter> WikiService<R, N, T> {
     /// in it. `RAW` (or the book's own language) asks only for descriptions.
     pub async fn missing(&self, novel_id: i64, lang: &str) -> Result<usize, AppError> {
         let raw = lang == RAW || lang == self.repo.book_lang(novel_id).await?;
-        let entries = self.repo.entries(novel_id).await?;
-        let mut n = entries
-            .iter()
-            .filter(|e| {
-                let no_name = !raw && !e.names.contains_key(lang);
-                let no_summary = !e.summaries.is_empty() && !e.summaries.contains_key(lang);
-                no_name || no_summary
-            })
-            .count();
-        if !raw {
-            n += self
-                .repo
-                .relations(novel_id)
-                .await?
-                .iter()
-                .filter(|r| rel_type(&r.kind).is_none() && !r.labels.contains_key(lang))
-                .count();
-        }
-        Ok(n)
+        let (entries, relations) = missing_words(
+            self.repo.entries(novel_id).await?,
+            self.repo.relations(novel_id).await?,
+            lang,
+            raw,
+        );
+        Ok(entries.len() + relations.len())
     }
 
     /// Makes `uids` (lowest first) the ladder `system`: each live level takes its place

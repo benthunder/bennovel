@@ -75,15 +75,20 @@ fn written(f: &EntryFields, at: i64) -> wiki_entry::ActiveModel {
     wiki_entry::ActiveModel {
         kind: Set(f.kind.clone()),
         name: Set(f.name.clone()),
-        names: Set(text(serde_json::to_string(&f.names), "{}")),
+        names: Set(map_json(&f.names)),
         aliases: Set(json(&f.aliases)),
-        summaries: Set(text(serde_json::to_string(&f.summaries), "{}")),
+        summaries: Set(map_json(&f.summaries)),
         rank: Set(f.rank),
         source: Set(f.source.clone()),
         updated_at: Set(at),
         meta: Set(text(serde_json::to_string(&f.meta), "{}")),
         ..Default::default()
     }
+}
+
+/// Words per language as stored in a JSON text column.
+fn map_json(v: &BTreeMap<String, String>) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "{}".into())
 }
 
 /// A list as stored in a JSON text column.
@@ -676,6 +681,48 @@ impl WikiRepo for SeaOrmWikiRepo {
             .map_err(db_err)?;
         Ok(())
     }
+
+    async fn set_entry_words(
+        &self,
+        uid: &str,
+        names: &BTreeMap<String, String>,
+        summaries: &BTreeMap<String, String>,
+        at: Option<i64>,
+    ) -> Result<(), AppError> {
+        use wiki_entry::Column as C;
+        let mut update = wiki_entry::Entity::update_many()
+            .col_expr(C::Names, Expr::value(map_json(names)))
+            .col_expr(C::Summaries, Expr::value(map_json(summaries)));
+        if let Some(at) = at {
+            update = update.col_expr(C::UpdatedAt, Expr::value(at));
+        }
+        update
+            .filter(C::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn set_relation_labels(
+        &self,
+        uid: &str,
+        labels: &BTreeMap<String, String>,
+        at: Option<i64>,
+    ) -> Result<(), AppError> {
+        use wiki_relation::Column as C;
+        let mut update =
+            wiki_relation::Entity::update_many().col_expr(C::Labels, Expr::value(map_json(labels)));
+        if let Some(at) = at {
+            update = update.col_expr(C::UpdatedAt, Expr::value(at));
+        }
+        update
+            .filter(C::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
 }
 
 impl SeaOrmWikiRepo {
@@ -1105,6 +1152,22 @@ mod tests {
         let uid = repo.insert_entry(1, &fields, Some(7), 1).await.unwrap();
         let (_, e) = repo.entry(&uid).await.unwrap().unwrap();
         assert_eq!((e.first_chapter, e.source.as_str()), (Some(7), "ai"));
+    }
+
+    #[tokio::test]
+    async fn writes_words_per_language_keeping_the_time_when_asked() {
+        let repo = SeaOrmWikiRepo::new(seeded().await);
+        let names = BTreeMap::from([("en".to_string(), "Lin".to_string())]);
+        let summaries = BTreeMap::from([("en".to_string(), "Hero.".to_string())]);
+        repo.set_entry_words("a", &names, &summaries, Some(99))
+            .await
+            .unwrap();
+        let (_, a) = repo.entry("a").await.unwrap().unwrap();
+        assert_eq!((a.names, a.summaries, a.updated_at), (names, summaries, 99));
+        let labels = BTreeMap::from([("en".to_string(), "godfather".to_string())]);
+        repo.set_relation_labels("ab", &labels, None).await.unwrap();
+        let ab = repo.relations(1).await.unwrap().remove(0);
+        assert_eq!(ab.labels, labels);
     }
 
     #[tokio::test]

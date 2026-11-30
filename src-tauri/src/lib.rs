@@ -207,7 +207,7 @@ pub fn run() {
             modules::wiki::tauri_commands::wiki_relate,
             modules::wiki::tauri_commands::wiki_unrelate,
             modules::wiki::tauri_commands::wiki_missing,
-            library::commands::wiki_translate,
+            modules::wiki::tauri_commands::wiki_translate,
             opened::take_opened_files,
             set_fullscreen,
         ])
