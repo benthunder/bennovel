@@ -25,7 +25,9 @@
 use super::db;
 use super::llm::{self, AiError};
 use super::translate;
-use crate::modules::translate::{queue_service, AppQueueService};
+use crate::modules::translate::{queue_service, queue_worker, AppQueueService};
+use bennovel_core::ai_kit::Chat;
+use bennovel_core::modules::translate::{ChapterHooks, OnStarted, QueueEvents, QueueTurn};
 use bennovel_core::shared::AppError;
 use rusqlite::Connection;
 use serde::Serialize;
@@ -36,9 +38,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Runtime};
 use tokio::sync::mpsc;
 
-pub use bennovel_core::modules::translate::{
-    AiJob as Job, BookProgress, QueueProgress as Progress,
-};
+pub use bennovel_core::modules::translate::{BookProgress, QueueProgress as Progress};
 
 /// Runs `work` on the queue service of the library file `conn` is on.
 fn with_queue<T: Send, Fut: std::future::Future<Output = Result<T, AppError>>>(
@@ -67,31 +67,6 @@ pub fn enqueue(
         q.enqueue(novel_id, from_index, &lang, &style, glossary)
             .await
     })
-}
-
-/// Marks the next queued chapter running and returns it.
-pub fn claim(conn: &Connection) -> Result<Option<Job>, AiError> {
-    with_queue(conn, |q| async move { q.claim().await })
-}
-
-pub fn finish(conn: &Connection, id: i64, error: Option<&str>) -> Result<(), AiError> {
-    let error = error.map(str::to_string);
-    with_queue(
-        conn,
-        |q| async move { q.finish(id, error.as_deref()).await },
-    )
-}
-
-/// The LLM can't be used right now: the chapter and everything queued after it wait,
-/// with the reason, until the app starts again or the user carries on.
-fn hold(conn: &Connection, id: i64, error: &str) -> Result<(), AiError> {
-    let error = error.to_string();
-    with_queue(conn, |q| async move { q.hold(id, &error).await })
-}
-
-/// A chapter the user paused half way waits with its book (its parts are kept).
-fn set_paused(conn: &Connection, id: i64) -> Result<(), AiError> {
-    with_queue(conn, |q| async move { q.set_paused(id).await })
 }
 
 /// Chapters left running when the app closed go back in the queue, and so do the ones
@@ -132,17 +107,6 @@ pub fn progress_all(conn: &Connection) -> Result<Vec<BookProgress>, AiError> {
 /// Takes a book's request out of the queue altogether; its translations stay.
 pub fn clear(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
     with_queue(conn, |q| async move { q.clear(novel_id).await })
-}
-
-fn progress_of(conn: &Connection, job: &Job) -> Result<Option<Progress>, AiError> {
-    let job = job.clone();
-    with_queue(conn, |q| async move { q.progress_of(&job).await })
-}
-
-/// Errors that stop the whole queue instead of one chapter: they would fail every
-/// chapter the same way.
-pub(crate) fn pauses(e: &AiError) -> bool {
-    e.pauses()
 }
 
 #[derive(Clone, Serialize)]
@@ -240,30 +204,9 @@ pub struct Running {
 
 /// Where the worker's state goes: kept in the queue and sent to the app.
 type Report = Arc<dyn Fn(Option<Live>) + Send + Sync>;
-/// Called with the book's title as a request starts its first chapter.
-type Started = Arc<dyn Fn(String, Progress) + Send + Sync>;
 
 fn same(l: &Live, novel_id: i64, index: i64) -> bool {
     l.novel_id == novel_id && l.index == index
-}
-
-/// A chapter's place in reading order.
-fn index_of(conn: &Connection, chapter_id: i64) -> rusqlite::Result<i64> {
-    conn.query_row(
-        "select count(*) from chapters c join chapters me on me.id = ?1
-         where c.novel_id = me.novel_id and c.number < me.number",
-        [chapter_id],
-        |r| r.get(0),
-    )
-}
-
-/// What one turn of the worker did.
-enum Step {
-    Idle,
-    Did(Progress, Option<String>),
-    Paused(i64, AiError),
-    /// The user paused or stopped the book half way through a chapter.
-    Stopped(i64),
 }
 
 struct Wake {
@@ -538,7 +481,7 @@ async fn work<R: Runtime>(app: &AppHandle<R>, wake: &Wake) {
             );
         })
     };
-    let started: Started = {
+    let started: OnStarted = {
         let (app, db) = (app.clone(), wake.db.clone());
         Arc::new(move |title: String, p: Progress| notify(&app, &db, Note::Started, &title, &p))
     };
@@ -558,12 +501,12 @@ async fn work<R: Runtime>(app: &AppHandle<R>, wake: &Wake) {
         let step = tauri::async_runtime::spawn_blocking(move || step(&db_file, r, s, stop))
             .await
             .unwrap_or_else(|e| Err(AiError::Other(e.to_string())));
-        if !matches!(step, Ok(Step::Did(..))) {
+        if !matches!(step, Ok(QueueTurn::Did(..))) {
             report(None);
         }
         match step {
-            Ok(Step::Idle) => return,
-            Ok(Step::Did(p, finished)) => {
+            Ok(QueueTurn::Idle) => return,
+            Ok(QueueTurn::Did(p, finished)) => {
                 {
                     use tauri::Manager;
                     if let Some(q) = app.try_state::<Queue>() {
@@ -589,7 +532,7 @@ async fn work<R: Runtime>(app: &AppHandle<R>, wake: &Wake) {
                     );
                 }
             }
-            Ok(Step::Stopped(novel_id)) => {
+            Ok(QueueTurn::Stopped(novel_id)) => {
                 let _ = app.emit(
                     "ai-stopped",
                     StoppedEvent {
@@ -598,7 +541,7 @@ async fn work<R: Runtime>(app: &AppHandle<R>, wake: &Wake) {
                     },
                 );
             }
-            Ok(Step::Paused(novel_id, e)) => {
+            Ok(QueueTurn::Paused(novel_id, e)) => {
                 let _ = app.emit(
                     "ai-paused",
                     PausedEvent {
@@ -648,33 +591,35 @@ async fn learn_wiki<R: Runtime>(app: &AppHandle<R>, wake: &Wake) {
 fn step(
     db_file: &std::path::Path,
     report: Report,
-    started: Started,
+    started: OnStarted,
     stop: Arc<AtomicBool>,
-) -> Result<Step, AiError> {
-    let conn = db::open(db_file)?;
-    let Some(job) = claim(&conn)? else {
-        return Ok(Step::Idle);
+) -> Result<QueueTurn, AiError> {
+    let llm = llm::load(&db::open(db_file)?)?
+        .map(|config| Arc::new(llm::OpenAi::new(config)) as Arc<dyn Chat>);
+    let events = QueueEvents {
+        started,
+        begin: Arc::new(move |job, index| {
+            let live = Arc::new(Mutex::new(Live {
+                novel_id: job.novel_id,
+                lang: job.lang.clone(),
+                style: job.style.clone(),
+                index,
+                stage: translate::Stage::Detect,
+                parts_done: 0,
+                parts_total: 0,
+            }));
+            report(Some(live.lock().unwrap().clone()));
+            live_hooks(live, report.clone(), stop.clone())
+        }),
     };
-    // The request's first chapter: nothing done or failed yet.
-    if let Some(p) = progress_of(&conn, &job)? {
-        if p.done + p.failed == 0 {
-            if let Some(title) = book_title(&conn, job.novel_id)? {
-                started(title, p);
-            }
-        }
-    }
-    let live = Arc::new(Mutex::new(Live {
-        novel_id: job.novel_id,
-        lang: job.lang.clone(),
-        style: job.style.clone(),
-        index: index_of(&conn, job.chapter_id)?,
-        stage: translate::Stage::Detect,
-        parts_done: 0,
-        parts_total: 0,
-    }));
-    report(Some(live.lock().unwrap().clone()));
-    // A new node starts with no parts; the parts move within translate or rewrite.
-    let hooks = translate::Hooks {
+    Ok(crate::shared::block_on_library(db_file, |db| async move {
+        queue_worker(db, db_file).next(llm, &events).await
+    })?)
+}
+
+/// Hooks that keep `live` up to date and report it; a new node starts with no parts.
+fn live_hooks(live: Arc<Mutex<Live>>, report: Report, stop: Arc<AtomicBool>) -> ChapterHooks {
+    ChapterHooks {
         stage: Some({
             let (live, report) = (live.clone(), report.clone());
             Arc::new(move |stage| {
@@ -683,52 +628,14 @@ fn step(
                 report(Some(l.clone()));
             })
         }),
-        progress: Some({
-            let (live, report) = (live.clone(), report.clone());
-            Arc::new(move |done, total| {
-                let mut l = live.lock().unwrap();
-                (l.parts_done, l.parts_total) = (done, total);
-                report(Some(l.clone()));
-            })
-        }),
-        learn_in_background: false,
-        learn_found_later: true,
+        progress: Some(Arc::new(move |done, total| {
+            let mut l = live.lock().unwrap();
+            (l.parts_done, l.parts_total) = (done, total);
+            report(Some(l.clone()));
+        })),
         stop: Some(stop),
-    };
-    let Some(config) = llm::load(&conn)? else {
-        hold(&conn, job.id, &AiError::NotSet.to_string())?;
-        return Ok(Step::Paused(job.novel_id, AiError::NotSet));
-    };
-    let model = std::sync::Arc::new(llm::OpenAi::new(config));
-    // Already translated on its own from the reader meanwhile.
-    let done = translate::get(&conn, job.chapter_id, &job.lang, &job.style)?.is_some();
-    match if done {
-        Ok(())
-    } else {
-        translate::run_with(&conn, model, job.request(), hooks).map(|_| ())
-    } {
-        Ok(_) => finish(&conn, job.id, None)?,
-        Err(AiError::Stopped) => {
-            set_paused(&conn, job.id)?;
-            return Ok(Step::Stopped(job.novel_id));
-        }
-        Err(e) if pauses(&e) => {
-            hold(&conn, job.id, &e.to_string())?;
-            return Ok(Step::Paused(job.novel_id, e));
-        }
-        Err(e) => finish(&conn, job.id, Some(&e.to_string()))?,
+        ..Default::default()
     }
-    // The book's queue was stopped while this chapter finished.
-    let Some(p) = progress_of(&conn, &job)? else {
-        return Ok(Step::Stopped(job.novel_id));
-    };
-    // The last chapter of this request: the book's title for the notification.
-    let finished = if p.queued + p.running == 0 {
-        book_title(&conn, job.novel_id)?
-    } else {
-        None
-    };
-    Ok(Step::Did(p, finished))
 }
 
 /// The book's title in its own language, for the notifications.
@@ -798,6 +705,33 @@ mod tests {
     use super::translate::Request;
     use super::*;
     use crate::library::translate::tests::{book, Fake};
+    use bennovel_core::modules::translate::AiJob as Job;
+
+    fn claim(conn: &Connection) -> Option<Job> {
+        with_queue(conn, |q| async move { q.claim().await }).unwrap()
+    }
+
+    fn finish(conn: &Connection, id: i64, error: Option<&str>) {
+        let error = error.map(str::to_string);
+        with_queue(
+            conn,
+            |q| async move { q.finish(id, error.as_deref()).await },
+        )
+        .unwrap()
+    }
+
+    fn hold(conn: &Connection, id: i64, error: &str) {
+        let error = error.to_string();
+        with_queue(conn, |q| async move { q.hold(id, &error).await }).unwrap()
+    }
+
+    fn set_paused(conn: &Connection, id: i64) {
+        with_queue(conn, |q| async move { q.set_paused(id).await }).unwrap()
+    }
+
+    fn index_of(conn: &Connection, chapter_id: i64) -> i64 {
+        with_queue(conn, |q| async move { q.chapter_index(chapter_id).await }).unwrap()
+    }
 
     #[test]
     fn a_chapter_from_the_reader_is_listed_until_done_and_its_error_until_cleared() {
@@ -876,10 +810,10 @@ mod tests {
         assert_eq!((all[0].progress.total, all[0].progress.queued), (2, 2));
         assert!(!all[0].title.is_empty());
         // One fails, the other is done: the failure's reason shows.
-        let a = claim(&conn).unwrap().unwrap();
-        finish(&conn, a.id, Some("llm-http 400: bad")).unwrap();
-        let b = claim(&conn).unwrap().unwrap();
-        finish(&conn, b.id, None).unwrap();
+        let a = claim(&conn).unwrap();
+        finish(&conn, a.id, Some("llm-http 400: bad"));
+        let b = claim(&conn).unwrap();
+        finish(&conn, b.id, None);
         let all = progress_all(&conn).unwrap();
         assert_eq!((all[0].progress.failed, all[0].progress.done), (1, 1));
         assert_eq!(all[0].progress.error.as_deref(), Some("llm-http 400: bad"));
@@ -888,8 +822,8 @@ mod tests {
         assert!(progress_all(&conn).unwrap().is_empty());
         // A request with every chapter done is not listed either.
         enqueue(&conn, novel, 0, "vi", "casual", true).unwrap();
-        while let Some(j) = claim(&conn).unwrap() {
-            finish(&conn, j.id, None).unwrap();
+        while let Some(j) = claim(&conn) {
+            finish(&conn, j.id, None);
         }
         assert!(progress_all(&conn).unwrap().is_empty());
     }
@@ -914,18 +848,18 @@ mod tests {
         assert_eq!(enqueue(&conn, novel, 0, "vi", "natural", true).unwrap(), 1);
         // Asking again adds nothing while it waits.
         assert_eq!(enqueue(&conn, novel, 0, "vi", "natural", true).unwrap(), 0);
-        let job = claim(&conn).unwrap().unwrap();
+        let job = claim(&conn).unwrap();
         assert_eq!(job.chapter_id, 10);
-        assert!(claim(&conn).unwrap().is_none());
+        assert!(claim(&conn).is_none());
         translate::run(&conn, llm.clone(), job.request()).unwrap();
-        finish(&conn, job.id, None).unwrap();
+        finish(&conn, job.id, None);
         let p = progress(&conn, novel).unwrap();
         assert_eq!((p[0].total, p[0].done, p[0].queued), (1, 1, 0));
         // Everything is translated now.
         assert_eq!(enqueue(&conn, novel, 0, "vi", "natural", true).unwrap(), 0);
         // From the second chapter on, another style.
         assert_eq!(enqueue(&conn, novel, 1, "vi", "casual", true).unwrap(), 1);
-        assert_eq!(claim(&conn).unwrap().unwrap().chapter_id, 11);
+        assert_eq!(claim(&conn).unwrap().chapter_id, 11);
         assert_eq!(recover(&conn).unwrap(), 1);
         assert_eq!(cancel(&conn, novel).unwrap(), 1);
     }
@@ -934,10 +868,7 @@ mod tests {
     fn reports_the_chapter_and_each_node() {
         use translate::Stage;
         let (conn, novel) = book("queue-live");
-        assert_eq!(
-            (index_of(&conn, 10).unwrap(), index_of(&conn, 11).unwrap()),
-            (0, 1)
-        );
+        assert_eq!((index_of(&conn, 10), index_of(&conn, 11)), (0, 1));
         let seen: Arc<Mutex<Vec<Stage>>> = Arc::default();
         let log = seen.clone();
         let hooks = translate::Hooks {
@@ -977,22 +908,22 @@ mod tests {
     fn a_book_pauses_carries_on_and_retries() {
         let (conn, novel) = book("queue-pause");
         assert_eq!(enqueue(&conn, novel, 0, "vi", "natural", true).unwrap(), 2);
-        let job = claim(&conn).unwrap().unwrap();
+        let job = claim(&conn).unwrap();
         // Paused: the waiting chapter waits, the running one is stopped by its flag and
         // waits too.
         assert_eq!(pause(&conn, novel).unwrap(), 1);
-        set_paused(&conn, job.id).unwrap();
-        assert!(claim(&conn).unwrap().is_none());
+        set_paused(&conn, job.id);
+        assert!(claim(&conn).is_none());
         let p = &progress(&conn, novel).unwrap()[0];
         assert_eq!((p.paused, p.queued, p.error.as_deref()), (2, 0, None));
         // A paused book waits when the app starts again.
         assert_eq!(recover(&conn).unwrap(), 0);
         assert_eq!(resume(&conn, novel).unwrap(), 2);
-        assert_eq!(claim(&conn).unwrap().unwrap().chapter_id, 10);
+        assert_eq!(claim(&conn).unwrap().chapter_id, 10);
 
         // The LLM can't be used: everything waits with the reason, and carries on when
         // the app starts again.
-        hold(&conn, job.id, "llm-network: down").unwrap();
+        hold(&conn, job.id, "llm-network: down");
         let p = &progress(&conn, novel).unwrap()[0];
         assert_eq!(
             (p.paused, p.error.as_deref()),
@@ -1004,8 +935,8 @@ mod tests {
             .all(|s| s.1 == "queued" && s.2.is_none()));
 
         // A failed chapter is tried again.
-        let job = claim(&conn).unwrap().unwrap();
-        finish(&conn, job.id, Some("llm-empty")).unwrap();
+        let job = claim(&conn).unwrap();
+        finish(&conn, job.id, Some("llm-empty"));
         assert_eq!(retry(&conn, novel).unwrap(), 1);
         assert_eq!(statuses(&conn)[0], (10, "queued".to_string(), None));
 
@@ -1015,17 +946,38 @@ mod tests {
         assert_eq!(progress(&conn, novel).unwrap()[0].queued, 2);
 
         // Stopped: running chapters go too, and a stopped chapter is not paused back.
-        let job = claim(&conn).unwrap().unwrap();
+        let job = claim(&conn).unwrap();
         assert_eq!(cancel(&conn, novel).unwrap(), 2);
-        set_paused(&conn, job.id).unwrap();
+        set_paused(&conn, job.id);
         assert!(statuses(&conn).is_empty());
     }
 
     #[test]
-    fn some_errors_pause_the_queue() {
-        assert!(pauses(&AiError::Auth("x".into())));
-        assert!(pauses(&AiError::Http(429, "slow down".into())));
-        assert!(!pauses(&AiError::Http(400, "too long".into())));
-        assert!(!pauses(&AiError::Empty));
+    fn the_worker_translates_the_next_chapter_through_the_app_adapters() {
+        let (conn, novel) = book("queue-worker");
+        enqueue(&conn, novel, 1, "vi", "natural", false).unwrap();
+        let path = std::path::Path::new(conn.path().unwrap());
+        let llm: Arc<dyn Chat> = Arc::new(Fake::new("en"));
+        let seen: Arc<Mutex<Vec<i64>>> = Arc::default();
+        let log = seen.clone();
+        let events = QueueEvents {
+            begin: Arc::new(move |_, index| {
+                log.lock().unwrap().push(index);
+                ChapterHooks::default()
+            }),
+            ..Default::default()
+        };
+        let turn = crate::shared::block_on_library(path, |db| async move {
+            queue_worker(db, path).next(Some(llm), &events).await
+        })
+        .unwrap();
+        let QueueTurn::Did(p, finished) = turn else {
+            panic!("not done: {turn:?}");
+        };
+        assert_eq!((p.done, finished.is_some()), (1, true));
+        assert_eq!(*seen.lock().unwrap(), vec![1]);
+        assert!(translate::get(&conn, 11, "vi", "natural")
+            .unwrap()
+            .is_some());
     }
 }

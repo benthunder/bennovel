@@ -100,6 +100,11 @@ impl<R: AiQueueRepo> AiQueueService<R> {
     pub async fn book_title(&self, novel_id: i64) -> Result<Option<String>, AppError> {
         self.repo.title(novel_id).await
     }
+
+    /// The chapter's place in its book's reading order (0-based).
+    pub async fn chapter_index(&self, chapter_id: i64) -> Result<i64, AppError> {
+        self.repo.chapter_index(chapter_id).await
+    }
 }
 
 #[cfg(test)]

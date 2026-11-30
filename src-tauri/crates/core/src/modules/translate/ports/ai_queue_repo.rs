@@ -65,6 +65,9 @@ pub trait AiQueueRepo: Send + Sync {
     /// The book's title in its own language.
     fn title(&self, novel_id: i64)
         -> impl Future<Output = Result<Option<String>, AppError>> + Send;
+
+    /// The chapter's place in its book's reading order (0-based).
+    fn chapter_index(&self, chapter_id: i64) -> impl Future<Output = Result<i64, AppError>> + Send;
 }
 
 #[cfg(test)]
