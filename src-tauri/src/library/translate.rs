@@ -1,6 +1,6 @@
 //! AI translation of an imported book's chapter with the user's own LLM (llm.rs).
 //!
-//! The flow is a LangGraph graph, built with the `rust-langgraph` crate:
+//! The flow is an `ai_kit` flow of steps (`chapter_flow`):
 //!
 //! ```text
 //! START ─► detect ─► recall ─► translate ─► rewrite ─► save ─► learn ─► END
@@ -12,14 +12,11 @@
 //!   the chosen style, correct in that language).
 //! - recall: the book's wiki entries the chapter names go in the prompt with their
 //!   relations (wiki.rs), found by name (names.rs).
-//! - translate and rewrite each run only in their mode and pass the state on
-//!   otherwise. (rust-langgraph 0.1.1 accepts `add_conditional_edges` but `compile`
-//!   drops them, so the branch is made by the nodes; once fixed upstream it can be a
-//!   conditional edge from detect.)
+//! - translate or rewrite: recall goes on to the one of the chapter's mode.
 //! - save: the result goes in `chapter_translations` as `source = 'ai'` with its
 //!   style. That row is the mark that the chapter is done: the queue skips it, and the
 //!   input is always the original text (`source <> 'ai'`), never an AI result, so a
-//!   rewrite is never rewritten again. The graph has no loop and a step limit too.
+//!   rewrite is never rewritten again. The flow has no loop.
 //! - learn: the LLM reads the chapter into the wiki with tool calls (wiki.rs), when
 //!   the book's wiki is updated by translating; a failure there is kept for the wiki
 //!   screen and does not fail the translation. A chapter translated from the reader
@@ -29,17 +26,19 @@
 //! (the user's "translation threads" setting, `PARALLEL_DEFAULT` when not set).
 //! Each part's reply is kept in `ai_parts` as it comes back, so a chapter that is
 //! paused, or that fails on one part, carries on from the parts it has the next time
-//! instead of sending them all again; the save node clears them.
+//! instead of sending them all again; the save step clears them.
 //!
 //! A part is whole blocks of the original's `content` (blocks.rs), never a cut one,
 //! and the translation keeps one block per block of the original, in the same place
 //! of the array. As a part comes back its blocks are written at their places in the
 //! translation's `content` (the row is a `draft`, the blocks still to come `null`);
-//! the save node publishes it. Only a published row counts as a translation.
+//! the save step publishes it. Only a published row counts as a translation.
 
 use super::llm::{AiError, Chat};
+use bennovel_core::ai_kit::steps::StateStep;
+use bennovel_core::ai_kit::{self, FlowCtx, Step, StepOutcome};
+use bennovel_core::shared::AppError;
 use rusqlite::{params, Connection, OptionalExtension};
-use rust_langgraph::{Config, Error as GraphError, State, StateGraph};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -62,9 +61,6 @@ pub const GENRES: &[&str] = &[
 const IMAGE_MARK: char = '\u{FFFC}';
 /// Text sent to the LLM in one go, in characters.
 const CHUNK_CHARS: usize = 3500;
-/// Words of the first chapter the language is told from.
-/// Supersteps allowed: the six nodes, run once each.
-const MAX_STEPS: usize = 8;
 /// Parts of a chapter sent to the LLM at the same time, when the user has not set it.
 pub const PARALLEL_DEFAULT: usize = 3;
 /// The range the user can set it in (Profile → advanced settings): at least one
@@ -80,7 +76,7 @@ const WIKI_MARK: &str = "<<<WIKI>>>";
 /// Called with (parts done, parts in all) as a chapter's parts come back.
 pub type OnProgress = Arc<dyn Fn(usize, usize) + Send + Sync>;
 
-/// A node of the graph, as the app shows where a chapter is.
+/// A step of the flow, as the app shows where a chapter is.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Stage {
@@ -102,7 +98,7 @@ pub struct Hooks {
     pub stage: Option<OnStage>,
     /// Learn the wiki on another thread after the save instead of before returning.
     pub learn_in_background: bool,
-    /// Leave the wiki facts the requests brought (kept by the save node) to the wiki
+    /// Leave the wiki facts the requests brought (kept by the save step) to the wiki
     /// queue (queue.rs); learn here only when they brought none.
     pub learn_found_later: bool,
     /// Set to stop the chapter: no new part goes to the LLM, the parts in flight are
@@ -140,7 +136,7 @@ pub struct Translated {
     pub model: Option<String>,
 }
 
-/// The graph's state: everything the nodes read and write. Loaded from the library
+/// The flow's state: everything the steps read and write. Loaded from the library
 /// before the run; `save` writes it back.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Flow {
@@ -177,16 +173,8 @@ struct Flow {
     parallel: usize,
 }
 
-impl State for Flow {
-    /// Each node hands back the whole state, so its write replaces the last one.
-    fn merge(&mut self, other: Self) -> rust_langgraph::Result<()> {
-        *self = other;
-        Ok(())
-    }
-}
-
-/// Runs the graph for one chapter and saves the result. `conn` must be a library
-/// file on disk (the save node opens it again).
+/// Runs the flow for one chapter and saves the result. `conn` must be a library
+/// file on disk (the save step opens it again).
 #[cfg(test)]
 pub fn run(conn: &Connection, llm: Arc<dyn Chat>, req: Request) -> Result<Translated, AiError> {
     run_with(conn, llm, req, Hooks::default())
@@ -235,23 +223,8 @@ pub fn run_with(
         found: Vec::new(),
         parallel: parallel(conn)?,
     };
-    let failed: Arc<Mutex<Option<AiError>>> = Arc::default();
     let model = llm.model().to_string();
-    let mut app = graph(llm, failed.clone(), hooks)
-        .compile(None)
-        .map_err(|e| AiError::Other(e.to_string()))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| AiError::Other(e.to_string()))?;
-    let config = Config::default().with_recursion_limit(MAX_STEPS);
-    let out = runtime.block_on(app.invoke(flow, config)).map_err(|e| {
-        failed
-            .lock()
-            .unwrap()
-            .take()
-            .unwrap_or_else(|| AiError::Other(e.to_string()))
-    })?;
+    let out = run_state(chapter_flow(llm, hooks), flow)?;
     if out.out.is_empty() && !out.paragraphs.is_empty() {
         return Err(AiError::Other("translation flow did not finish".into()));
     }
@@ -264,258 +237,194 @@ pub fn run_with(
     })
 }
 
-/// The nodes and edges. A node's AiError goes in `failed` (the graph only carries
-/// its own error type), so the caller gets it back as it was.
-fn graph(
-    llm: Arc<dyn Chat>,
-    failed: Arc<Mutex<Option<AiError>>>,
-    hooks: Hooks,
-) -> StateGraph<Flow> {
-    // Runs a node's work and turns an AiError into a graph error, keeping it.
-    fn step(
-        failed: &Arc<Mutex<Option<AiError>>>,
-        r: Result<Flow, AiError>,
-    ) -> rust_langgraph::Result<Flow> {
-        r.map_err(|e| {
-            let text = e.to_string();
-            *failed.lock().unwrap() = Some(e);
-            GraphError::ExecutionError(text)
-        })
-    }
+/// Where a flow's state is kept in its vars.
+const STATE: &str = "state";
 
-    // Tells the hook a node started.
-    let enter = {
-        let hook = hooks.stage.clone();
-        move |s: Stage| {
-            if let Some(h) = &hook {
-                h(s);
-            }
-        }
+/// Runs a flow over `state` (its steps are sync work and LLM calls) and gives the state
+/// back; an error comes back as the step's own `AiError`.
+fn run_state<S: Serialize + serde::de::DeserializeOwned>(
+    flow: ai_kit::Flow,
+    state: S,
+) -> Result<S, AiError> {
+    let value = serde_json::to_value(state).map_err(|e| AiError::Other(e.to_string()))?;
+    let mut ctx = FlowCtx::new().with(STATE, value);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| AiError::Other(e.to_string()))?;
+    runtime.block_on(flow.run(&mut ctx)).map_err(|e| match e {
+        AppError::Ai(e) => e,
+        e => AiError::Other(e.to_string()),
+    })?;
+    let value = ctx.get(STATE).cloned().unwrap_or_default();
+    serde_json::from_value(value).map_err(|e| AiError::Other(e.to_string()))
+}
+
+/// Tells the hook a step started.
+fn entered(hook: &Option<OnStage>, stage: Stage) {
+    if let Some(h) = hook {
+        h(stage);
+    }
+}
+
+/// A chapter step's work, before it goes in a `StateStep`.
+type ChapterStep = dyn Fn(Flow) -> Result<(Flow, StepOutcome), AiError> + Send + Sync;
+
+/// The chapter's steps: detect → recall → translate | rewrite → save → learn.
+fn chapter_flow(llm: Arc<dyn Chat>, hooks: Hooks) -> ai_kit::Flow {
+    let step = |name: &'static str, f: Box<ChapterStep>| -> Box<dyn Step> {
+        Box::new(StateStep::new(name, STATE, move |s: Flow| Ok(f(s)?)))
     };
+    let stage = hooks.stage.clone();
+    let detect = move |mut f: Flow| {
+        entered(&stage, Stage::Detect);
+        // The app does not tell the book's language any more: the model finds it from
+        // the text itself (titles or names in another script must not decide it), and
+        // translates, or rewrites a text already in the target language, in one request.
+        f.mode = Some(Mode::Translate);
+        f.source_lang = Some(AUTO.to_string());
+        Ok((f, StepOutcome::Next))
+    };
+    let (stage, model) = (hooks.stage.clone(), llm.clone());
+    let recall = move |mut f: Flow| {
+        entered(&stage, Stage::Recall);
+        recall_chapter(&mut f, model.as_ref())?;
+        let next = match f.mode {
+            Some(Mode::Rewrite) => StepOutcome::Goto("rewrite"),
+            _ => StepOutcome::Next,
+        };
+        Ok((f, next))
+    };
+    let (h, model) = (hooks.clone(), llm.clone());
+    let translate = move |mut f: Flow| {
+        entered(&h.stage, Stage::Translate);
+        write_chapter(&mut f, model.as_ref(), &h, Mode::Translate)?;
+        Ok((f, StepOutcome::Goto("save")))
+    };
+    let (h, model) = (hooks.clone(), llm.clone());
+    let rewrite = move |mut f: Flow| {
+        entered(&h.stage, Stage::Rewrite);
+        write_chapter(&mut f, model.as_ref(), &h, Mode::Rewrite)?;
+        Ok((f, StepOutcome::Next))
+    };
+    let (stage, name) = (hooks.stage.clone(), llm.model().to_string());
+    let save_step = move |f: Flow| {
+        entered(&stage, Stage::Save);
+        save_chapter(&f, &name)?;
+        Ok((f, StepOutcome::Next))
+    };
+    let (h, model) = (hooks, llm);
+    let learn_step = move |f: Flow| {
+        let queued = h.learn_found_later && super::wiki::has_found(&f.found);
+        if queued {
+            return Ok((f, StepOutcome::Done));
+        }
+        if h.learn_in_background {
+            let (later, model) = (f.clone(), model.clone());
+            std::thread::spawn(move || {
+                if let Err(e) = learn(&later, model.as_ref()) {
+                    eprintln!("wiki learn: {e}");
+                }
+            });
+            return Ok((f, StepOutcome::Done));
+        }
+        entered(&h.stage, Stage::Learn);
+        learn(&f, model.as_ref())?;
+        Ok((f, StepOutcome::Done))
+    };
+    ai_kit::Flow {
+        name: "translate_chapter",
+        steps: vec![
+            step("detect", Box::new(detect)),
+            step("recall", Box::new(recall)),
+            step("translate", Box::new(translate)),
+            step("rewrite", Box::new(rewrite)),
+            step("save", Box::new(save_step)),
+            step("learn", Box::new(learn_step)),
+        ],
+    }
+}
 
-    let mut g = StateGraph::new();
-    {
-        let (failed, enter) = (failed.clone(), enter.clone());
-        g.add_node("detect", move |mut f: Flow, _: &Config| {
-            let failed = failed.clone();
-            enter(Stage::Detect);
-            async move {
-                // The app does not tell the book's language any more: the model finds
-                // it from the text itself (titles or names in another script must not
-                // decide it), and translates, or rewrites a text already in the target
-                // language, in the same request.
-                f.mode = Some(Mode::Translate);
-                f.source_lang = Some(AUTO.to_string());
-                step(&failed, Ok(f))
-            }
-        });
-    }
-    {
-        let (llm, failed, enter) = (llm.clone(), failed.clone(), enter.clone());
-        g.add_node("recall", move |mut f: Flow, _: &Config| {
-            let (llm, failed) = (llm.clone(), failed.clone());
-            enter(Stage::Recall);
-            async move {
-                let r = (|| {
-                    let conn = super::db::open(std::path::Path::new(&f.db))?;
-                    super::wiki::index_names(&conn, None, f.req.novel_id, &f.req.lang)?;
-                    let text = f.paragraphs.join("\n\n");
-                    f.recall = super::wiki::recall(
-                        &conn,
-                        Some(llm.as_ref()),
-                        f.req.novel_id,
-                        &text,
-                        &f.req.lang,
-                    )?;
-                    f.global = global_recall(&conn, f.req.novel_id, &text, &f.req.lang)?;
-                    f.genre_terms = std::mem::take(&mut f.genre_terms).without(&f.global.pairs());
-                    Ok(f)
-                })();
-                step(&failed, r)
-            }
-        });
-    }
-    {
-        let (llm, failed, progress) = (llm.clone(), failed.clone(), hooks.progress.clone());
-        let (enter, stop) = (enter.clone(), hooks.stop.clone());
-        g.add_node("translate", move |mut f: Flow, _: &Config| {
-            let (llm, failed, progress) = (llm.clone(), failed.clone(), progress.clone());
-            let stop = stop.clone();
-            if f.mode == Some(Mode::Translate) {
-                enter(Stage::Translate);
-            }
-            async move {
-                if f.mode != Some(Mode::Translate) {
-                    return Ok(f);
-                }
-                let r = (|| {
-                    let system = translate_prompt(
-                        f.source_lang.as_deref().unwrap_or("auto"),
-                        &f.req.lang,
-                        &f.req.style,
-                        &f.terms,
-                        "",
-                    ) + &book_rules(&f.genre, &f.req.lang, &f.instructions);
-                    let extract =
-                        super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &f.genre);
-                    let system = |part: &str| {
-                        format!(
-                            "{system}{}{}{}{}",
-                            f.genre_terms.prompt(part),
-                            f.global.prompt(part),
-                            part_recall(&f, part),
-                            f.cast.prompt(part)
-                        )
-                    };
-                    let lookup = |q: &str| lookup_name(&f, llm.as_ref(), q);
-                    let keep = |facts: &str| keep_part(&f, facts);
-                    let tools = part_tools(&f, &lookup, &keep);
-                    let title = (!f.title.trim().is_empty())
-                        .then(|| (title_prompt(&f.req.lang), f.title.clone()));
-                    let cache = PartCache::open(&f.db, &f.req)?
-                        .map(|c| c.with_draft(&f.title, &f.paragraphs));
-                    let (out, title, found) = run_chunks_with(
-                        llm.as_ref(),
-                        &system,
-                        &extract,
-                        Some(&tools),
-                        &f.paragraphs,
-                        title,
-                        progress.as_deref(),
-                        cache.as_ref(),
-                        stop.as_deref(),
-                        f.parallel,
-                    )?;
-                    f.out = out;
-                    f.found = found;
-                    f.out_title = title
-                        .map(|t| clean(&t).lines().next().unwrap_or_default().to_string())
-                        .unwrap_or_default();
-                    settle_names(&mut f);
-                    Ok(f)
-                })();
-                step(&failed, r)
-            }
-        });
-    }
-    {
-        let (llm, failed, progress) = (llm.clone(), failed.clone(), hooks.progress.clone());
-        let (enter, stop) = (enter.clone(), hooks.stop.clone());
-        g.add_node("rewrite", move |mut f: Flow, _: &Config| {
-            let (llm, failed, progress) = (llm.clone(), failed.clone(), progress.clone());
-            let stop = stop.clone();
-            if f.mode == Some(Mode::Rewrite) {
-                enter(Stage::Rewrite);
-            }
-            async move {
-                if f.mode != Some(Mode::Rewrite) {
-                    return Ok(f);
-                }
-                let r = (|| {
-                    let system = rewrite_prompt(&f.req.lang, &f.req.style, "")
-                        + &book_rules(&f.genre, &f.req.lang, &f.instructions);
-                    let extract =
-                        super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &f.genre);
-                    let system = |part: &str| {
-                        format!(
-                            "{system}{}{}{}{}",
-                            f.genre_terms.prompt(part),
-                            f.global.prompt(part),
-                            part_recall(&f, part),
-                            f.cast.prompt(part)
-                        )
-                    };
-                    let lookup = |q: &str| lookup_name(&f, llm.as_ref(), q);
-                    let keep = |facts: &str| keep_part(&f, facts);
-                    let tools = part_tools(&f, &lookup, &keep);
-                    let cache = PartCache::open(&f.db, &f.req)?
-                        .map(|c| c.with_draft(&f.title, &f.paragraphs));
-                    let (out, _, found) = run_chunks_with(
-                        llm.as_ref(),
-                        &system,
-                        &extract,
-                        Some(&tools),
-                        &f.paragraphs,
-                        None,
-                        progress.as_deref(),
-                        cache.as_ref(),
-                        stop.as_deref(),
-                        f.parallel,
-                    )?;
-                    (f.out, f.found) = (out, found);
-                    // Same language: the chapter keeps its title.
-                    f.out_title = f.title.clone();
-                    settle_names(&mut f);
-                    Ok(f)
-                })();
-                step(&failed, r)
-            }
-        });
-    }
-    {
-        let (llm, failed, enter) = (llm.clone(), failed.clone(), enter.clone());
-        g.add_node("save", move |f: Flow, _: &Config| {
-            let (llm, failed) = (llm.clone(), failed.clone());
-            enter(Stage::Save);
-            async move {
-                let r = (|| {
-                    let conn = super::db::open(std::path::Path::new(&f.db))?;
-                    save(&conn, &f.req, &f.out_title, &f.out, llm.model())?;
-                    PartCache::clear(&conn, &f.req)?;
-                    super::wiki::keep_found(
-                        &conn,
-                        f.req.chapter_id,
-                        super::wiki::WIKI_LANG,
-                        &f.found,
-                    )?;
-                    super::cast::keep(
-                        &conn,
-                        f.req.novel_id,
-                        f.req.chapter_id,
-                        &f.req.lang,
-                        &f.found,
-                    )?;
-                    Ok(f)
-                })();
-                step(&failed, r)
-            }
-        });
-    }
-    {
-        let (llm, failed, background) = (llm.clone(), failed.clone(), hooks.learn_in_background);
-        let later = hooks.learn_found_later;
-        g.add_node("learn", move |f: Flow, _: &Config| {
-            let (llm, failed) = (llm.clone(), failed.clone());
-            let queued = later && super::wiki::has_found(&f.found);
-            if !background && !queued {
-                enter(Stage::Learn);
-            }
-            async move {
-                if queued {
-                    return Ok(f);
-                }
-                if background {
-                    let later = f.clone();
-                    std::thread::spawn(move || {
-                        if let Err(e) = learn(&later, llm.as_ref()) {
-                            eprintln!("wiki learn: {e}");
-                        }
-                    });
-                    return Ok(f);
-                }
-                let r = learn(&f, llm.as_ref()).map(|_| f);
-                step(&failed, r)
-            }
-        });
-    }
-    g.set_entry_point("detect");
-    g.add_edge("detect", "recall");
-    g.add_edge("recall", "translate");
-    g.add_edge("translate", "rewrite");
-    g.add_edge("rewrite", "save");
-    g.add_edge("save", "learn");
-    g.set_finish_point("learn");
-    g
+/// The recall step: the wiki's entries, the global wiki's rows and the shared terms the
+/// chapter names.
+fn recall_chapter(f: &mut Flow, llm: &dyn Chat) -> Result<(), AiError> {
+    let conn = super::db::open(std::path::Path::new(&f.db))?;
+    super::wiki::index_names(&conn, None, f.req.novel_id, &f.req.lang)?;
+    let text = f.paragraphs.join("\n\n");
+    f.recall = super::wiki::recall(&conn, Some(llm), f.req.novel_id, &text, &f.req.lang)?;
+    f.global = global_recall(&conn, f.req.novel_id, &text, &f.req.lang)?;
+    f.genre_terms = std::mem::take(&mut f.genre_terms).without(&f.global.pairs());
+    Ok(())
+}
+
+/// The translate or rewrite step: the chapter's parts through the LLM.
+fn write_chapter(f: &mut Flow, llm: &dyn Chat, hooks: &Hooks, mode: Mode) -> Result<(), AiError> {
+    let system = match mode {
+        Mode::Translate => translate_prompt(
+            f.source_lang.as_deref().unwrap_or("auto"),
+            &f.req.lang,
+            &f.req.style,
+            &f.terms,
+            "",
+        ),
+        Mode::Rewrite => rewrite_prompt(&f.req.lang, &f.req.style, ""),
+    } + &book_rules(&f.genre, &f.req.lang, &f.instructions);
+    let extract = super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &f.genre);
+    let ff = &*f;
+    let system = |part: &str| {
+        format!(
+            "{system}{}{}{}{}",
+            ff.genre_terms.prompt(part),
+            ff.global.prompt(part),
+            part_recall(ff, part),
+            ff.cast.prompt(part)
+        )
+    };
+    let lookup = |q: &str| lookup_name(ff, llm, q);
+    let keep = |facts: &str| keep_part(ff, facts);
+    let tools = part_tools(ff, &lookup, &keep);
+    let title = (mode == Mode::Translate && !ff.title.trim().is_empty())
+        .then(|| (title_prompt(&ff.req.lang), ff.title.clone()));
+    let cache = PartCache::open(&ff.db, &ff.req)?.map(|c| c.with_draft(&ff.title, &ff.paragraphs));
+    let (out, title, found) = run_chunks_with(
+        llm,
+        &system,
+        &extract,
+        Some(&tools),
+        &ff.paragraphs,
+        title,
+        hooks.progress.as_deref(),
+        cache.as_ref(),
+        hooks.stop.as_deref(),
+        ff.parallel,
+    )?;
+    f.out = out;
+    f.found = found;
+    f.out_title = match mode {
+        Mode::Translate => title
+            .map(|t| clean(&t).lines().next().unwrap_or_default().to_string())
+            .unwrap_or_default(),
+        // Same language: the chapter keeps its title.
+        Mode::Rewrite => f.title.clone(),
+    };
+    settle_names(f);
+    Ok(())
+}
+
+/// The save step: the translation, the wiki facts and the cast the parts found.
+fn save_chapter(f: &Flow, model: &str) -> Result<(), AiError> {
+    let conn = super::db::open(std::path::Path::new(&f.db))?;
+    save(&conn, &f.req, &f.out_title, &f.out, model)?;
+    PartCache::clear(&conn, &f.req)?;
+    super::wiki::keep_found(&conn, f.req.chapter_id, super::wiki::WIKI_LANG, &f.found)?;
+    super::cast::keep(
+        &conn,
+        f.req.novel_id,
+        f.req.chapter_id,
+        &f.req.lang,
+        &f.found,
+    )?;
+    Ok(())
 }
 
 /// The learn node's work: the chapter into the book's wiki (wiki.rs).
@@ -1643,7 +1552,7 @@ impl PartCache {
     }
 
     /// Keeps the translation in `segments` as its parts come back (`place`), with
-    /// the original's pictures. `title` stands in until the save node's.
+    /// the original's pictures. `title` stands in until the save step's.
     fn with_draft(self, title: &str, paragraphs: &[String]) -> Self {
         let pictures = paragraphs
             .iter()
@@ -2043,7 +1952,7 @@ fn raw_blocks(conn: &Connection, chapter_id: i64) -> Result<Vec<(i64, String)>, 
 /// a published AI text in `lang` and `style`, the new paragraphs replace those at
 /// their positions; otherwise nothing is written and the reader only shows them.
 ///
-/// Like a chapter, it runs as a LangGraph graph (`passage_graph`):
+/// Like a chapter, it runs as an `ai_kit` flow (`passage_flow`):
 ///
 /// ```text
 /// START ─► recall ─► translate ─► save ─► END
@@ -2136,22 +2045,7 @@ pub fn passage(
         out: Vec::new(),
         saved: false,
     };
-    let failed: Arc<Mutex<Option<AiError>>> = Arc::default();
-    let mut app = passage_graph(llm, failed.clone())
-        .compile(None)
-        .map_err(|e| AiError::Other(e.to_string()))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| AiError::Other(e.to_string()))?;
-    let config = Config::default().with_recursion_limit(PASSAGE_STEPS);
-    let out = runtime.block_on(app.invoke(flow, config)).map_err(|e| {
-        failed
-            .lock()
-            .unwrap()
-            .take()
-            .unwrap_or_else(|| AiError::Other(e.to_string()))
-    })?;
+    let out = run_state(passage_flow(llm), flow)?;
     if out.out.is_empty() {
         return Err(AiError::Other("passage flow did not finish".into()));
     }
@@ -2161,9 +2055,6 @@ pub fn passage(
         saved: out.saved,
     })
 }
-
-/// Supersteps a passage may take: its three nodes, run once each.
-const PASSAGE_STEPS: usize = 5;
 
 /// The passage graph's state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2188,80 +2079,43 @@ struct PassageFlow {
     saved: bool,
 }
 
-impl State for PassageFlow {
-    fn merge(&mut self, other: Self) -> rust_langgraph::Result<()> {
-        *self = other;
-        Ok(())
+/// The passage's steps: recall → translate → save.
+fn passage_flow(llm: Arc<dyn Chat>) -> ai_kit::Flow {
+    let recall = |mut f: PassageFlow| -> Result<(PassageFlow, StepOutcome), AppError> {
+        recall_passage(&mut f)?;
+        Ok((f, StepOutcome::Next))
+    };
+    let translate = move |mut f: PassageFlow| -> Result<(PassageFlow, StepOutcome), AppError> {
+        translate_passage(&mut f, llm.as_ref())?;
+        Ok((f, StepOutcome::Next))
+    };
+    let save = |mut f: PassageFlow| -> Result<(PassageFlow, StepOutcome), AppError> {
+        let conn = super::db::open(std::path::Path::new(&f.db)).map_err(AiError::from)?;
+        f.saved = save_passage(&conn, &f.req, &f.positions, &f.out)?;
+        Ok((f, StepOutcome::Done))
+    };
+    ai_kit::Flow {
+        name: "translate_passage",
+        steps: vec![
+            Box::new(StateStep::new("recall", STATE, recall)),
+            Box::new(StateStep::new("translate", STATE, translate)),
+            Box::new(StateStep::new("save", STATE, save)),
+        ],
     }
 }
 
-/// The passage's nodes and edges; an AiError goes in `failed`, as in `graph`.
-fn passage_graph(
-    llm: Arc<dyn Chat>,
-    failed: Arc<Mutex<Option<AiError>>>,
-) -> StateGraph<PassageFlow> {
-    fn step(
-        failed: &Arc<Mutex<Option<AiError>>>,
-        r: Result<PassageFlow, AiError>,
-    ) -> rust_langgraph::Result<PassageFlow> {
-        r.map_err(|e| {
-            let text = e.to_string();
-            *failed.lock().unwrap() = Some(e);
-            GraphError::ExecutionError(text)
-        })
-    }
-    let mut g = StateGraph::new();
-    {
-        let failed = failed.clone();
-        g.add_node("recall", move |mut f: PassageFlow, _: &Config| {
-            let failed = failed.clone();
-            async move {
-                let r = (|| {
-                    let conn = super::db::open(std::path::Path::new(&f.db))?;
-                    super::wiki::index_names(&conn, None, f.req.novel_id, &f.req.lang)?;
-                    let text = f.paras.join("\n\n");
-                    f.recall =
-                        super::wiki::recall(&conn, None, f.req.novel_id, &text, &f.req.lang)?;
-                    f.global = global_recall(&conn, f.req.novel_id, &text, &f.req.lang)?;
-                    f.genre_terms = std::mem::take(&mut f.genre_terms).without(&f.global.pairs());
-                    Ok(f)
-                })();
-                step(&failed, r)
-            }
-        });
-    }
-    {
-        let (llm, failed) = (llm.clone(), failed.clone());
-        g.add_node("translate", move |mut f: PassageFlow, _: &Config| {
-            let (llm, failed) = (llm.clone(), failed.clone());
-            async move {
-                let r = translate_passage(&mut f, llm.as_ref()).map(|_| f);
-                step(&failed, r)
-            }
-        });
-    }
-    {
-        let failed = failed.clone();
-        g.add_node("save", move |mut f: PassageFlow, _: &Config| {
-            let failed = failed.clone();
-            async move {
-                let r = (|| {
-                    let conn = super::db::open(std::path::Path::new(&f.db))?;
-                    f.saved = save_passage(&conn, &f.req, &f.positions, &f.out)?;
-                    Ok(f)
-                })();
-                step(&failed, r)
-            }
-        });
-    }
-    g.set_entry_point("recall");
-    g.add_edge("recall", "translate");
-    g.add_edge("translate", "save");
-    g.set_finish_point("save");
-    g
+/// The recall step of a passage, as a chapter's (`recall_chapter`) without the LLM.
+fn recall_passage(f: &mut PassageFlow) -> Result<(), AiError> {
+    let conn = super::db::open(std::path::Path::new(&f.db))?;
+    super::wiki::index_names(&conn, None, f.req.novel_id, &f.req.lang)?;
+    let text = f.paras.join("\n\n");
+    f.recall = super::wiki::recall(&conn, None, f.req.novel_id, &text, &f.req.lang)?;
+    f.global = global_recall(&conn, f.req.novel_id, &text, &f.req.lang)?;
+    f.genre_terms = std::mem::take(&mut f.genre_terms).without(&f.global.pairs());
+    Ok(())
 }
 
-/// The translate node of a passage: one request with the tools, else as text (the
+/// The translate step of a passage: one request with the tools, else as text (the
 /// facts after `WIKI_MARK`), a reply that talks to the user asked once more.
 fn translate_passage(f: &mut PassageFlow, llm: &dyn Chat) -> Result<(), AiError> {
     let base = translate_prompt(AUTO, &f.req.lang, &f.req.style, &f.terms, "")

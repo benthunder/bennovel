@@ -51,7 +51,6 @@ tauri-plugin-deep-link = "2"
 tauri-plugin-opener = "2"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 tokio = { workspace = true }
-rust-langgraph = { version = "0.1.1", default-features = false }
 tauri-plugin-notification = "2"
 aho-corasick = "1"
 sqlite-vec = "0.1.9"
