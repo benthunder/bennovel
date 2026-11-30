@@ -466,6 +466,7 @@ export const vi: Record<MessageKey, string> = {
   'pipe.resume': 'Chạy tiếp',
   'pipe.remove': 'Xóa',
   'ai.err.stopped': 'Đã dừng dịch.',
+  'ai.err.rewriteViOnly': 'Văn bản đã là ngôn ngữ này. Viết lại chỉ hỗ trợ tiếng Việt.',
   'pipe.collapse': 'Thu gọn',
   'pipe.draftEmpty': 'Chưa có phần nào dịch xong. Phần đầu tiên sẽ hiện ở đây ngay khi xong.',
   'pipe.draftOver': 'Chương này đã dịch xong. Mở chương trong trình đọc để xem bản đầy đủ.',

@@ -2382,8 +2382,8 @@ const FIND_MAX: usize = 64;
 const RECALL_ENTRIES: usize = 300;
 
 /// The proper nouns a chapter names, with what the wiki knows of them, found before it
-/// is translated: only by an entry's own name, written exactly. Aliases and near
-/// spellings are left out. Each part of the chapter then gets only the names it has
+/// is translated: by an entry's own name, written exactly or (vector search) another
+/// spelling of it very close to it. Aliases and merely near names are left out. Each part of the chapter then gets only the names it has
 /// (`prompt`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Recall {
@@ -2500,6 +2500,79 @@ fn near_names(
     Ok(out)
 }
 
+/// A phrase of the text counts as another spelling of an entry's own name when their
+/// letter-trigram vectors (`genre_terms::embed`, marks, case and hyphens dropped) are
+/// closer than this: the same name, not a near one ("Tuyết Hui" is not "Tuyết Huy").
+const RECALL_NEAR: f64 = 0.12;
+
+fn cosine_distance(a: &[f32], b: &[f32]) -> f64 {
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    1.0 - dot as f64
+}
+
+/// The vector search of a recall: the phrases of `text` that may be proper nouns
+/// (`name_phrases`), not found exactly, each with the entry whose own name (not an
+/// alias) is nearest in the vector space, when it is closer than `RECALL_NEAR` and of
+/// the same number of words. (phrase, entry uid).
+fn own_near(
+    conn: &Connection,
+    novel_id: i64,
+    lang: &str,
+    text: &str,
+    found: &[Name],
+) -> rusqlite::Result<Vec<(String, String)>> {
+    let known = |p: &str| {
+        found
+            .iter()
+            .any(|n| n.raw.contains(p) || p.contains(n.raw.as_str()) || n.translated == p)
+    };
+    let phrases: Vec<String> = name_phrases(text)
+        .into_iter()
+        .filter(|p| p.chars().count() >= 3 && !known(p))
+        .take(FIND_MAX)
+        .collect();
+    if phrases.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The book's own names in the vector table: the rows whose raw is the entry's name.
+    let mut stmt = conn.prepare(
+        "select n.raw, n.entry_uid from wiki_names n
+         join wiki_entries e on e.uid = n.entry_uid and e.name = n.raw and e.deleted = 0
+         where n.novel_id = ?1 and n.lang = ?2",
+    )?;
+    let own: Vec<(String, String, Vec<f32>)> = stmt
+        .query_map(params![novel_id, lang], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|(raw, uid)| {
+            let v = super::genre_terms::embed(&raw);
+            (raw, uid, v)
+        })
+        .collect();
+    let words = |s: &str| {
+        s.split(|c: char| c.is_whitespace() || c == '-')
+            .filter(|w| !w.is_empty())
+            .count()
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for p in phrases {
+        let v = super::genre_terms::embed(&p);
+        let best = own
+            .iter()
+            .filter(|(raw, _, _)| words(raw) == words(&p))
+            .map(|(_, uid, rv)| (uid, cosine_distance(&v, rv)))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((uid, d)) = best {
+            if d < RECALL_NEAR && !out.iter().any(|(q, _)| q.contains(p.as_str())) {
+                out.push((p, uid.clone()));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// What the wiki knows of the proper nouns `text` names (`Recall`).
 pub fn recall(
     conn: &Connection,
@@ -2509,15 +2582,25 @@ pub fn recall(
     lang: &str,
 ) -> rusqlite::Result<Recall> {
     let vi = lang == "vi";
-    // Only the entries the text names by their own name: an alias ("the old man",
-    // "Sư phụ", a nickname) or a phrase the vector table finds close stands for anyone,
-    // and would make the translation write this entry's name where the text has none.
+    // The entries the text names by their own name, written exactly. An alias ("the
+    // old man", "Sư phụ", a nickname) stands for anyone, and would make the translation
+    // write this entry's name where the text has none: it is left out.
     let found = names_in(conn, novel_id, lang, text)?;
     let mut order: Vec<String> = Vec::new();
     for n in &found {
         if !order.contains(&n.entry_uid) {
             order.push(n.entry_uid.clone());
         }
+    }
+    // Then the vector search: a proper noun of the text written another way than the
+    // wiki has it ("Seol Hwi" for "Seol-Hwi", "Tuyet Huy" for "Tuyết Huy"), found next
+    // to an entry's own name only, never an alias, and only very close (`own_near`).
+    let mut spelled: HashMap<String, Vec<String>> = HashMap::new();
+    for (phrase, uid) in own_near(conn, novel_id, lang, text, &found)? {
+        if !order.contains(&uid) {
+            order.push(uid.clone());
+        }
+        spelled.entry(uid).or_default().push(phrase);
     }
     order.truncate(RECALL_ENTRIES);
     let mut items = Vec::new();
@@ -2527,15 +2610,22 @@ pub fn recall(
             continue;
         };
         let translated = e.names.get(lang).map(String::as_str).unwrap_or("");
-        let shown = if translated.is_empty() {
+        let other = spelled.remove(uid).unwrap_or_default();
+        let raw = if other.is_empty() {
             e.name.clone()
         } else {
-            format!("{} → {translated}", e.name)
+            format!("{} / {}", e.name, other.join(" / "))
+        };
+        let shown = if translated.is_empty() {
+            raw
+        } else {
+            format!("{raw} → {translated}")
         };
         let mut line = String::new();
         line.push_str(&entry_line(&e, &shown, vi));
         line.push('\n');
         let mut terms: Vec<String> = std::iter::once(e.name.clone())
+            .chain(other)
             .chain((!translated.is_empty()).then(|| translated.to_string()))
             .filter(|t| !t.trim().is_empty())
             .collect();
@@ -2696,9 +2786,9 @@ fn meta_schema(vi: bool, full: bool) -> Value {
     schema
 }
 
-/// The tools a translation or rewrite request offers: `nop_ban_viet` for the text,
-/// `ghi_wiki` for the facts of the part (the shape `extract_prompt` asks for as JSON,
-/// read the same way) and `tra_ten` to look up a name the prompt does not list.
+/// The tools a translation or rewrite request offers: `process_content` for the text,
+/// `process_wiki` for the facts of the part (the shape `extract_prompt` asks for as JSON,
+/// read the same way) and `lookup_wiki` to look up a name the prompt does not list.
 pub fn part_tools(lang: &str) -> Value {
     let vi = lang == "vi";
     let l = super::translate::lang_name(lang);
@@ -2754,11 +2844,11 @@ pub fn part_tools(lang: &str) -> Value {
             "type": "function",
             "function": {
                 "name": PART_TEXT,
-                "description": t("Nộp văn bản đã viết: mỗi đoạn vào là đúng một phần tử của doan, cùng thứ tự.", "Hand in the written text: one item of doan per paragraph given, in the same order.".into()),
+                "description": t("Nộp văn bản đã viết: mỗi đoạn vào là đúng một phần tử của paragraphs, cùng thứ tự.", "Hand in the written text: one item of paragraphs per paragraph given, in the same order.".into()),
                 "parameters": {
                     "type": "object",
-                    "properties": { "doan": { "type": "array", "items": { "type": "string" } } },
-                    "required": ["doan"]
+                    "properties": { "paragraphs": { "type": "array", "items": { "type": "string" } } },
+                    "required": ["paragraphs"]
                 }
             }
         },
@@ -2785,34 +2875,34 @@ pub fn part_tools(lang: &str) -> Value {
                 "description": t("Tra một tên, biệt danh hay cảnh giới trong wiki của truyện khi nó không có trong danh sách tên riêng.", "Look up a name, nickname or level in the book's wiki when the names list does not have it.".into()),
                 "parameters": {
                     "type": "object",
-                    "properties": { "ten": { "type": "string" } },
-                    "required": ["ten"]
+                    "properties": { "name": { "type": "string" } },
+                    "required": ["name"]
                 }
             }
         }
     ])
 }
 
-pub const PART_TEXT: &str = "nop_ban_viet";
-pub const PART_FACTS: &str = "ghi_wiki";
-pub const PART_LOOKUP: &str = "tra_ten";
+pub const PART_TEXT: &str = "process_content";
+pub const PART_FACTS: &str = "process_wiki";
+pub const PART_LOOKUP: &str = "lookup_wiki";
 
 /// What a translation or rewrite prompt adds when the request offers `part_tools`:
 /// the wiki's rules and how to answer through the tools.
 pub fn tool_prompt(lang: &str, genre: &str) -> String {
     if lang == "vi" {
         return format!(
-            "\n\nCÁCH TRẢ LỜI: chỉ trả lời bằng tool. Nộp văn bản đã viết qua {PART_TEXT}: mỗi đoạn vào là đúng một phần tử của doan, cùng thứ tự, không thêm gì khác. Cùng lúc đó ghi dữ kiện của đoạn qua {PART_FACTS} (không có gì đáng ghi thì bỏ qua). Nếu đoạn có một tên không nằm trong danh sách tên riêng mà bạn cần biết là ai để viết đúng, gọi {PART_LOOKUP} trước rồi mới nộp. Không bao giờ trả lời bằng lời, không hỏi lại, không xin văn bản khác: luôn nộp kết quả qua {PART_TEXT}.\n\nGHI WIKI. {}",
+            "\n\nCÁCH TRẢ LỜI: chỉ trả lời bằng tool. Nộp văn bản đã viết qua {PART_TEXT}: mỗi đoạn vào là đúng một phần tử của paragraphs, cùng thứ tự, không thêm gì khác. Cùng lúc đó ghi dữ kiện của đoạn qua {PART_FACTS} (không có gì đáng ghi thì bỏ qua). Nếu đoạn có một tên không nằm trong danh sách tên riêng mà bạn cần biết là ai để viết đúng, gọi {PART_LOOKUP} trước rồi mới nộp. Không bao giờ trả lời bằng lời, không hỏi lại, không xin văn bản khác: luôn nộp kết quả qua {PART_TEXT}.\n\nGHI WIKI. {}",
             learn_rules(lang, genre, false)
         );
     }
     format!(
-        "\n\nHOW TO ANSWER: answer only through the tools. Hand in the text through {PART_TEXT}: one item of doan per paragraph given, in the same order, nothing else. At the same time record the part's facts through {PART_FACTS} (skip it when there is nothing worth keeping). When the part has a name the names list does not have and you need to know who it is to write it right, call {PART_LOOKUP} first, then hand in. Never answer in words, never ask anything back, never ask for another text: always hand in the result through {PART_TEXT}.\n\nKEEP THE WIKI. {}",
+        "\n\nHOW TO ANSWER: answer only through the tools. Hand in the text through {PART_TEXT}: one item of paragraphs per paragraph given, in the same order, nothing else. At the same time record the part's facts through {PART_FACTS} (skip it when there is nothing worth keeping). When the part has a name the names list does not have and you need to know who it is to write it right, call {PART_LOOKUP} first, then hand in. Never answer in words, never ask anything back, never ask for another text: always hand in the result through {PART_TEXT}.\n\nKEEP THE WIKI. {}",
         learn_rules(lang, genre, false)
     )
 }
 
-/// The answer to `tra_ten`: the entries the wiki has under that name (by name, alias
+/// The answer to `lookup_wiki`: the entries the wiki has under that name (by name, alias
 /// or translation; else the nearest name in the vector table), with their relations.
 pub fn lookup(
     conn: &Connection,
@@ -3278,7 +3368,7 @@ pub fn learn_pending(conn: &Connection) -> rusqlite::Result<Vec<(i64, usize)>> {
     Ok(done)
 }
 
-/// Puts what one part of a chapter found (its `ghi_wiki` call, or the facts after its
+/// Puts what one part of a chapter found (its `process_wiki` call, or the facts after its
 /// text) in the wiki right away, so the parts and chapters after it find those names
 /// and write them the same way. A name already in the wiki keeps its translation.
 /// `read_lang` is the language the chapter is translated into, whose names the parts
@@ -4199,7 +4289,7 @@ mod tests {
         )
         .unwrap();
         index_names(&conn, None, novel, "vi").unwrap();
-        // Another old man, a nickname, a near spelling: the entry stays out.
+        // Another old man, a nickname: the entry stays out.
         let other = "\"Do not trust the old man in the mountains,\" the innkeeper said.";
         assert_eq!(context(&conn, novel, other, "vi").unwrap(), "");
         assert_eq!(context(&conn, novel, "他的师父笑了。", "vi").unwrap(), "");
@@ -4207,7 +4297,15 @@ mod tests {
             context(&conn, novel, "Elder Baek nodded.", "vi").unwrap(),
             ""
         );
-        assert_eq!(context(&conn, novel, "Baek-ho nodded.", "vi").unwrap(), "");
+        // Its own name written another way is found through the vector search, and
+        // the line says how the text writes it.
+        let ctx = context(&conn, novel, "Baek-ho nodded.", "vi").unwrap();
+        assert!(
+            ctx.contains("- Baek Ho / Baek-ho → Bạch Hổ (nhân vật)\n"),
+            "{ctx}"
+        );
+        // A merely near name (another letter) is another one.
+        assert_eq!(context(&conn, novel, "Baek Hu nodded.", "vi").unwrap(), "");
         // Named exactly, the entry comes with its name only, no alias.
         let ctx = context(&conn, novel, "Baek Ho nodded at the old man.", "vi").unwrap();
         assert!(ctx.contains("- Baek Ho → Bạch Hổ (nhân vật)\n"));
@@ -4394,7 +4492,7 @@ mod tests {
         assert!(ctx
             .contains("- Kim Đan → Kim Đan (cảnh giới / cấp bậc; Luyện khí sĩ, bậc 9, bậc nhỏ 9)"));
         assert!(ctx.contains("- Ninh Diêu → Ninh Diêu (nhân vật); cảnh giới: Nguyên Anh, trung kỳ"));
-        // The vector table holds it too, and tra_ten answers with it.
+        // The vector table holds it too, and lookup_wiki answers with it.
         let meta: String = conn
             .query_row(
                 "select meta from wiki_names where raw = 'Kim Đan'",
@@ -4943,12 +5041,15 @@ mod tests {
         .unwrap();
         let llm = Embedder(Mutex::new(0));
         index_names(&conn, Some(&llm), novel, "vi").unwrap();
-        // The convert wrote the city with a capital T: not its exact name, so it is
-        // left out, as is a nickname.
+        // The convert wrote the city with a capital T: another spelling of its own
+        // name, found through the vector search. A nickname is left out.
         let text = "Lâm Động đi vào Vương Thành.\n\nĐộng thiếu ngồi xuống.";
         let r = recall(&conn, None, novel, text, "vi").unwrap();
         let all = r.prompt(text);
-        assert!(!all.contains("Vương thành"));
+        assert!(
+            all.contains("- Vương thành / Vương Thành → Vương thành"),
+            "{all}"
+        );
         assert!(all.contains("- Lâm Động → Lâm Động (nhân vật)\n"));
         assert!(!all.contains("Động thiếu"));
         // A part only gets the names it writes exactly.

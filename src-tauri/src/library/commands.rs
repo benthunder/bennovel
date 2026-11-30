@@ -901,7 +901,7 @@ pub async fn ai_translate_passage<R: Runtime>(
         let model = llm_for(&conn)?;
         translate::passage(
             &conn,
-            &model,
+            std::sync::Arc::new(model),
             &translate::PassageRequest {
                 novel_id,
                 chapter_id,
@@ -1029,6 +1029,11 @@ pub async fn ai_translate_book<R: Runtime>(
             return Err(AiError::Other(format!("unsupported {lang} / {style}")));
         }
         let model = llm_for(&conn)?;
+        // Rewriting is for Vietnamese only: a book already in another language asked
+        // for is not queued.
+        if let Ok(first) = chapter_id(&conn, novel_id, from_index) {
+            translate::check_rewrite_chapter(&conn, first, &lang)?;
+        }
         let source = translate::detect(&conn, &model, novel_id)?;
         let queued = queue::enqueue(&conn, novel_id, from_index, &lang, &style, glossary)?;
         Ok((queued, source))

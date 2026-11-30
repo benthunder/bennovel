@@ -264,6 +264,7 @@ export function aiErrorKey(text: string): MessageKey {
   if (text.startsWith('llm-http')) return 'ai.err.http';
   if (text.startsWith('llm-empty')) return 'ai.err.empty';
   if (text.startsWith('llm-stopped')) return 'ai.err.stopped';
+  if (text.startsWith('llm-rewrite-vi-only')) return 'ai.err.rewriteViOnly';
   return 'ai.err.generic';
 }
 
