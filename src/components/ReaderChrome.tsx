@@ -34,7 +34,10 @@ export function useImmersive(pinned: boolean) {
     setHidden(h => !h);
   };
 
-  return { hidden: hidden && !pinned, onScroll, onTap };
+  // Hides the header now (going full screen); a tap or a scroll up brings it back.
+  const hide = () => setHidden(true);
+
+  return { hidden: hidden && !pinned, onScroll, onTap, hide };
 }
 
 /**

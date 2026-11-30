@@ -138,6 +138,8 @@ export const en = {
 
   // reader
   'reader.tools': 'Reading tools',
+  'reader.fullscreen': 'Full screen',
+  'reader.exitFullscreen': 'Exit full screen',
   'reader.viewLang': 'Reading language',
   'reader.viewAi': 'AI version',
   'reader.raw': 'Raw',
