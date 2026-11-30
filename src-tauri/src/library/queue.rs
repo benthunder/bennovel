@@ -276,14 +276,7 @@ fn progress_of(conn: &Connection, job: &Job) -> rusqlite::Result<Option<Progress
 /// Errors that stop the whole queue instead of one chapter: they would fail every
 /// chapter the same way.
 pub(crate) fn pauses(e: &AiError) -> bool {
-    matches!(
-        e,
-        AiError::NotSet
-            | AiError::Auth(_)
-            | AiError::Network(_)
-            | AiError::Timeout
-            | AiError::Http(402 | 404 | 429 | 500..=599, _)
-    )
+    e.pauses()
 }
 
 #[derive(Clone, Serialize)]

@@ -199,15 +199,6 @@ export async function suggestWikiMerges(user: string, novelId: number) {
   }
 }
 
-/** The AI's groups for the whole wiki, block by block (about 10k letters each, never cutting an entry), with their final names. */
-export async function suggestWikiMergesAi(user: string, novelId: number) {
-  try {
-    return await invoke<MergeGroup[]>('wiki_merge_suggest_ai', { user, novelId });
-  } catch (e) {
-    throw new AiFailure(e);
-  }
-}
-
 /** The AI step of smart merge for the whole wiki, run in the background like the translation queue: its blocks by state and the groups found so far. */
 export interface MergeRun {
   novelId: number;

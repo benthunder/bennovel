@@ -1,15 +1,20 @@
+use super::flows::merge_flow::ask_block;
+use super::load_records::load_records;
+use super::merge_groups;
 use super::merge_rules::{rule_ok, rules_for, safe_find};
 use super::merge_sets;
 use super::name_rules::{clean_list, kept_aliases};
 use super::store_user_entry::store_user_entry;
 use super::{
-    found_names, AllowedMerge, ChapterFactsRepo, EntryFields, EntryMerge, MergeApplied,
+    found_names, AllowedMerge, ChapterFactsRepo, EntryFields, EntryMerge, MergeApplied, MergeGroup,
     MergeGroupPick, MergePick, MergeRecords, MergeSuggestion, NameIndex, RawName,
     TranslationRewriter, WikiEntry, WikiEntryInput, WikiRepo, WIKI_LANG,
 };
+use crate::ai_kit::Chat;
 use crate::modules::replace_rules::Rule;
 use crate::shared::{now_ms, AppError};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Merging wiki entries that are one person, place or thing written two ways.
 pub struct WikiMergeService<R, F, N, T>
@@ -213,15 +218,29 @@ where
         Ok(done)
     }
 
+    /// The AI's groups for one entry: the entry, the candidates found on the device and
+    /// the closest names of its kind go in one request. Groups set aside are left out.
+    pub async fn ai_for_entry(
+        &self,
+        llm: Arc<dyn Chat>,
+        novel_id: i64,
+        uid: &str,
+    ) -> Result<Vec<MergeGroup>, AppError> {
+        let rec = self.records(novel_id).await?;
+        let local = self.for_entry(novel_id, uid).await?;
+        let block = merge_groups::entry_block(&rec, uid, &local);
+        let skips = self.repo.skips(novel_id).await?;
+        Ok(ask_block(llm, &rec, &block, true)
+            .await?
+            .iter()
+            .filter_map(|a| merge_groups::build(&rec, a))
+            .filter(|g| !skips.contains(&g.key()))
+            .collect())
+    }
+
     /// What the book knows about its entries, for the smart merge AI.
     pub async fn records(&self, novel_id: i64) -> Result<MergeRecords, AppError> {
-        let found = found_names(&self.facts.facts_in(novel_id, WIKI_LANG).await?);
-        Ok(MergeRecords::new(
-            self.repo.entries(novel_id).await?,
-            &found,
-            &self.repo.relations(novel_id).await?,
-            &self.repo.book_lang(novel_id).await?,
-        ))
+        load_records(&self.repo, &self.facts, novel_id).await
     }
 
     /// Writes the wiki into the book's translations: for each entry, the other ways the
@@ -713,5 +732,21 @@ mod tests {
         assert_eq!(done.merged, 2);
         assert_eq!(s.repo.entries(1).await.unwrap()[0].uid, "b");
         assert_eq!(s.names.calls(), vec![(1, "vi".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn the_ai_groups_for_an_entry_leave_out_set_aside_ones() {
+        let s = service(pair());
+        let reply = r#"{"groups":[{"ids":[1,2],"keep":1,"name":"Tuyết Huy Mới","why":"một"}]}"#;
+        let llm = Arc::new(crate::testing::FakeChat::new(vec![
+            reply.into(),
+            reply.into(),
+        ]));
+        let groups = s.ai_for_entry(llm.clone(), 1, "a").await.unwrap();
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert_eq!(groups[0].into.uid, "a");
+        assert_eq!(groups[0].name, "Tuyết Huy Mới");
+        s.repo.add_skip(1, &groups[0].key(), 1).await.unwrap();
+        assert!(s.ai_for_entry(llm, 1, "a").await.unwrap().is_empty());
     }
 }

@@ -1,8 +1,10 @@
 mod chapter_shown;
 mod sea_orm_chapter_facts_repo;
+mod sea_orm_merge_queue_repo;
 mod sea_orm_wiki_repo;
 mod wiki_entry_row;
 mod wiki_relation_row;
 
 pub use sea_orm_chapter_facts_repo::SeaOrmChapterFactsRepo;
+pub use sea_orm_merge_queue_repo::SeaOrmMergeQueueRepo;
 pub use sea_orm_wiki_repo::SeaOrmWikiRepo;

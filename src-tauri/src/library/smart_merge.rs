@@ -12,7 +12,7 @@ use super::llm::AiError;
 use super::rules::Rule;
 use super::wiki::{self, Entry, WIKI_LANG};
 pub(crate) use bennovel_core::modules::wiki::merge_rules::{key, rule_ok, safe_find};
-pub use bennovel_core::modules::wiki::{merge_sets, EntryMerge, MergeSuggestion as Suggestion};
+pub use bennovel_core::modules::wiki::{merge_sets, EntryMerge};
 use bennovel_core::shared::replace_words;
 use rusqlite::Connection;
 
@@ -24,7 +24,11 @@ pub(crate) fn shown(e: &Entry) -> &str {
 }
 
 /// The book's live entries that look like one, for the user to review.
-pub fn suggest(conn: &Connection, novel_id: i64) -> rusqlite::Result<Vec<Suggestion>> {
+#[cfg(test)]
+pub fn suggest(
+    conn: &Connection,
+    novel_id: i64,
+) -> rusqlite::Result<Vec<bennovel_core::modules::wiki::MergeSuggestion>> {
     let all = wiki::entries(conn, novel_id)?;
     Ok(merge_sets::suggest(&all, &skipped(conn, novel_id)?))
 }
