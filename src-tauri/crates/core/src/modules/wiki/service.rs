@@ -1,18 +1,78 @@
-use super::name_rules::is_blocked;
+use super::name_rules::{is_blocked, kept_aliases};
 use super::relation_kind::{rel_kind_in, rel_type};
-use super::{BookWiki, NameIndex, NewRelation, WikiEntry, WikiRepo, WIKI_LANG};
+use super::{
+    BookWiki, EntryFields, NameIndex, NewRelation, TranslationRewriter, WikiEntry, WikiEntryInput,
+    WikiRepo, WIKI_LANG,
+};
+use crate::modules::replace_rules::Rule;
 use crate::shared::{now_ms, AppError};
 use std::collections::{BTreeMap, HashSet};
 
 /// Use cases of a book's wiki that need no AI.
-pub struct WikiService<R: WikiRepo, N: NameIndex> {
+pub struct WikiService<R: WikiRepo, N: NameIndex, T: TranslationRewriter> {
     repo: R,
     names: N,
+    rewriter: T,
 }
 
-impl<R: WikiRepo, N: NameIndex> WikiService<R, N> {
-    pub fn new(repo: R, names: N) -> Self {
-        Self { repo, names }
+impl<R: WikiRepo, N: NameIndex, T: TranslationRewriter> WikiService<R, N, T> {
+    pub fn new(repo: R, names: N, rewriter: T) -> Self {
+        Self {
+            repo,
+            names,
+            rewriter,
+        }
+    }
+
+    /// Saves an entry the user wrote or edited; it is theirs from now on. A name used
+    /// before (even by a removed entry) brings that entry back. When the shown name
+    /// changed, the translations are written over with the new one.
+    pub async fn save(&self, novel_id: i64, input: WikiEntryInput) -> Result<WikiEntry, AppError> {
+        let uid = input.uid.clone().filter(|u| !u.is_empty());
+        // Only an edit of a live entry renames it in the translations.
+        let before = match &uid {
+            Some(uid) => self
+                .repo
+                .entries(novel_id)
+                .await?
+                .into_iter()
+                .find(|e| &e.uid == uid),
+            None => None,
+        };
+        let mut fields = EntryFields::from_user(input)?;
+        let own = match &uid {
+            Some(uid) => match self.repo.entry(uid).await? {
+                Some((book, e)) if book == novel_id => Some((uid.clone(), e)),
+                _ => return Err(invalid("wiki-entry-missing")),
+            },
+            None => match self.repo.entry_named(novel_id, &fields.name).await? {
+                Some(uid) => Some(self.existing(&uid).await.map(|(_, e)| (uid, e))?),
+                None => None,
+            },
+        };
+        let taken = self.repo.entry_named(novel_id, &fields.name).await?;
+        if taken.is_some() && taken.as_deref() != own.as_ref().map(|(u, _)| u.as_str()) {
+            return Err(invalid("wiki-name-taken"));
+        }
+        let now = now_ms();
+        let saved_uid = match &own {
+            Some((uid, e)) => {
+                fields.aliases =
+                    kept_aliases(&fields.aliases, &fields.name, &fields.names, &e.blocked);
+                self.repo.update_entry(uid, &fields, now).await?;
+                uid.clone()
+            }
+            None => {
+                fields.aliases = kept_aliases(&fields.aliases, &fields.name, &fields.names, &[]);
+                self.repo.insert_entry(novel_id, &fields, now).await?
+            }
+        };
+        let (_, saved) = self.existing(&saved_uid).await?;
+        if let Some(rule) = before.and_then(|b| rename(&b, &saved)) {
+            self.rewriter.rewrite(novel_id, &[rule]).await?;
+        }
+        self.names.reindex(novel_id, WIKI_LANG).await?;
+        Ok(saved)
     }
 
     pub async fn load(&self, novel_id: i64) -> Result<BookWiki, AppError> {
@@ -164,6 +224,17 @@ impl<R: WikiRepo, N: NameIndex> WikiService<R, N> {
     }
 }
 
+/// The rule writing `before`'s shown name over with `after`'s, when it changed and the
+/// old one is long enough to find safely and not part of the new one.
+fn rename(before: &WikiEntry, after: &WikiEntry) -> Option<Rule> {
+    let (from, to) = (before.shown(), after.shown());
+    let ok = !to.is_empty() && from != to && from.chars().count() >= 2 && !to.contains(from);
+    ok.then(|| Rule {
+        find: from.into(),
+        replace: to.into(),
+    })
+}
+
 fn invalid(code: &str) -> AppError {
     AppError::Invalid(code.into())
 }
@@ -171,7 +242,7 @@ fn invalid(code: &str) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{FakeNameIndex, FakeWikiRepo};
+    use crate::testing::{FakeNameIndex, FakeTranslationRewriter, FakeWikiRepo};
 
     fn repo() -> FakeWikiRepo {
         FakeWikiRepo::default()
@@ -184,8 +255,25 @@ mod tests {
             .with_note("a", "vi", 4, "older")
     }
 
-    fn service() -> WikiService<FakeWikiRepo, FakeNameIndex> {
-        WikiService::new(repo(), FakeNameIndex::default())
+    type Service = WikiService<FakeWikiRepo, FakeNameIndex, FakeTranslationRewriter>;
+
+    fn service() -> Service {
+        WikiService::new(
+            repo(),
+            FakeNameIndex::default(),
+            FakeTranslationRewriter::default(),
+        )
+    }
+
+    fn input(uid: Option<&str>, name: &str, vi: &str) -> WikiEntryInput {
+        serde_json::from_value(serde_json::json!({
+            "uid": uid,
+            "kind": "character",
+            "name": name,
+            "names": {"vi": vi},
+            "aliases": ["Lin Er", "Lão Lin"],
+        }))
+        .unwrap()
     }
 
     fn uids<T>(items: &[T], uid: impl Fn(&T) -> &str) -> Vec<String> {
@@ -348,5 +436,53 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.to_string(), "wiki-entry-missing");
+    }
+
+    #[tokio::test]
+    async fn save_adds_a_new_entry_and_reindexes() {
+        let s = service();
+        let e = s.save(1, input(None, "Mo Fan", "Mạc Phàm")).await.unwrap();
+        assert_eq!((e.name.as_str(), e.source.as_str()), ("Mo Fan", "user"));
+        assert_eq!(s.names.calls(), vec![(1, "vi".to_string())]);
+        assert!(s.rewriter.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn renaming_writes_the_new_name_over_the_translations() {
+        let s = service();
+        s.save(1, input(Some("a"), "a", "Lâm Động")).await.unwrap();
+        s.save(1, input(Some("a"), "a", "Lâm Đông")).await.unwrap();
+        let calls = s.rewriter.calls();
+        let last = &calls.last().unwrap().1[0];
+        assert_eq!(
+            (last.find.as_str(), last.replace.as_str()),
+            ("Lâm Động", "Lâm Đông")
+        );
+    }
+
+    #[tokio::test]
+    async fn saving_keeps_unlinked_words_out_of_the_aliases() {
+        let s = service();
+        s.unlink("a", "Lão Lin").await.unwrap();
+        let e = s.save(1, input(Some("a"), "a", "Lâm")).await.unwrap();
+        assert_eq!(e.aliases, vec!["Lin Er"]);
+    }
+
+    #[tokio::test]
+    async fn a_name_another_entry_has_is_taken() {
+        let s = service();
+        let e = s.save(1, input(Some("a"), "b", "x")).await.unwrap_err();
+        assert_eq!(e.to_string(), "wiki-name-taken");
+        let e = s.save(1, input(Some("zz"), "q", "x")).await.unwrap_err();
+        assert_eq!(e.to_string(), "wiki-entry-missing");
+    }
+
+    #[tokio::test]
+    async fn saving_a_removed_name_brings_the_entry_back() {
+        let s = service();
+        s.remove("c").await.unwrap();
+        let e = s.save(1, input(None, "c", "Ba")).await.unwrap();
+        assert_eq!(e.uid, "c");
+        assert_eq!(s.load(1).await.unwrap().entries.len(), 3);
     }
 }

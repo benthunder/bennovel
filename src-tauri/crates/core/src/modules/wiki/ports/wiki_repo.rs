@@ -1,4 +1,4 @@
-use crate::modules::wiki::{NewRelation, WikiEntry, WikiNote, WikiRelation};
+use crate::modules::wiki::{EntryFields, NewRelation, WikiEntry, WikiNote, WikiRelation};
 use crate::shared::AppError;
 use std::future::Future;
 
@@ -88,6 +88,29 @@ pub trait WikiRepo: Send + Sync {
     fn insert_relation(
         &self,
         relation: &NewRelation,
+        at: i64,
+    ) -> impl Future<Output = Result<String, AppError>> + Send;
+
+    /// The uid of the book's entry named `name`, removed or not.
+    fn entry_named(
+        &self,
+        novel_id: i64,
+        name: &str,
+    ) -> impl Future<Output = Result<Option<String>, AppError>> + Send;
+
+    /// Rewrites entry `uid` and brings it back if removed.
+    fn update_entry(
+        &self,
+        uid: &str,
+        fields: &EntryFields,
+        at: i64,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// Adds an entry in the book's source language and returns its new uid.
+    fn insert_entry(
+        &self,
+        novel_id: i64,
+        fields: &EntryFields,
         at: i64,
     ) -> impl Future<Output = Result<String, AppError>> + Send;
 }

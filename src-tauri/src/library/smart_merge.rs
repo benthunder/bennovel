@@ -69,11 +69,7 @@ pub struct Applied {
 
 /// The name an entry is written with in the translation.
 pub(crate) fn shown(e: &Entry) -> &str {
-    e.names
-        .get(WIKI_LANG)
-        .map(|n| n.trim())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| e.name.trim())
+    e.shown()
 }
 
 /// A name for comparing: lower case, hyphens and punctuation as spaces, the marks kept

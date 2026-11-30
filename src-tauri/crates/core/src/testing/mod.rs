@@ -9,6 +9,7 @@ mod fake_name_index;
 mod fake_original_files;
 mod fake_replace_rules_repo;
 mod fake_tool;
+mod fake_translation_rewriter;
 mod fake_wiki_repo;
 
 pub use fake_books_repo::FakeBooksRepo;
@@ -19,4 +20,5 @@ pub use fake_name_index::FakeNameIndex;
 pub use fake_original_files::FakeOriginalFiles;
 pub use fake_replace_rules_repo::FakeReplaceRulesRepo;
 pub use fake_tool::FakeTool;
+pub use fake_translation_rewriter::FakeTranslationRewriter;
 pub use fake_wiki_repo::FakeWikiRepo;

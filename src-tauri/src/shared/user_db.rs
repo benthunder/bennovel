@@ -36,8 +36,8 @@ pub async fn open_library(path: &Path) -> Result<DatabaseConnection, AppError> {
 mod tests {
     use super::*;
     use bennovel_infra::entities::{
-        author, chapter, chapter_image, global_wiki, novel, novel_translation, reading_history,
-        rule_list, tombstone, wiki_book, wiki_entry, wiki_note, wiki_relation,
+        ai_book, author, chapter, chapter_image, global_wiki, novel, novel_translation,
+        reading_history, rule_list, tombstone, wiki_book, wiki_entry, wiki_note, wiki_relation,
     };
     use sea_orm::EntityTrait;
 
@@ -53,6 +53,7 @@ mod tests {
     #[tokio::test]
     async fn every_entity_reads_from_a_migrated_library() {
         let db = migrated().await;
+        ai_book::Entity::find().one(&db).await.unwrap();
         author::Entity::find().one(&db).await.unwrap();
         chapter::Entity::find().one(&db).await.unwrap();
         chapter_image::Entity::find().one(&db).await.unwrap();

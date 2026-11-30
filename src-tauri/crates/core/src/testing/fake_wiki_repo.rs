@@ -1,4 +1,6 @@
-use crate::modules::wiki::{NewRelation, WikiEntry, WikiMeta, WikiNote, WikiRelation, WikiRepo};
+use crate::modules::wiki::{
+    EntryFields, NewRelation, WikiEntry, WikiMeta, WikiNote, WikiRelation, WikiRepo,
+};
 use crate::shared::AppError;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -75,6 +77,18 @@ impl FakeWikiRepo {
             f(e);
         }
     }
+}
+
+fn fill(e: &mut WikiEntry, f: &EntryFields, at: i64) {
+    e.kind = f.kind.clone();
+    e.name = f.name.clone();
+    e.names = f.names.clone();
+    e.aliases = f.aliases.clone();
+    e.summaries = f.summaries.clone();
+    e.rank = f.rank;
+    e.meta = f.meta.clone();
+    e.source = f.source.clone();
+    e.updated_at = at;
 }
 
 impl WikiRepo for FakeWikiRepo {
@@ -212,6 +226,51 @@ impl WikiRepo for FakeWikiRepo {
             first_chapter_shown: None,
         };
         relations.push((relation, false));
+        Ok(uid)
+    }
+
+    async fn entry_named(&self, _novel_id: i64, name: &str) -> Result<Option<String>, AppError> {
+        let entries = self.entries.lock().unwrap();
+        Ok(entries
+            .iter()
+            .find(|(e, _)| e.name == name)
+            .map(|(e, _)| e.uid.clone()))
+    }
+
+    async fn update_entry(&self, uid: &str, f: &EntryFields, at: i64) -> Result<(), AppError> {
+        let mut entries = self.entries.lock().unwrap();
+        if let Some((e, removed)) = entries.iter_mut().find(|(e, _)| e.uid == uid) {
+            fill(e, f, at);
+            *removed = false;
+        }
+        Ok(())
+    }
+
+    async fn insert_entry(
+        &self,
+        _novel_id: i64,
+        f: &EntryFields,
+        at: i64,
+    ) -> Result<String, AppError> {
+        let mut entries = self.entries.lock().unwrap();
+        let uid = format!("e{}", entries.len() + 1);
+        let mut e = WikiEntry {
+            uid: uid.clone(),
+            kind: String::new(),
+            name: String::new(),
+            names: BTreeMap::new(),
+            aliases: vec![],
+            blocked: vec![],
+            summaries: BTreeMap::new(),
+            rank: None,
+            meta: WikiMeta::default(),
+            first_chapter: None,
+            first_chapter_shown: None,
+            source: String::new(),
+            updated_at: 0,
+        };
+        fill(&mut e, f, at);
+        entries.push((e, false));
         Ok(uid)
     }
 }
