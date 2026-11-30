@@ -148,6 +148,7 @@ pub fn run() {
             library::commands::ai_chapter_remove,
             library::commands::ai_clear,
             library::commands::ai_chapter_draft,
+            library::commands::ai_translate_passage,
             library::commands::ai_cancel,
             library::commands::ai_resume,
             library::commands::ai_pause,

@@ -1896,6 +1896,192 @@ fn parallel_default() -> usize {
     PARALLEL_DEFAULT
 }
 
+/// What the reader asked to translate right away: the paragraphs it selected, by their
+/// place in the list it shows (`shown`), into `lang` and `style`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PassageRequest {
+    pub novel_id: i64,
+    pub chapter_id: i64,
+    pub lang: String,
+    pub style: String,
+    pub glossary: bool,
+    /// Indexes in the list of paragraphs the reader shows.
+    pub shown: Vec<usize>,
+    /// The reader shows the AI text in `lang` and `style` (else the raw text).
+    pub from_ai: bool,
+}
+
+/// A passage translated: each paragraph with the position of the raw block it
+/// translates, and whether it was written into the chapter's AI text.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Passage {
+    pub positions: Vec<i64>,
+    pub paragraphs: Vec<String>,
+    pub saved: bool,
+}
+
+/// The chapter's original blocks with their positions (the same text `source_text`
+/// gives the translation, so a block's position is the place its translation goes).
+fn raw_blocks(conn: &Connection, chapter_id: i64) -> Result<Vec<(i64, String)>, AiError> {
+    let (lang, content): (String, String) = conn
+        .query_row(
+            "select t.lang, t.content from chapter_translations t
+             join chapters c on c.id = t.chapter_id join novels n on n.id = c.novel_id
+             where t.chapter_id = ?1 and t.source <> 'ai'
+             order by t.lang = n.original_lang desc, t.source = 'original' desc limit 1",
+            [chapter_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AiError::Other("chapter has no text".into()))?;
+    let placed = super::segments::placed(conn, chapter_id, &lang, None)?;
+    if !placed.is_empty() {
+        return Ok(placed);
+    }
+    Ok(super::blocks::paragraphs(&content)
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| (i as i64, p))
+        .collect())
+}
+
+/// Translates the whole paragraphs the reader selected, at once, with the same prompt
+/// a chapter gets (the book's glossary, genre, own instructions, the wiki's names and
+/// the cast they name) and the paragraph before them as context. The original is
+/// always what is sent, even when the reader shows the AI text. When the chapter has
+/// a published AI text in `lang` and `style`, the new paragraphs replace those at
+/// their positions; otherwise nothing is written and the reader only shows them.
+pub fn passage(
+    conn: &Connection,
+    llm: &dyn Chat,
+    req: &PassageRequest,
+) -> Result<Passage, AiError> {
+    check_request(&Request {
+        novel_id: req.novel_id,
+        chapter_id: req.chapter_id,
+        lang: req.lang.clone(),
+        style: req.style.clone(),
+        glossary: req.glossary,
+    })?;
+    let raw = raw_blocks(conn, req.chapter_id)?;
+    // The reader's list → positions: the AI text's rows skip the blocks it has none for.
+    let shown_positions: Vec<i64> = if req.from_ai {
+        super::segments::placed(conn, req.chapter_id, &req.lang, Some(&req.style))?
+            .into_iter()
+            .map(|(at, _)| at)
+            .collect()
+    } else {
+        raw.iter().map(|(at, _)| *at).collect()
+    };
+    let mut positions: Vec<i64> = req
+        .shown
+        .iter()
+        .filter_map(|&k| shown_positions.get(k).copied())
+        .collect();
+    positions.sort_unstable();
+    positions.dedup();
+    // Text blocks only: a picture stays as it is.
+    let picked: Vec<(i64, &str)> = raw
+        .iter()
+        .filter(|(at, p)| {
+            positions.contains(at) && !p.starts_with(IMAGE_MARK) && !p.trim().is_empty()
+        })
+        .map(|(at, p)| (*at, p.as_str()))
+        .collect();
+    if picked.is_empty() {
+        return Err(AiError::Other("nothing to translate".into()));
+    }
+    let paras: Vec<&str> = picked.iter().map(|(_, p)| *p).collect();
+    let text = paras.join("\n\n");
+    let before = raw
+        .iter()
+        .take_while(|(at, _)| *at < picked[0].0)
+        .filter(|(_, p)| !p.starts_with(IMAGE_MARK) && !p.trim().is_empty())
+        .last()
+        .map(|(_, p)| context_of(p));
+
+    let terms = if req.glossary {
+        glossary(conn, req.novel_id, &req.lang)?
+    } else {
+        Vec::new()
+    };
+    let Prefs {
+        genre,
+        instructions,
+    } = prefs(conn, req.novel_id)?;
+    let mut genre_terms = super::genre_terms::load(&genre, &req.lang).without(&terms);
+    genre_terms.near(&text);
+    let cast = super::cast::load(conn, req.novel_id, &text, &req.lang)?;
+    super::wiki::index_names(conn, None, req.novel_id, &req.lang)?;
+    let recall = super::wiki::recall(conn, Some(llm), req.novel_id, &text, &req.lang)?;
+    let base = translate_prompt(AUTO, &req.lang, &req.style, &terms, "")
+        + &book_rules(&genre, &req.lang, &instructions);
+    let prompt = |part: &str| {
+        let mut s = format!(
+            "{base}{}{}{}",
+            genre_terms.prompt(part),
+            recall.prompt(part),
+            cast.prompt(part)
+        );
+        if let Some(c) = &before {
+            s.push_str(&context_prompt(c));
+        }
+        s
+    };
+    // A reply that talks to the user instead of giving the text is asked once more,
+    // as a chapter's part is.
+    let reply = match ask_part(llm, &prompt, &paras)? {
+        r if chatter(split_reply(&r).0, &paras) => {
+            let firm = |t: &str| format!("{}{NO_CHATTER}", prompt(t));
+            let again = ask_part(llm, &firm, &paras)?;
+            if chatter(split_reply(&again).0, &paras) {
+                return Err(AiError::Other(CHATTER_ERROR.into()));
+            }
+            again
+        }
+        r => r,
+    };
+    let body = clean(split_reply(&reply).0);
+    let out = fit(reply_paragraphs(&body, paras.len()), paras.len());
+    let positions: Vec<i64> = picked.iter().map(|(at, _)| *at).collect();
+
+    let published: bool = conn.query_row(
+        "select count(*) > 0 from chapter_translations where chapter_id = ?1 and lang = ?2
+               and style = ?3 and source = 'ai' and state = 'published'",
+        params![req.chapter_id, req.lang, req.style],
+        |r| r.get(0),
+    )?;
+    if published {
+        let tx = conn.unchecked_transaction()?;
+        for (at, p) in positions.iter().zip(&out) {
+            if !p.trim().is_empty() {
+                super::segments::put(
+                    &tx,
+                    req.chapter_id,
+                    &req.lang,
+                    Some(&req.style),
+                    *at as usize,
+                    &[p],
+                )?;
+            }
+        }
+        tx.execute(
+            // Synced like any change to the chapter's text.
+            "update chapter_translations set updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             where chapter_id = ?1 and lang = ?2 and style = ?3 and source = 'ai'",
+            params![req.chapter_id, req.lang, req.style],
+        )?;
+        tx.commit()?;
+    }
+    Ok(Passage {
+        positions,
+        paragraphs: out,
+        saved: published,
+    })
+}
+
 /// Takes the LLM settings and the AI queue out of a copy about to be synced.
 pub fn strip(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -2098,6 +2284,57 @@ pub(crate) mod tests {
         assert!(!vi.contains("{from}") && !vi.contains("{style}"));
         let en = translate_prompt(AUTO, "en", "natural", &[], "");
         assert!(en.contains("Find the language") && en.contains("HARD RULE"));
+    }
+
+    fn passage_req(shown: Vec<usize>, from_ai: bool) -> PassageRequest {
+        PassageRequest {
+            novel_id: 1,
+            chapter_id: 10,
+            lang: "vi".into(),
+            style: "natural".into(),
+            glossary: true,
+            shown,
+            from_ai,
+        }
+    }
+
+    #[test]
+    fn a_selected_passage_is_translated_whole_from_the_original() {
+        let (conn, _) = book("passage");
+        let llm = Fake::new("en");
+        // Read raw: the third block, the paragraph before it as context; nothing is
+        // written while the chapter has no AI text.
+        let p = passage(&conn, &llm, &passage_req(vec![2], false)).unwrap();
+        assert_eq!(p.positions, vec![2]);
+        assert_eq!(p.paragraphs, vec!["[tr] The end."]);
+        assert!(!p.saved);
+        {
+            let calls = llm.calls.lock().unwrap();
+            let (system, user) = calls.last().unwrap();
+            assert_eq!(user, "The end.");
+            assert!(system.contains("Once upon a time.") && system.contains("do not translate"));
+        }
+        assert!(get(&conn, 10, "vi", "natural").unwrap().is_none());
+        // A picture selected with text is left as it is.
+        let p = passage(&conn, &llm, &passage_req(vec![0, 1, 2], false)).unwrap();
+        assert_eq!(p.positions, vec![0, 2]);
+        assert_eq!(
+            p.paragraphs,
+            vec!["[tr] Once upon a time.", "[tr] The end."]
+        );
+        assert!(passage(&conn, &llm, &passage_req(vec![1], false)).is_err());
+
+        // Read in the AI text: its paragraph is replaced where it stands, the original
+        // being what is sent.
+        run(&conn, std::sync::Arc::new(Fake::new("en")), req(10, "vi")).unwrap();
+        super::super::segments::put(&conn, 10, "vi", Some("natural"), 2, &["Cũ."]).unwrap();
+        let p = passage(&conn, &llm, &passage_req(vec![2], true)).unwrap();
+        assert!(p.saved);
+        assert_eq!(llm.calls.lock().unwrap().last().unwrap().1, "The end.");
+        assert_eq!(
+            get(&conn, 10, "vi", "natural").unwrap().unwrap().paragraphs,
+            vec!["[tr] Once upon a time.", "\u{FFFC}pic1", "[tr] The end."]
+        );
     }
 
     #[test]

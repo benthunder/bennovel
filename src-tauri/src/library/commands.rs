@@ -878,6 +878,44 @@ pub async fn ai_clear<R: Runtime>(
     Ok(n)
 }
 
+/// Translates the paragraphs selected in the reader right away (`translate::passage`):
+/// `shown` are their places in the list the reader shows, the raw text's or (`from_ai`)
+/// the AI text's in `lang` and `style`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_translate_passage<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    index: usize,
+    lang: String,
+    style: String,
+    glossary: bool,
+    shown: Vec<usize>,
+    from_ai: bool,
+) -> Result<translate::Passage, AiError> {
+    let path = db_path(&app, &user)?;
+    ai_blocking(move || {
+        let conn = db::open(&path)?;
+        let chapter_id = chapter_id(&conn, novel_id, index)?;
+        let model = llm_for(&conn)?;
+        translate::passage(
+            &conn,
+            &model,
+            &translate::PassageRequest {
+                novel_id,
+                chapter_id,
+                lang,
+                style,
+                glossary,
+                shown,
+                from_ai,
+            },
+        )
+    })
+    .await
+}
+
 /// The AI text of a chapter, if it was made.
 #[tauri::command]
 pub async fn ai_chapter<R: Runtime>(
