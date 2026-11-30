@@ -255,6 +255,7 @@ pub fn auto(conn: &Connection, novel_id: i64) -> rusqlite::Result<bool> {
     Ok(book_state(conn, novel_id)?.0)
 }
 
+#[cfg(test)]
 pub fn set_auto(conn: &Connection, novel_id: i64, auto: bool) -> rusqlite::Result<()> {
     conn.execute(
         "insert into wiki_books (novel_id, auto) values (?1, ?2)
@@ -2594,6 +2595,7 @@ pub fn has_found(found: &[String]) -> bool {
     found.iter().any(|f| AiAnswer::parse(f).is_some())
 }
 
+#[cfg(test)]
 /// The wiki queue's turn (queue.rs): every book whose wiki learns gets the facts kept
 /// for its chapters not read in yet. Returns (book, changes) for each book done; a
 /// book's failure is kept for its wiki screen.
@@ -2778,6 +2780,7 @@ pub fn found_names(
     Ok(out)
 }
 
+#[cfg(test)]
 /// Fills the wiki from the facts kept for the book's chapters not read into it yet,
 /// in reading order, with no request; returns the changes made.
 pub fn learn_kept(conn: &Connection, novel_id: i64) -> rusqlite::Result<usize> {

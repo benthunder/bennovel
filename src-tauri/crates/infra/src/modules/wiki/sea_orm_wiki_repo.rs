@@ -2,14 +2,16 @@ use super::chapter_shown::chapter_shown;
 use super::wiki_entry_row::WikiEntryRow;
 use super::wiki_relation_row::WikiRelationRow;
 use crate::entities::{
-    ai_book, novel, wiki_book, wiki_entry, wiki_merge_skip, wiki_note, wiki_relation,
+    ai_book, chapter, novel, segment, wiki_book, wiki_entry, wiki_merge_skip, wiki_note,
+    wiki_relation,
 };
 use crate::{begin_write, db_err, new_uid};
+use bennovel_core::modules::wiki::noun_rules::heading_paragraph;
 use bennovel_core::modules::wiki::{
     EntryFields, NewRelation, WikiEntry, WikiMeta, WikiNote, WikiRelation, WikiRepo,
 };
 use bennovel_core::shared::AppError;
-use sea_orm::sea_query::{Expr, Query, SelectStatement};
+use sea_orm::sea_query::{Expr, OnConflict, Query, SelectStatement};
 use sea_orm::ActiveValue::Set;
 use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
@@ -347,6 +349,7 @@ impl WikiRepo for SeaOrmWikiRepo {
         &self,
         novel_id: i64,
         f: &EntryFields,
+        first_chapter: Option<i64>,
         at: i64,
     ) -> Result<String, AppError> {
         let uid = new_uid(&self.db).await?;
@@ -354,7 +357,7 @@ impl WikiRepo for SeaOrmWikiRepo {
         row.uid = Set(uid.clone());
         row.novel_id = Set(novel_id);
         row.summary = Set(String::new());
-        row.first_chapter = Set(None);
+        row.first_chapter = Set(first_chapter);
         row.deleted = Set(false);
         row.blocked = Set("[]".into());
         row.lang_source = Set(self.names_lang(novel_id).await?);
@@ -391,6 +394,137 @@ impl WikiRepo for SeaOrmWikiRepo {
             .col_expr(wiki_entry::Column::UpdatedAt, Expr::value(at))
             .filter(wiki_entry::Column::Uid.eq(uid))
             .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn entry_by_name(
+        &self,
+        novel_id: i64,
+        name: &str,
+    ) -> Result<Option<(WikiEntry, bool)>, AppError> {
+        use wiki_entry::Column as C;
+        let name = name.trim();
+        // why: aliases are a JSON text column; LIKE narrows portably, Rust checks exactly.
+        let quoted = serde_json::to_string(name).unwrap_or_default();
+        let src = self.names_lang(novel_id).await?;
+        let rows: Vec<(String, bool, String, String)> = wiki_entry::Entity::find()
+            .select_only()
+            .columns([C::Uid, C::Deleted, C::Name, C::Aliases])
+            .filter(C::NovelId.eq(novel_id))
+            .filter(
+                Condition::any()
+                    .add(C::Name.eq(name))
+                    .add(C::Aliases.like(format!("%{quoted}%"))),
+            )
+            .filter(
+                Condition::any()
+                    .add(C::LangSource.eq(""))
+                    .add(C::LangSource.eq(src)),
+            )
+            .into_tuple()
+            .all(&self.db)
+            .await
+            .map_err(db_err)?;
+        let named = |r: &(String, bool, String, String)| {
+            r.2 == name
+                || serde_json::from_str::<Vec<String>>(&r.3)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|a| a == name)
+        };
+        let best = rows
+            .into_iter()
+            .filter(named)
+            .min_by_key(|r| (r.1, r.2 != name));
+        let Some((uid, removed, _, _)) = best else {
+            return Ok(None);
+        };
+        Ok(self.entry(&uid).await?.map(|(_, e)| (e, removed)))
+    }
+
+    async fn put_note(&self, note: &WikiNote) -> Result<(), AppError> {
+        use wiki_note::Column as C;
+        let row = wiki_note::ActiveModel {
+            entry_uid: Set(note.entry_uid.clone()),
+            lang: Set(note.lang.clone()),
+            chapter: Set(note.chapter),
+            summary: Set(note.summary.clone()),
+        };
+        wiki_note::Entity::insert(row)
+            .on_conflict(
+                OnConflict::columns([C::EntryUid, C::Lang, C::Chapter])
+                    .update_column(C::Summary)
+                    .to_owned(),
+            )
+            .exec_without_returning(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn is_chapter_title(&self, novel_id: i64, name: &str) -> Result<bool, AppError> {
+        use segment::Column as C;
+        let text = serde_json::to_string(&[name.trim()]).unwrap_or_default();
+        let book = Query::select()
+            .column(chapter::Column::Id)
+            .from(chapter::Entity)
+            .and_where(chapter::Column::NovelId.eq(novel_id))
+            .to_owned();
+        let found = segment::Entity::find()
+            .filter(C::Content.eq(text))
+            .filter(C::ChapterId.in_subquery(book))
+            .all(&self.db)
+            .await
+            .map_err(db_err)?;
+        for s in found.into_iter().filter(|s| s.position > 0) {
+            let before = segment::Entity::find()
+                .filter(C::ChapterId.eq(s.chapter_id))
+                .filter(C::Lang.eq(s.lang))
+                .filter(C::Style.eq(s.style))
+                .filter(C::Position.eq(s.position - 1))
+                .one(&self.db)
+                .await
+                .map_err(db_err)?;
+            if before.is_some_and(|p| heading_paragraph(&p.content)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn set_auto(&self, novel_id: i64, auto: bool) -> Result<(), AppError> {
+        let row = wiki_book::ActiveModel {
+            novel_id: Set(novel_id),
+            auto: Set(auto),
+            last_error: Set(None),
+        };
+        wiki_book::Entity::insert(row)
+            .on_conflict(
+                OnConflict::column(wiki_book::Column::NovelId)
+                    .update_column(wiki_book::Column::Auto)
+                    .to_owned(),
+            )
+            .exec_without_returning(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn set_error(&self, novel_id: i64, error: Option<&str>) -> Result<(), AppError> {
+        let row = wiki_book::ActiveModel {
+            novel_id: Set(novel_id),
+            auto: Set(true),
+            last_error: Set(error.map(str::to_string)),
+        };
+        wiki_book::Entity::insert(row)
+            .on_conflict(
+                OnConflict::column(wiki_book::Column::NovelId)
+                    .update_column(wiki_book::Column::LastError)
+                    .to_owned(),
+            )
+            .exec_without_returning(&self.db)
             .await
             .map_err(db_err)?;
         Ok(())
@@ -452,7 +586,8 @@ mod tests {
     use super::*;
     use crate::entities::{chapter, novel};
     use crate::testing::{
-        seed_book, seed_chapters, seed_wiki_entry, seed_wiki_note, seed_wiki_relation, test_db,
+        seed_book, seed_chapters, seed_segment, seed_wiki_entry, seed_wiki_note,
+        seed_wiki_relation, test_db, wiki_entry_row,
     };
     use bennovel_core::modules::wiki::WikiService;
     use bennovel_core::testing::{FakeNameIndex, FakeTranslationRewriter};
@@ -748,5 +883,88 @@ mod tests {
         let skips = wiki_merge_skip::Entity::find().all(&db).await.unwrap();
         assert_eq!(skips.len(), 1);
         assert_eq!(skips[0].uids, "a+b");
+    }
+
+    #[tokio::test]
+    async fn finds_an_entry_by_name_or_alias_live_first() {
+        let db = seeded().await;
+        let repo = SeaOrmWikiRepo::new(db.clone());
+        repo.set_aliases("b", &["Tiểu Mo".into()], &[], 2)
+            .await
+            .unwrap();
+        let (e, removed) = repo.entry_by_name(1, " Tiểu Mo ").await.unwrap().unwrap();
+        assert_eq!((e.uid.as_str(), removed), ("b", false));
+        repo.remove_entries(&["a".into()], 2).await.unwrap();
+        let (e, removed) = repo.entry_by_name(1, "Lin").await.unwrap().unwrap();
+        assert_eq!((e.uid.as_str(), removed), ("a", true));
+        let mut other = wiki_entry_row(1, "d", "Kang", None);
+        other.lang_source = Set("ko".into());
+        wiki_entry::Entity::insert(other)
+            .exec_without_returning(&db)
+            .await
+            .unwrap();
+        // An entry of another source language is not this book's "Lin".
+        assert_eq!(
+            repo.entry_by_name(1, "Lin").await.unwrap().unwrap().0.uid,
+            "a"
+        );
+        assert!(repo.entry_by_name(1, "Tiểu M").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_note_per_chapter_is_replaced() {
+        let repo = SeaOrmWikiRepo::new(seeded().await);
+        let note = WikiNote {
+            entry_uid: "a".into(),
+            lang: "vi".into(),
+            chapter: 4,
+            summary: "oldest".into(),
+        };
+        repo.put_note(&note).await.unwrap();
+        let notes = repo.notes(1).await.unwrap();
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[1].summary, "oldest");
+    }
+
+    #[tokio::test]
+    async fn a_chapter_title_follows_a_heading() {
+        let db = seeded().await;
+        seed_chapters(&db, 1, 1).await;
+        seed_segment(&db, 1, 0, &["Chapter 1"]).await;
+        seed_segment(&db, 1, 1, &["Those Who Return"]).await;
+        seed_segment(&db, 1, 2, &["Lin"]).await;
+        let repo = SeaOrmWikiRepo::new(db);
+        assert!(repo.is_chapter_title(1, "Those Who Return").await.unwrap());
+        assert!(!repo.is_chapter_title(1, "Lin").await.unwrap());
+        assert!(!repo.is_chapter_title(2, "Those Who Return").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_learning_error_and_switch_are_kept_apart() {
+        let repo = SeaOrmWikiRepo::new(seeded().await);
+        repo.set_error(1, Some("boom")).await.unwrap();
+        repo.set_auto(1, false).await.unwrap();
+        assert_eq!(repo.state(1).await.unwrap(), (false, Some("boom".into())));
+        repo.set_auto(1, true).await.unwrap();
+        repo.set_error(1, None).await.unwrap();
+        assert_eq!(repo.state(1).await.unwrap(), (true, None));
+    }
+
+    #[tokio::test]
+    async fn a_new_entry_keeps_its_first_chapter() {
+        let repo = SeaOrmWikiRepo::new(seeded().await);
+        let fields = EntryFields {
+            kind: "place".into(),
+            name: "Thanh Sơn".into(),
+            names: BTreeMap::new(),
+            aliases: vec![],
+            summaries: BTreeMap::new(),
+            rank: None,
+            meta: WikiMeta::default(),
+            source: "ai".into(),
+        };
+        let uid = repo.insert_entry(1, &fields, Some(7), 1).await.unwrap();
+        let (_, e) = repo.entry(&uid).await.unwrap().unwrap();
+        assert_eq!((e.first_chapter, e.source.as_str()), (Some(7), "ai"));
     }
 }

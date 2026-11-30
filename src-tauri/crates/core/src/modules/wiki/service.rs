@@ -1,5 +1,6 @@
 use super::name_rules::{is_blocked, kept_aliases};
-use super::relation_kind::{rel_kind_in, rel_type};
+use super::relate::relate;
+use super::relation_kind::rel_type;
 use super::{
     skip_key, BookWiki, EntryFields, NameIndex, NewRelation, TranslationRewriter, WikiEntry,
     WikiEntryInput, WikiRepo, RAW, WIKI_LANG,
@@ -64,7 +65,7 @@ impl<R: WikiRepo, N: NameIndex, T: TranslationRewriter> WikiService<R, N, T> {
             }
             None => {
                 fields.aliases = kept_aliases(&fields.aliases, &fields.name, &fields.names, &[]);
-                self.repo.insert_entry(novel_id, &fields, now).await?
+                self.repo.insert_entry(novel_id, &fields, None, now).await?
             }
         };
         let (_, saved) = self.existing(&saved_uid).await?;
@@ -183,37 +184,18 @@ impl<R: WikiRepo, N: NameIndex, T: TranslationRewriter> WikiService<R, N, T> {
         }
         self.existing(from_uid).await?;
         self.existing(to_uid).await?;
-        let typed = rel_type(kind).is_some();
-        let words = rel_kind_in(kind, lang);
-        // A free relation is found by its words in any language.
-        let kind = match typed {
-            true => words,
-            false => self
-                .repo
-                .relation_kind_named(from_uid, to_uid, &words)
-                .await?
-                .unwrap_or(words),
-        };
-        let note = note.trim();
-        let now = now_ms();
-        if let Some((uid, _)) = self.repo.relation(from_uid, to_uid, &kind).await? {
-            self.repo.revive_relation(&uid, note, now).await?;
-            return Ok(uid);
-        }
-        let labels = match typed {
-            true => BTreeMap::new(),
-            false => BTreeMap::from([(lang.to_string(), kind.clone())]),
-        };
-        let relation = NewRelation {
+        let ask = NewRelation {
             novel_id,
             from_uid: from_uid.into(),
             to_uid: to_uid.into(),
-            kind,
-            labels,
+            kind: kind.into(),
+            labels: BTreeMap::new(),
             note: note.into(),
             first_chapter: None,
         };
-        self.repo.insert_relation(&relation, now).await
+        relate(&self.repo, ask, lang, true)
+            .await?
+            .ok_or_else(|| invalid("wiki-relation-invalid"))
     }
 
     /// Entries matching `query`: the exact name first, then names containing it.

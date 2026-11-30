@@ -20,7 +20,7 @@
 //!
 //! The wiki has a queue of its own: the translation keeps each chapter's wiki facts and
 //! goes on to the next chapter, while a second task reads the kept facts into the wiki
-//! (wiki.rs `learn_pending`, no LLM request), then sends `wiki-updated`.
+//! (`WikiLearnService::learn_pending`, no LLM request), then sends `wiki-updated`.
 
 use super::db;
 use super::llm::{self, AiError};
@@ -760,12 +760,14 @@ async fn work<R: Runtime>(app: &AppHandle<R>, wake: &Wake) {
 
 /// The wiki queue's turn for a library file: the kept facts into the wiki.
 async fn learn_wiki<R: Runtime>(app: &AppHandle<R>, wake: &Wake) {
-    let db_file = wake.db.clone();
-    let done = tauri::async_runtime::spawn_blocking(move || {
-        Ok::<_, AiError>(super::wiki::learn_pending(&db::open(&db_file)?)?)
-    })
-    .await
-    .unwrap_or_else(|e| Err(AiError::Other(e.to_string())));
+    let done = match crate::shared::open_library(&wake.db).await {
+        Ok(db) => {
+            crate::modules::wiki::learn_service(db)
+                .learn_pending()
+                .await
+        }
+        Err(e) => Err(e),
+    };
     match done {
         Ok(done) => {
             for (novel_id, changes) in done.into_iter().filter(|d| d.1 > 0) {

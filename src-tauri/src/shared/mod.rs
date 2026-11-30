@@ -2,4 +2,4 @@
 
 mod user_db;
 
-pub use user_db::{user_db, user_db_path};
+pub use user_db::{open_library, user_db, user_db_path};

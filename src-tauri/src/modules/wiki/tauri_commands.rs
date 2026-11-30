@@ -1,6 +1,6 @@
 //! Inbound adapter: Tauri commands of a book's wiki that need no AI.
 
-use super::{SqliteNameIndex, SqliteTranslationRewriter};
+use super::{learn_service, SqliteNameIndex, SqliteTranslationRewriter};
 use crate::shared::{user_db, user_db_path};
 use bennovel_core::modules::wiki::{BookWiki, WikiEntry, WikiEntryInput, WikiService};
 use bennovel_core::shared::AppError;
@@ -171,4 +171,17 @@ pub async fn wiki_merge_skip<R: Runtime>(
         .await?
         .skip_merge(novel_id, &uids)
         .await
+}
+
+/// Whether translating this book updates its wiki; turned on, the facts the
+/// translations kept so far go in now. Returns the changes made.
+#[tauri::command]
+pub async fn wiki_set_auto<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    auto: bool,
+) -> Result<usize, AppError> {
+    let db = user_db(&app, &user).await?;
+    learn_service(db).set_auto(novel_id, auto).await
 }

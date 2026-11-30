@@ -1402,25 +1402,3 @@ pub async fn wiki_translate<R: Runtime>(
     })
     .await
 }
-
-/// Whether translating this book updates its wiki; turning it on reads in the facts
-/// the translations kept so far and returns the changes made.
-#[tauri::command]
-pub async fn wiki_set_auto<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    auto: bool,
-) -> Result<usize, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        let conn = db::open(&path)?;
-        wiki::set_auto(&conn, novel_id, auto)?;
-        if !auto {
-            return Ok(0);
-        }
-        // Turned on: what the translations found so far goes in now.
-        Ok(wiki::learn_kept(&conn, novel_id)?)
-    })
-    .await
-}

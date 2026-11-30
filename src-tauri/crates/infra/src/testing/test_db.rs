@@ -1,8 +1,8 @@
 use crate::connect;
 use crate::entities::{
-    ai_book, author, chapter, chapter_image, global_wiki, novel, novel_translation,
-    reading_history, rule_list, tombstone, wiki_book, wiki_entry, wiki_merge_skip, wiki_note,
-    wiki_relation,
+    ai_book, author, chapter, chapter_image, chapter_wiki_fact, global_wiki, novel,
+    novel_translation, reading_history, rule_list, segment, tombstone, wiki_book, wiki_chapter,
+    wiki_entry, wiki_merge_skip, wiki_note, wiki_relation,
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Schema};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,6 +25,9 @@ pub async fn test_db() -> DatabaseConnection {
     create(&db, novel_translation::Entity).await;
     create(&db, chapter::Entity).await;
     create(&db, chapter_image::Entity).await;
+    create(&db, segment::Entity).await;
+    create(&db, chapter_wiki_fact::Entity).await;
+    create(&db, wiki_chapter::Entity).await;
     create(&db, reading_history::Entity).await;
     create(&db, rule_list::Entity).await;
     create(&db, tombstone::Entity).await;
