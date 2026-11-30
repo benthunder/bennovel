@@ -11,7 +11,6 @@ pub mod folder;
 pub mod ocr;
 pub mod queue;
 pub mod segments;
-pub mod smart_merge;
 pub mod sync;
 pub mod wiki;
 

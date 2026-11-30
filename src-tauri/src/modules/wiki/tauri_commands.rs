@@ -1,9 +1,6 @@
 //! Inbound adapter: Tauri commands of a book's wiki.
 
-use super::{
-    learn_service, merge_queue_service, AppMergeService, MergeQueue, SqliteNameIndex,
-    SqliteTranslationRewriter,
-};
+use super::{learn_service, merge_queue_service, AppMergeService, MergeQueue, SqliteNameIndex};
 use crate::shared::{run_ai, user_db, user_db_path, user_llm};
 use bennovel_core::modules::wiki::{
     AllowedMerge, BookWiki, EntryMerge, Ladder, MergeApplied, MergeGroup, MergeGroupPick,
@@ -12,16 +9,18 @@ use bennovel_core::modules::wiki::{
     WikiService, WikiTranslateService,
 };
 use bennovel_core::shared::AppError;
-use bennovel_infra::modules::wiki::{SeaOrmChapterFactsRepo, SeaOrmPassageRepo, SeaOrmWikiRepo};
+use bennovel_infra::modules::wiki::{
+    SeaOrmChapterFactsRepo, SeaOrmPassageRepo, SeaOrmTranslationRewriter, SeaOrmWikiRepo,
+};
 use tauri::{AppHandle, Manager, Runtime};
 
-type AppWikiService = WikiService<SeaOrmWikiRepo, SqliteNameIndex, SqliteTranslationRewriter>;
+type AppWikiService = WikiService<SeaOrmWikiRepo, SqliteNameIndex, SeaOrmTranslationRewriter>;
 
 async fn service<R: Runtime>(app: &AppHandle<R>, user: &str) -> Result<AppWikiService, AppError> {
     let path = user_db_path(app, user)?;
-    let names = SqliteNameIndex::new(path.clone());
-    let rewriter = SqliteTranslationRewriter::new(path);
+    let names = SqliteNameIndex::new(path);
     let db = user_db(app, user).await?;
+    let rewriter = SeaOrmTranslationRewriter::new(db.clone());
     Ok(WikiService::new(SeaOrmWikiRepo::new(db), names, rewriter))
 }
 
@@ -383,7 +382,7 @@ type AppRetranslateService = RetranslateService<
     SeaOrmPassageRepo,
     SeaOrmChapterFactsRepo,
     SqliteNameIndex,
-    SqliteTranslationRewriter,
+    SeaOrmTranslationRewriter,
 >;
 
 async fn retranslate_service<R: Runtime>(
@@ -395,9 +394,9 @@ async fn retranslate_service<R: Runtime>(
     Ok(RetranslateService::new(
         SeaOrmWikiRepo::new(db.clone()),
         SeaOrmPassageRepo::new(db.clone()),
-        SeaOrmChapterFactsRepo::new(db),
-        SqliteNameIndex::new(path.clone()),
-        SqliteTranslationRewriter::new(path),
+        SeaOrmChapterFactsRepo::new(db.clone()),
+        SqliteNameIndex::new(path),
+        SeaOrmTranslationRewriter::new(db),
     ))
 }
 
