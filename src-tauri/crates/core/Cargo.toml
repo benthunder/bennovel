@@ -1,0 +1,19 @@
+[package]
+name = "bennovel-core"
+version = "0.1.0"
+edition = "2021"
+description = "BenNovel domain: services, ports and the ai_kit engine; no Tauri, HTTP or SQL."
+
+[features]
+# Shared fakes for other crates' tests.
+testing = []
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# why: `AiError::Db` lets legacy rusqlite code use `?`; drop once that code is migrated.
+rusqlite = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

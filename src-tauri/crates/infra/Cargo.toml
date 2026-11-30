@@ -1,0 +1,16 @@
+[package]
+name = "bennovel-infra"
+version = "0.1.0"
+edition = "2021"
+description = "BenNovel outbound adapters: SeaORM entities and repositories."
+
+[features]
+# Shared test database and seeds for other crates' tests.
+testing = []
+
+[dependencies]
+bennovel-core = { workspace = true }
+sea-orm = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

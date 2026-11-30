@@ -12,59 +12,61 @@ migrate them when you touch them, don't refactor unrelated code in the same PR.
 - **One main type per file**: each struct/trait (with its `impl`s) gets its own file, named after it
   in `snake_case` (`Flow` → `flow.rs`). `mod.rs` only declares and re-exports.
 
-## 2. Module layout (clean architecture, NestJS-style modules)
-One folder per feature under `src/modules/`. The core of a module (service, ports, dto) knows
-nothing about Tauri, HTTP or SQL; **adapters** at the edge connect it to the outside:
-- **inbound adapters** call the service: Tauri commands today, HTTP (axum) / CLI later.
-- **outbound adapters** implement the module's **ports** (traits): SeaORM repos for the DB,
-  `ai_kit::Chat` for LLMs.
+## 2. Layout: Cargo workspace + clean architecture
+`src-tauri/` is the workspace root (Tauri CLI, CI and Android paths point here). The core and the
+adapters live in crates that any app can reuse; today's app is Tauri, a server (axum) comes later.
 
 ```
-src/
-  lib.rs              # app setup, registers each module's tauri commands
-  shared/             # AppError, db connect, library_file, helpers used by 2+ modules
-  entities/           # SeaORM entities (one file per table)
-  ai_kit/             # one file per type (see §4); `Chat` is the LLM port
-    mod.rs  prompt.rs  tool.rs  agent.rs  step.rs  flow.rs  flow_ctx.rs ...
-    steps/            # agent_step.rs, fn_step.rs, ...
-    testing/          # fakes shared by all tests (see §6)
-  modules/
-    replace_rules/                    # reference module
-      mod.rs                          # declares + re-exports; nothing else
-      dto.rs                          # serde input/output of the use cases
-      service.rs                      # use cases; depends on ports only (generic `R: Port`)
-      ports/replace_rules_repo.rs     # outbound port (trait)
-      adapters/
-        tauri_commands.rs             # inbound: #[tauri::command] only — build service, call it
-        sea_orm_replace_rules_repo.rs # outbound: port implemented with SeaORM
-        (http_routes.rs)              # inbound, when a server needs it
-      flows/                          # AI flows of this module (config only, see §4)
+src-tauri/
+  Cargo.toml            # [workspace] + the Tauri app package
+  crates/
+    core/               # bennovel-core: no tauri, sea_orm, axum
+      src/ai_kit/       # Prompt, Tool, Agent, Step, Flow, FlowCtx, ...; `Chat` = LLM port (§4)
+      src/shared/       # AppError, library_file, now_ms, ...
+      src/modules/<feature>/
+        mod.rs          # declares + re-exports; nothing else
+        dto.rs          # serde input/output of the use cases
+        service.rs      # use cases; depends on ports only (generic `R: Port`)
+        ports/<x>_repo.rs   # outbound ports (traits)
+        flows/          # AI flows of this module (config only, §4)
+      src/testing/      # shared fakes: FakeChat, FakeTool, Fake<X>Repo (feature `testing`)
+    infra/              # bennovel-infra: outbound adapters
+      src/entities/     # SeaORM entities, one file per table
+      src/modules/<feature>/sea_orm_<x>_repo.rs   # ports implemented with SeaORM
+      src/testing/      # test_db() (tables from entities), seed_*() (feature `testing`)
+  src/                  # the Tauri app (bennovel)
+    lib.rs              # app setup, registers commands
+    shared/             # Tauri-only helpers (user_db: AppHandle → migrated DB)
+    modules/<feature>/tauri_commands.rs   # inbound adapters
+    library/, book/     # legacy code, migrated module by module
+  (apps/server/)        # later: axum inbound adapters over the same core + infra
 ```
 
 Rules:
-- Dependencies point inward: `adapters` → `service` → `ports`. The core never imports
-  `tauri`, `axum` or `sea_orm`; only adapters (and `entities/`, `shared/` db helpers) do.
+- Dependencies point inward: app → infra → core. `core` never depends on tauri, sea_orm or axum;
+  only adapters do.
 - Inbound adapters only map request → dto → service call → response. No logic, so a new
   adapter (HTTP, CLI) reuses the same service unchanged.
-- A port is a trait owned by the module that needs it; its async methods return
+- A port is a trait owned by the core module that needs it; its async methods return
   `impl Future<Output = ...> + Send`. Services take ports as generics (`Service<R: Repo>`).
 - Modules talk to each other through the other module's **service**, never its adapters.
-- DTOs are the only types crossing an adapter boundary; entities stay inside outbound adapters.
-- Tauri-only helpers (`shared::user_db`, which needs an `AppHandle`) are used by inbound
-  Tauri adapters only.
+- DTOs are the only types crossing an adapter boundary; entities stay inside infra.
+- Legacy code (`src/library`, `src/book`) may call core services; core never calls legacy.
 
 ## 3. Database — SeaORM
 - ORM: **SeaORM** (`sea-orm`, `sea-orm-migration`). Entities are the models. Supports SQLite (app)
   and Postgres (server) with the same code.
-- All DB access goes through outbound repo adapters using SeaORM entities/`ActiveModel`. No raw SQL strings
+- All DB access goes through infra repo adapters using SeaORM entities/`ActiveModel`; map errors
+  with `.map_err(db_err)` (the core's `AppError` doesn't know SeaORM). No raw SQL strings
   unless SeaORM cannot express it (then use `Statement` inside the adapter, with a short comment why).
-- Schema changes = a new migration in `src-tauri/migration/`. Never edit an applied migration.
+- Schema changes = a new migration in `src-tauri/crates/migration/`. Never edit an applied migration.
   Until the SeaORM baseline migration lands, the schema is still owned by `library/db.rs`
-  (`shared::connect` runs it before opening SeaORM).
+  (the app's `shared::open_library` runs it, then `bennovel_infra::connect`). An app test checks
+  every entity reads from a migrated library.
 - Transactions are opened in the service through a port method; adapters accept `&impl ConnectionTrait`.
 
 ```rust
-// adapters/sea_orm_chapter_repo.rs
+// crates/infra/src/modules/chapters/sea_orm_chapter_repo.rs
 impl ChapterRepo for SeaOrmChapterRepo {
     async fn by_novel(&self, novel_id: i64) -> Result<Vec<Chapter>, AppError> {
         Ok(chapter::Entity::find()
@@ -111,7 +113,7 @@ impl Flow { pub fn run(&self, ctx: &mut FlowCtx) -> Result<(), AppError> { /* lo
 Built-in steps live in `ai_kit` (`AgentStep`, `FnStep`, `ParallelStep`, ...). A feature flow:
 
 ```rust
-// modules/library/flows/translate.rs — config only
+// crates/core/src/modules/translate/flows/translate.rs — config only
 pub fn translate_flow(llm: Arc<dyn Chat>, repo: Arc<WikiRepo>) -> Flow {
     Flow {
         name: "translate_chapter",
@@ -142,23 +144,18 @@ Rules:
 - `// why:` style notes only for non-obvious decisions or workarounds.
 
 ## 6. Tests
-- Every file has its own unit tests **at the bottom of the same file**:
-  ```rust
-  #[cfg(test)]
-  mod tests {
-      use super::*;
-      use crate::ai_kit::testing::{FakeChat, FakeTool, seed_book, test_db};
-      // ...
-  }
-  ```
-- Tests reuse the real base types (`Flow`, `Step`, `Agent`, `Tool`, SeaORM adapters) plus shared fakes
-  from `ai_kit/testing/` (`FakeChat` with scripted replies, `FakeTool`, `test_db()` = a fresh migrated
-  SQLite file, `seed_book()`). Async tests use `#[tokio::test]`. Never re-define a fake inside one test file; add it to `testing/` instead.
-- Fakes implement the same traits as production code, so a trait change breaks the fake at
-  compile time, not silently at runtime.
-- `testing/` is `#[cfg(test)]`-only. Test names describe behavior: `skips_step_when_cached`.
-- No separate test files or `tests/` folder: every test, including end-to-end flow tests, lives in
-  the `mod tests` of the file it covers. `testing/` holds only shared fakes, never tests.
+- Every file has its own unit tests **at the bottom of the same file** (`#[cfg(test)] mod tests`).
+  Async tests use `#[tokio::test]`.
+- Core tests use the real base types (`Flow`, `Agent`, services) plus shared fakes from
+  `bennovel_core::testing` (`FakeChat` with scripted replies, `FakeTool`, in-memory `Fake<X>Repo`).
+- Infra tests use the real SeaORM adapters on `bennovel_infra::testing::test_db()` (a fresh SQLite
+  file with every entity's table) and `seed_*()`, including one test running the core service
+  through the real adapter.
+- Never re-define a fake inside one test file; add it to the crate's `testing/` instead. Fakes
+  implement the same traits as production code, so a trait change breaks them at compile time.
+- `testing/` is compiled only for tests or with feature `testing`, and holds no tests of its own
+  beyond its files' `mod tests`. Test names describe behavior: `skips_step_when_cached`.
+- No `tests/` folders: every test lives in the `mod tests` of the file it covers.
 
 ## 7. Before a PR
-`cargo fmt`, `cargo clippy -- -D warnings`, `cargo test` pass. Keep PRs to one feature/module.
+`cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass. Keep PRs to one feature/module.

@@ -1,0 +1,39 @@
+use crate::connect;
+use crate::entities::{novel, rule_list};
+use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Schema};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// A fresh library file of its own for each call, with every entity's table.
+pub async fn test_db() -> DatabaseConnection {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join("bennovel-infra-tests");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("db-{}-{n}.sqlite3", std::process::id()));
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+    }
+    let db = connect(&path).await.expect("test db");
+    create(&db, novel::Entity).await;
+    create(&db, rule_list::Entity).await;
+    db
+}
+
+async fn create<E: EntityTrait>(db: &DatabaseConnection, entity: E) {
+    let schema = Schema::new(db.get_database_backend());
+    db.execute(&schema.create_table_from_entity(entity))
+        .await
+        .expect("create table");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn each_call_starts_empty() {
+        let db = test_db().await;
+        assert!(novel::Entity::find().all(&db).await.unwrap().is_empty());
+        assert!(rule_list::Entity::find().all(&db).await.unwrap().is_empty());
+    }
+}

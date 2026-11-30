@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-pub use crate::ai_kit::{AiError, Chat};
+pub use bennovel_core::ai_kit::{AiError, Chat};
 
 /// The saved LLM. `provider` is the preset picked in the app ("openai", "custom"…).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

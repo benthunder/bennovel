@@ -712,13 +712,7 @@ const PIECES_VERSION: usize = 26;
 /// are cleaned out by `wiki::drop_common_all`.
 const COMMON_VERSION: usize = 28;
 
-/// Epoch milliseconds now.
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+pub use bennovel_core::shared::now_ms;
 
 /// Schema version this app writes (`PRAGMA user_version` after migrating).
 pub fn schema_version() -> i64 {
@@ -777,8 +771,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
-/// How long a connection waits for another one's write lock.
-pub const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub use bennovel_infra::BUSY_TIMEOUT;
 
 /// One migration at a time in this process: the app opens the library file from many
 /// tasks at once (the queues, the commands), and two of them migrating together left

@@ -1,6 +1,4 @@
-mod ai_kit;
 mod book;
-mod entities;
 mod library;
 mod modules;
 mod opened;
@@ -154,8 +152,8 @@ pub fn run() {
             library::commands::library_save_progress,
             library::commands::library_update,
             library::commands::library_delete,
-            modules::replace_rules::adapters::tauri_commands::replace_rules_get,
-            modules::replace_rules::adapters::tauri_commands::replace_rules_set,
+            modules::replace_rules::tauri_commands::replace_rules_get,
+            modules::replace_rules::tauri_commands::replace_rules_set,
             library::commands::library_backup,
             library::commands::library_restore,
             library::commands::llm_config_get,
