@@ -26,6 +26,39 @@ pub enum Mode {
     Rewrite,
 }
 
+/// What to do with one chapter.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChapterRequest {
+    pub novel_id: i64,
+    pub chapter_id: i64,
+    /// en or vi.
+    pub lang: String,
+    /// literal, natural, literary or casual.
+    pub style: String,
+    /// Keep the book's glossary names.
+    pub glossary: bool,
+}
+
+/// A step of a chapter's translation, as the app shows where a chapter is.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    Detect,
+    Recall,
+    Translate,
+    Rewrite,
+    Save,
+    Learn,
+}
+
+/// Whose memory a text is translated with: the book, the chapter, the target language.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryAt {
+    pub novel_id: i64,
+    pub chapter_id: i64,
+    pub lang: String,
+}
+
 /// A chapter as the reader shows it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

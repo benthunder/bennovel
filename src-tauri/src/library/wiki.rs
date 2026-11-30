@@ -2148,32 +2148,6 @@ pub fn settled_names(
     Ok(out)
 }
 
-/// `text` with every `from` that stands as whole words replaced by `to`.
-pub fn replace_name(text: &str, from: &str, to: &str) -> String {
-    if from.is_empty() || !text.contains(from) {
-        return text.to_string();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(from) {
-        let before = rest[..at]
-            .chars()
-            .next_back()
-            .or_else(|| out.chars().next_back());
-        let after = rest[at + from.len()..].chars().next();
-        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-        out.push_str(&rest[..at]);
-        if word(before) || word(after) {
-            out.push_str(from);
-        } else {
-            out.push_str(to);
-        }
-        rest = &rest[at + from.len()..];
-    }
-    out.push_str(rest);
-    out
-}
-
 /// Keeps what the translation requests found in a chapter, for when the wiki learns.
 pub fn keep_found(
     conn: &Connection,
@@ -3866,14 +3840,6 @@ mod tests {
         assert_eq!(e.names["vi"], "Địa Ma");
         let pairs = settled_names(&conn, novel, &[other.to_string()]).unwrap();
         assert_eq!(pairs, vec![("Quỷ Đất".to_string(), "Địa Ma".to_string())]);
-        assert_eq!(
-            replace_name(
-                "Quỷ đất gầm lên. Quỷ đấtx chưa! (Quỷ đất)",
-                "Quỷ đất",
-                "Địa ma"
-            ),
-            "Địa ma gầm lên. Quỷ đấtx chưa! (Địa ma)"
-        );
         // With the wiki off nothing goes in.
         set_auto(&conn, novel, false).unwrap();
         let more =
