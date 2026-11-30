@@ -1,8 +1,11 @@
 use super::memory_notes::MemoryNotes;
-use crate::library::{db, genre_terms, global_wiki, wiki};
+use crate::library::{db, wiki};
 use crate::modules::cast::cast_service;
+use crate::modules::genre_terms;
+use crate::modules::global_wiki::global_wiki_service;
 use crate::shared::block_on_library;
 use bennovel_core::ai_kit::{AiError, Chat};
+use bennovel_core::modules::global_wiki::GlobalHits;
 use bennovel_core::modules::translate::reply_text::WIKI_MARK;
 use bennovel_core::modules::translate::{BookMemory, MemoryAt};
 use bennovel_core::shared::AppError;
@@ -28,10 +31,12 @@ impl LegacyBookMemory {
         Ok(db::open(&self.db).map_err(AiError::from)?)
     }
 
-    /// The vector search of the global wiki, in the book's source language.
-    fn global(conn: &Connection, at: &MemoryAt, text: &str) -> rusqlite::Result<global_wiki::Hits> {
-        let src = wiki::book_src(conn, at.novel_id)?;
-        global_wiki::hits(conn, text, &src, &at.lang)
+    /// The rows of the global wiki the text names, in the book's source language.
+    fn global(&self, conn: &Connection, at: &MemoryAt, text: &str) -> Result<GlobalHits, AppError> {
+        let src = wiki::book_src(conn, at.novel_id).map_err(AiError::from)?;
+        block_on_library(&self.db, |db| async move {
+            global_wiki_service(db).hits(text, &src, &at.lang).await
+        })
     }
 
     /// The wiki looked up again for a part, with what the text's recall found.
@@ -63,11 +68,11 @@ impl BookMemory for LegacyBookMemory {
         let conn = self.open()?;
         let mut terms = genre_terms::load(genre, &at.lang).without(glossary);
         // Spellings the table has no exact match for, through its vector table.
-        terms.near(text);
+        genre_terms::near(&mut terms, text);
         wiki::index_names(&conn, None, at.novel_id, &at.lang)?;
         let recall =
             wiki::recall(&conn, llm, at.novel_id, text, &at.lang).map_err(AiError::from)?;
-        let global = Self::global(&conn, at, text).map_err(AiError::from)?;
+        let global = self.global(&conn, at, text)?;
         let notes = MemoryNotes {
             genre_terms: terms.without(&global.pairs()),
             global,

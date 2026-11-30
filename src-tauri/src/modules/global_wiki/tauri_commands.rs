@@ -1,5 +1,6 @@
 //! Inbound adapter: Tauri commands of the user's global wiki.
 
+use super::global_wiki_service;
 use crate::shared::user_db;
 use bennovel_core::modules::global_wiki::{GlobalEntry, GlobalInput, GlobalWikiService};
 use bennovel_core::shared::AppError;
@@ -10,8 +11,7 @@ async fn service<R: Runtime>(
     app: &AppHandle<R>,
     user: &str,
 ) -> Result<GlobalWikiService<SeaOrmGlobalWikiRepo>, AppError> {
-    let db = user_db(app, user).await?;
-    Ok(GlobalWikiService::new(SeaOrmGlobalWikiRepo::new(db)))
+    Ok(global_wiki_service(user_db(app, user).await?))
 }
 
 #[tauri::command]

@@ -1,4 +1,4 @@
-use crate::modules::global_wiki::{GlobalEntry, GlobalFields};
+use crate::modules::global_wiki::{GlobalEntry, GlobalFields, GlobalVector};
 use crate::shared::AppError;
 use std::future::Future;
 
@@ -36,6 +36,29 @@ pub trait GlobalWikiRepo: Send + Sync {
 
     /// Marks the row removed.
     fn remove(&self, uid: &str, at: i64) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// (uid, source) of the live rows without a vector made by `model`.
+    fn unvectored(
+        &self,
+        model: &str,
+    ) -> impl Future<Output = Result<Vec<(String, String)>, AppError>> + Send;
+
+    /// Keeps the vector of row `uid`, made by `model`.
+    fn set_vector(
+        &self,
+        uid: &str,
+        vector: &[f32],
+        model: &str,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// The live rows into `lang_dest` with a vector made by `model`, of `lang_source`
+    /// (any source language when None).
+    fn vectored(
+        &self,
+        lang_source: Option<&str>,
+        lang_dest: &str,
+        model: &str,
+    ) -> impl Future<Output = Result<Vec<GlobalVector>, AppError>> + Send;
 }
 
 #[cfg(test)]

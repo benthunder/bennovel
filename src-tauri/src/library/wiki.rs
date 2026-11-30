@@ -50,6 +50,7 @@ pub use bennovel_core::modules::wiki::{
     WikiEntry as Entry, WikiMeta as Meta, WikiRelation as Relation,
 };
 use bennovel_core::shared::head;
+pub(crate) use bennovel_core::shared::name_phrases;
 #[cfg(test)]
 use bennovel_core::shared::parse_object;
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -1264,7 +1265,7 @@ pub fn search(
 
 /* ---------- The vector table of proper nouns ---------- */
 
-/// What the vectors are made with: letter trigrams on the device (`genre_terms::embed`),
+/// What the vectors are made with: letter trigrams on the device (`bennovel_core::shared::embed`),
 /// no embedding model. Rows made another way are made again.
 const VEC_MODEL: &str = "trigram-256-source";
 /// Two names closer than this (cosine distance) may be the same entity…
@@ -1364,7 +1365,7 @@ pub fn index_names(
         .collect::<rusqlite::Result<_>>()?;
     let mut done = 0;
     for (id, text) in todo {
-        let v = super::genre_terms::embed(&text);
+        let v = bennovel_core::shared::embed(&text);
         conn.execute(
             "update wiki_names set embedding = ?2, model = ?3 where id = ?1",
             params![id, to_blob(&v), model],
@@ -1405,7 +1406,7 @@ fn index_relations(conn: &Connection, novel_id: i64) -> rusqlite::Result<usize> 
     for (id, text) in &todo {
         conn.execute(
             "update wiki_relations set embedding = ?2, model = ?3 where id = ?1",
-            params![id, to_blob(&super::genre_terms::embed(text)), VEC_MODEL],
+            params![id, to_blob(&bennovel_core::shared::embed(text)), VEC_MODEL],
         )?;
     }
     Ok(todo.len())
@@ -1419,7 +1420,7 @@ pub fn near_relations(
     query: &str,
     limit: usize,
 ) -> rusqlite::Result<Vec<(String, String, String, String)>> {
-    let v = to_blob(&super::genre_terms::embed(query));
+    let v = to_blob(&bennovel_core::shared::embed(query));
     let mut stmt = conn.prepare(
         "select source, type, dest, extra_info, vec_distance_cosine(embedding, ?2) as d
          from novel_wiki_relation
@@ -1628,36 +1629,6 @@ struct Recalled {
     line: String,
 }
 
-/// Words that start with a capital letter, one to four in a row: what may be a name in
-/// a text in a cased script ("Vương thành", "Lâm Động ca"). Not for Chinese and the like.
-pub(crate) fn name_phrases(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut add = |run: &[&str]| {
-        for n in (1..=run.len().min(4)).rev() {
-            for w in run.windows(n) {
-                let p = w.join(" ");
-                if p.chars().count() >= 2 && !out.contains(&p) {
-                    out.push(p);
-                }
-            }
-        }
-    };
-    for sentence in text.split(|c: char| ".,;:!?…\"“”()[]「」—\n".contains(c)) {
-        let mut run: Vec<&str> = Vec::new();
-        for w in sentence.split_whitespace() {
-            let w = w.trim_matches(|c: char| !c.is_alphanumeric());
-            if w.chars().next().is_some_and(char::is_uppercase) {
-                run.push(w);
-            } else {
-                add(&run);
-                run.clear();
-            }
-        }
-        add(&run);
-    }
-    out
-}
-
 /// Whether `phrase` shares a word with `name`, ignoring case.
 fn shares_word(phrase: &str, name: &str) -> bool {
     let words: Vec<String> = name.split_whitespace().map(str::to_lowercase).collect();
@@ -1692,7 +1663,7 @@ fn near_names(
     }
     let vectors: Vec<Vec<f32>> = phrases
         .iter()
-        .map(|p| super::genre_terms::embed(p))
+        .map(|p| bennovel_core::shared::embed(p))
         .collect();
     let mut stmt = conn.prepare(
         "select raw, translated, kind, entry_uid, vec_distance_cosine(embedding, ?3) as d
@@ -1728,7 +1699,7 @@ fn near_names(
 }
 
 /// A phrase of the text counts as another spelling of an entry's own name when their
-/// letter-trigram vectors (`genre_terms::embed`, marks, case and hyphens dropped) are
+/// letter-trigram vectors (`bennovel_core::shared::embed`, marks, case and hyphens dropped) are
 /// closer than this: the same name, not a near one ("Tuyết Hui" is not "Tuyết Huy").
 const RECALL_NEAR: f64 = 0.12;
 
@@ -1774,7 +1745,7 @@ fn own_near(
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()
         .map(|(raw, uid)| {
-            let v = super::genre_terms::embed(&raw);
+            let v = bennovel_core::shared::embed(&raw);
             (raw, uid, v)
         })
         .collect();
@@ -1785,7 +1756,7 @@ fn own_near(
     };
     let mut out: Vec<(String, String)> = Vec::new();
     for p in phrases {
-        let v = super::genre_terms::embed(&p);
+        let v = bennovel_core::shared::embed(&p);
         let best = own
             .iter()
             .filter(|(raw, _, _)| words(raw) == words(&p))
@@ -3397,18 +3368,6 @@ mod tests {
         // A part only gets the names it writes exactly.
         assert_eq!(r.prompt("Động thiếu ngồi xuống."), "");
         assert_eq!(r.prompt("Không ai cả."), "");
-        assert_eq!(
-            name_phrases("Lâm Động đi vào Vương Thành. Hắn cười."),
-            vec![
-                "Lâm Động",
-                "Lâm",
-                "Động",
-                "Vương Thành",
-                "Vương",
-                "Thành",
-                "Hắn"
-            ]
-        );
     }
 
     #[test]
