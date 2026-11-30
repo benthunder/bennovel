@@ -12,51 +12,69 @@ migrate them when you touch them, don't refactor unrelated code in the same PR.
 - **One main type per file**: each struct/trait (with its `impl`s) gets its own file, named after it
   in `snake_case` (`Flow` → `flow.rs`). `mod.rs` only declares and re-exports.
 
-## 2. Module layout (NestJS-style)
-One folder per feature under `src/modules/`. Each module owns its layers:
+## 2. Module layout (clean architecture, NestJS-style modules)
+One folder per feature under `src/modules/`. The core of a module (service, ports, dto) knows
+nothing about Tauri, HTTP or SQL; **adapters** at the edge connect it to the outside:
+- **inbound adapters** call the service: Tauri commands today, HTTP (axum) / CLI later.
+- **outbound adapters** implement the module's **ports** (traits): SeaORM repos for the DB,
+  `ai_kit::Chat` for LLMs.
 
 ```
 src/
-  lib.rs              # app setup, registers commands from each module
-  shared/             # error, db connection, config, utils used by 2+ modules
-  entities/           # SeaORM entities (generated/maintained, one file per table)
-  ai_kit/             # one file per type (see §4)
-    mod.rs  prompt.rs  tool.rs  agent.rs  step.rs  flow.rs  flow_ctx.rs
-    steps/            # agent_step.rs, fn_step.rs, parallel_step.rs
+  lib.rs              # app setup, registers each module's tauri commands
+  shared/             # AppError, db connect, library_file, helpers used by 2+ modules
+  entities/           # SeaORM entities (one file per table)
+  ai_kit/             # one file per type (see §4); `Chat` is the LLM port
+    mod.rs  prompt.rs  tool.rs  agent.rs  step.rs  flow.rs  flow_ctx.rs ...
+    steps/            # agent_step.rs, fn_step.rs, ...
     testing/          # fakes shared by all tests (see §6)
   modules/
-    library/
-      mod.rs          # pub use; nothing else
-      commands.rs     # "controller": #[tauri::command] only — parse input, call service, map output
-      service.rs      # business logic; no Tauri types, no SQL
-      repo.rs         # DB access via SeaORM only
-      dto.rs          # serde input/output structs for commands
-      flows/          # AI flows of this module (config only, see §4)
+    replace_rules/                    # reference module
+      mod.rs                          # declares + re-exports; nothing else
+      dto.rs                          # serde input/output of the use cases
+      service.rs                      # use cases; depends on ports only (generic `R: Port`)
+      ports/replace_rules_repo.rs     # outbound port (trait)
+      adapters/
+        tauri_commands.rs             # inbound: #[tauri::command] only — build service, call it
+        sea_orm_replace_rules_repo.rs # outbound: port implemented with SeaORM
+        (http_routes.rs)              # inbound, when a server needs it
+      flows/                          # AI flows of this module (config only, see §4)
 ```
 
 Rules:
-- `commands` → `service` → `repo`. Never skip a layer or call upward.
-- Modules talk to each other through the other module's **service**, never its repo.
-- DTOs are the only types crossing the Tauri boundary; entities stay inside repo/service.
+- Dependencies point inward: `adapters` → `service` → `ports`. The core never imports
+  `tauri`, `axum` or `sea_orm`; only adapters (and `entities/`, `shared/` db helpers) do.
+- Inbound adapters only map request → dto → service call → response. No logic, so a new
+  adapter (HTTP, CLI) reuses the same service unchanged.
+- A port is a trait owned by the module that needs it; its async methods return
+  `impl Future<Output = ...> + Send`. Services take ports as generics (`Service<R: Repo>`).
+- Modules talk to each other through the other module's **service**, never its adapters.
+- DTOs are the only types crossing an adapter boundary; entities stay inside outbound adapters.
+- Tauri-only helpers (`shared::user_db`, which needs an `AppHandle`) are used by inbound
+  Tauri adapters only.
 
 ## 3. Database — SeaORM
 - ORM: **SeaORM** (`sea-orm`, `sea-orm-migration`). Entities are the models. Supports SQLite (app)
   and Postgres (server) with the same code.
-- All DB access goes through `repo.rs` using SeaORM entities/`ActiveModel`. No raw SQL strings
-  unless SeaORM cannot express it (then use `Statement` inside the repo, with a short comment why).
+- All DB access goes through outbound repo adapters using SeaORM entities/`ActiveModel`. No raw SQL strings
+  unless SeaORM cannot express it (then use `Statement` inside the adapter, with a short comment why).
 - Schema changes = a new migration in `src-tauri/migration/`. Never edit an applied migration.
-- Transactions are opened in the service (`db.transaction(...)`), repos accept `&impl ConnectionTrait`.
+  Until the SeaORM baseline migration lands, the schema is still owned by `library/db.rs`
+  (`shared::connect` runs it before opening SeaORM).
+- Transactions are opened in the service through a port method; adapters accept `&impl ConnectionTrait`.
 
 ```rust
-// repo.rs
-pub struct ChapterRepo;
-impl ChapterRepo {
-    pub async fn by_novel(db: &impl ConnectionTrait, novel_id: i64) -> Result<Vec<chapter::Model>, AppError> {
+// adapters/sea_orm_chapter_repo.rs
+impl ChapterRepo for SeaOrmChapterRepo {
+    async fn by_novel(&self, novel_id: i64) -> Result<Vec<Chapter>, AppError> {
         Ok(chapter::Entity::find()
             .filter(chapter::Column::NovelId.eq(novel_id))
-            .order_by_asc(chapter::Column::Index)
-            .all(db)
-            .await?)
+            .order_by_asc(chapter::Column::Number)
+            .all(&self.db)
+            .await?
+            .into_iter()
+            .map(Chapter::from)
+            .collect())
     }
 }
 ```
@@ -129,13 +147,13 @@ Rules:
   #[cfg(test)]
   mod tests {
       use super::*;
-      use crate::ai_kit::testing::{FakeChat, FakeTool, test_db};
+      use crate::ai_kit::testing::{FakeChat, FakeTool, seed_book, test_db};
       // ...
   }
   ```
-- Tests reuse the real base types (`Flow`, `Step`, `Agent`, `Tool`, repos) plus shared fakes from
-  `ai_kit/testing/` (`FakeChat` with scripted replies, `FakeTool`, `test_db()` = in-memory SQLite
-  with migrations). Never re-define a fake inside one test file; add it to `testing/` instead.
+- Tests reuse the real base types (`Flow`, `Step`, `Agent`, `Tool`, SeaORM adapters) plus shared fakes
+  from `ai_kit/testing/` (`FakeChat` with scripted replies, `FakeTool`, `test_db()` = a fresh migrated
+  SQLite file, `seed_book()`). Async tests use `#[tokio::test]`. Never re-define a fake inside one test file; add it to `testing/` instead.
 - Fakes implement the same traits as production code, so a trait change breaks the fake at
   compile time, not silently at runtime.
 - `testing/` is `#[cfg(test)]`-only. Test names describe behavior: `skips_step_when_cached`.

@@ -1,0 +1,104 @@
+use crate::ai_kit::{AiError, Chat};
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+/// Scripted LLM: each call takes the next reply (a string, or an assistant message
+/// object) and records what was sent. No replies left is `AiError::Empty`.
+pub struct FakeChat {
+    replies: Mutex<VecDeque<Value>>,
+    calls: Mutex<Vec<Value>>,
+    tools: Mutex<Vec<Value>>,
+}
+
+impl FakeChat {
+    pub fn new(replies: Vec<Value>) -> Self {
+        Self {
+            replies: Mutex::new(replies.into()),
+            calls: Mutex::new(Vec::new()),
+            tools: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// An assistant message calling one tool.
+    pub fn tool_call(name: &str, args: Value) -> Value {
+        json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [{
+                "id": format!("call_{name}"),
+                "type": "function",
+                "function": { "name": name, "arguments": args.to_string() },
+            }],
+        })
+    }
+
+    /// The messages of each call, in order.
+    pub fn calls(&self) -> Vec<Value> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// The tool schemas of each tool call, in order.
+    pub fn tools(&self) -> Vec<Value> {
+        self.tools.lock().unwrap().clone()
+    }
+
+    fn next(&self) -> Result<Value, AiError> {
+        self.replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or(AiError::Empty)
+    }
+}
+
+impl Chat for FakeChat {
+    fn chat(&self, system: &str, user: &str) -> Result<String, AiError> {
+        self.calls.lock().unwrap().push(json!([
+            { "role": "system", "content": system },
+            { "role": "user", "content": user },
+        ]));
+        match self.next()? {
+            Value::String(s) => Ok(s),
+            other => Ok(other["content"].as_str().unwrap_or_default().to_string()),
+        }
+    }
+
+    fn model(&self) -> &str {
+        "fake"
+    }
+
+    fn chat_tools(&self, messages: &[Value], tools: &Value) -> Result<Value, AiError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(Value::from(messages.to_vec()));
+        self.tools.lock().unwrap().push(tools.clone());
+        Ok(match self.next()? {
+            Value::String(s) => json!({ "role": "assistant", "content": s }),
+            other => other,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replies_in_order_then_runs_out() {
+        let llm = FakeChat::new(vec![json!("a"), json!("b")]);
+        assert_eq!(llm.chat("s", "u").unwrap(), "a");
+        assert_eq!(llm.chat("s", "u").unwrap(), "b");
+        assert!(matches!(llm.chat("s", "u"), Err(AiError::Empty)));
+        assert_eq!(llm.calls().len(), 3);
+    }
+
+    #[test]
+    fn tool_call_builds_an_openai_assistant_message() {
+        let msg = FakeChat::tool_call("lookup_term", json!({ "term": "x" }));
+        let function = &msg["tool_calls"][0]["function"];
+        assert_eq!(function["name"], "lookup_term");
+        assert_eq!(function["arguments"], "{\"term\":\"x\"}");
+    }
+}
