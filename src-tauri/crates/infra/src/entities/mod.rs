@@ -2,6 +2,7 @@
 
 pub mod ai_book;
 pub mod ai_book_pref;
+pub mod ai_job;
 pub mod ai_part;
 pub mod author;
 pub mod chapter;

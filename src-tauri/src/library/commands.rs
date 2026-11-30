@@ -688,7 +688,7 @@ pub async fn ai_status<R: Runtime>(
 ) -> Result<AiStatus, AiError> {
     let path = db_path(&app, &user)?;
     let db_file = path.clone();
-    let books = ai_blocking(move || Ok(queue::progress_all(&db::open(&db_file)?)?)).await?;
+    let books = ai_blocking(move || queue::progress_all(&db::open(&db_file)?)).await?;
     Ok(AiStatus {
         books,
         live: queue.live(&path),
@@ -739,7 +739,7 @@ pub async fn ai_clear<R: Runtime>(
 ) -> Result<usize, AiError> {
     let path = db_path(&app, &user)?;
     let db_file = path.clone();
-    let n = ai_blocking(move || Ok(queue::clear(&db::open(&db_file)?, novel_id)?)).await?;
+    let n = ai_blocking(move || queue::clear(&db::open(&db_file)?, novel_id)).await?;
     queue.stop(&path, novel_id);
     Queue::manual_changed(&app, &user);
     Ok(n)
@@ -845,7 +845,7 @@ pub async fn ai_progress<R: Runtime>(
     novel_id: i64,
 ) -> Result<Vec<queue::Progress>, AiError> {
     let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(queue::progress(&db::open(&path)?, novel_id)?)).await
+    ai_blocking(move || queue::progress(&db::open(&path)?, novel_id)).await
 }
 
 /// The chapter the background queue is on right now, and where in the pipeline it is.
@@ -869,7 +869,7 @@ pub async fn ai_cancel<R: Runtime>(
 ) -> Result<usize, AiError> {
     let path = db_path(&app, &user)?;
     let db_file = path.clone();
-    let n = ai_blocking(move || Ok(queue::cancel(&db::open(&db_file)?, novel_id)?)).await?;
+    let n = ai_blocking(move || queue::cancel(&db::open(&db_file)?, novel_id)).await?;
     queue.stop(&path, novel_id);
     Ok(n)
 }
@@ -885,7 +885,7 @@ pub async fn ai_pause<R: Runtime>(
 ) -> Result<usize, AiError> {
     let path = db_path(&app, &user)?;
     let db_file = path.clone();
-    let n = ai_blocking(move || Ok(queue::pause(&db::open(&db_file)?, novel_id)?)).await?;
+    let n = ai_blocking(move || queue::pause(&db::open(&db_file)?, novel_id)).await?;
     Ok(n + queue.stop(&path, novel_id) as usize)
 }
 
@@ -928,7 +928,7 @@ pub async fn ai_resume<R: Runtime>(
 ) -> Result<(), AiError> {
     let path = db_path(&app, &user)?;
     let db_file = path.clone();
-    ai_blocking(move || Ok(queue::recover(&db::open(&db_file)?)?)).await?;
+    ai_blocking(move || queue::recover(&db::open(&db_file)?)).await?;
     let recovered = async {
         let db = crate::shared::open_library(&path).await?;
         crate::modules::wiki::merge_queue_service(db)
