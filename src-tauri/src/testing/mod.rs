@@ -3,8 +3,10 @@
 
 mod test_book;
 mod test_llm;
+mod test_rules;
 mod translate_runs;
 
 pub use test_book::book;
 pub use test_llm::{llm_config, save_llm, saved_llm};
+pub use test_rules::{rules_of, set_rules};
 pub use translate_runs::{passage, passage_req, published, read_texts, req, run, run_with};

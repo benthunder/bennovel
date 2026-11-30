@@ -8,8 +8,8 @@
 //! they show it without being translated again. The user's own replace list
 //! (`rules.rs`) is theirs alone: merging never adds to it.
 
-use super::rules::Rule;
 use super::wiki::WIKI_LANG;
+use bennovel_core::modules::replace_rules::Rule;
 use bennovel_core::shared::replace_words;
 use rusqlite::Connection;
 

@@ -2041,14 +2041,14 @@ pub fn extract_prompt(lang: &str, mark: &str, genre: &str) -> String {
             "\n\nGHI WIKI. {} Sau phần văn bản đã viết, viết một dòng chỉ có {mark}, rồi đúng một đối tượng JSON, không gì khác (giữ nguyên tên khóa và mã tiếng Anh): {}, thêm hai danh sách: {}. Nếu văn bản không có gì đáng ghi, viết {{\"entries\": [], \"relations\": []}}.",
             learn_rules(lang, genre, false),
             json_shape(lang, false),
-            super::cast::shape(lang)
+            bennovel_core::modules::cast::prompts::shape(lang)
         );
     }
     format!(
         "\n\nAlso keep the novel's wiki. {} After the translated text, write a line with only {mark}, then one JSON object and nothing else: {}, with two more lists in it: {}. When the text shows nothing worth keeping, write {{\"entries\": [], \"relations\": []}}.",
         learn_rules(lang, genre, false),
         json_shape(lang, false),
-        super::cast::shape(lang)
+        bennovel_core::modules::cast::prompts::shape(lang)
     )
 }
 
@@ -3889,23 +3889,20 @@ mod tests {
             },
         )
         .unwrap();
-        let rule = |f: &str, r: &str| super::super::rules::Rule {
+        let rule = |f: &str, r: &str| bennovel_core::modules::replace_rules::Rule {
             find: f.into(),
             replace: r.into(),
         };
-        super::super::rules::set(
+        crate::testing::set_rules(
             &conn,
             novel,
             "vi",
             &[rule("Chương 319", "Chương 318"), rule("Mak Hwa", "Mặc Hoa")],
-        )
-        .unwrap();
+        );
         tidy_all(&conn).unwrap();
         assert!(!by_uid_live(&conn, &ch.uid));
         assert_eq!(
-            super::super::rules::get(&conn, novel, "vi")
-                .unwrap()
-                .unwrap(),
+            crate::testing::rules_of(&conn, novel, "vi").unwrap(),
             vec![rule("Chương 319", "Chương 318"), rule("Mak Hwa", "Mặc Hoa")],
             "the user's replace list is theirs: the cleanup leaves it as it is"
         );

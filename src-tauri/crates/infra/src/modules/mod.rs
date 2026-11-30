@@ -1,6 +1,7 @@
 //! Repositories per core module.
 
 pub mod books;
+pub mod cast;
 pub mod global_wiki;
 pub mod llm;
 pub mod replace_rules;

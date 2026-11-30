@@ -574,7 +574,8 @@ mod tests {
 
     #[test]
     fn replace_rules_follow_the_novel_and_the_latest_edit_wins() {
-        use super::super::rules::{self, Rule};
+        use crate::testing::{rules_of, set_rules};
+        use bennovel_core::modules::replace_rules::Rule;
         let r = |f: &str| {
             vec![Rule {
                 find: f.into(),
@@ -585,20 +586,20 @@ mod tests {
         let (mut b, pb) = device("rules-b");
         let book =
             super::super::import(&mut a, BookFormat::Txt, &mut Book, "thu.txt", |_, _| {}).unwrap();
-        rules::set(&a, book, "vi", &r("book")).unwrap();
+        set_rules(&a, book, "vi", &r("book"));
         send(&a, &pa, &mut b, &pb);
         // The book has another id on B; its rules came along by book_key.
         let b_book = super::super::list(&b).unwrap()[0].novel_id;
-        assert_eq!(rules::get(&b, b_book, "vi").unwrap(), Some(r("book")));
+        assert_eq!(rules_of(&b, b_book, "vi"), Some(r("book")));
 
         // A edits, then B empties the list later: B's empty list wins on both.
-        rules::set(&a, book, "vi", &r("a2")).unwrap();
+        set_rules(&a, book, "vi", &r("a2"));
         std::thread::sleep(std::time::Duration::from_millis(3));
-        rules::set(&b, b_book, "vi", &[]).unwrap();
+        set_rules(&b, b_book, "vi", &[]);
         send(&a, &pa, &mut b, &pb);
         send(&b, &pb, &mut a, &pa);
-        assert_eq!(rules::get(&a, book, "vi").unwrap(), Some(vec![]));
-        assert_eq!(rules::get(&b, b_book, "vi").unwrap(), Some(vec![]));
+        assert_eq!(rules_of(&a, book, "vi"), Some(vec![]));
+        assert_eq!(rules_of(&b, b_book, "vi"), Some(vec![]));
 
         // Deleting the book drops its rules on the other device too.
         super::super::delete(&a, book).unwrap();

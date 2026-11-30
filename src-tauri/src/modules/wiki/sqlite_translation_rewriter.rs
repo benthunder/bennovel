@@ -52,8 +52,8 @@ mod tests {
     #[tokio::test]
     async fn a_merge_writes_the_kept_name_into_the_translations_only() {
         use super::super::SqliteNameIndex;
-        use crate::library::{rules, wiki};
-        use crate::testing::book;
+        use crate::library::wiki;
+        use crate::testing::{book, rules_of};
         use bennovel_core::modules::wiki::{MergePick, WikiMergeService};
         use bennovel_infra::modules::wiki::{SeaOrmChapterFactsRepo, SeaOrmWikiRepo};
 
@@ -128,7 +128,7 @@ mod tests {
             .unwrap();
         assert_eq!(title, "Chương 1: Tuyết Huy");
         assert!(at.as_str() > "2020-01-01T00:00:00.000Z");
-        assert_eq!(rules::get(&conn, novel, "vi").unwrap(), None);
+        assert_eq!(rules_of(&conn, novel, "vi"), None);
         assert_eq!(wiki::entries(&conn, novel).unwrap().len(), 1);
     }
 }
