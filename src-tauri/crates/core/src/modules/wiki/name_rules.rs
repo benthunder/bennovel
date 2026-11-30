@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 /// `items` trimmed, without blanks, repeats or `name` itself.
 pub fn clean_list(items: impl IntoIterator<Item = String>, name: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -37,6 +39,31 @@ pub fn is_blocked(blocked: &[String], word: &str) -> bool {
     !w.is_empty() && blocked.iter().any(|b| b.trim().to_lowercase() == w)
 }
 
+/// `aliases` as kept: without the name itself, repeats, words the user unlinked and
+/// pieces of the entry's longer names.
+pub fn kept_aliases(
+    aliases: &[String],
+    name: &str,
+    names: &BTreeMap<String, String>,
+    blocked: &[String],
+) -> Vec<String> {
+    let full: Vec<&str> = std::iter::once(name)
+        .chain(names.values().map(String::as_str))
+        .collect();
+    clean_list(aliases.iter().cloned(), name)
+        .into_iter()
+        .filter(|a| !is_blocked(blocked, a) && !name_piece(a, full.iter().copied()))
+        .collect()
+}
+
+pub fn clean_names(names: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    names
+        .into_iter()
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,6 +79,32 @@ mod tests {
         assert!(name_piece("Myung", ["Goo Jong-myung"]));
         assert!(!name_piece("Jong Myung", ["Goo Jong-myung"]));
         assert!(!name_piece("Lin", ["Lin"]));
+    }
+
+    #[test]
+    fn kept_aliases_drop_blocked_words_and_name_pieces() {
+        let names = BTreeMap::from([("vi".to_string(), "Cố Tông Minh".to_string())]);
+        let got = kept_aliases(
+            &[
+                "Minh".into(),
+                "Tiểu Cố".into(),
+                "Lão Cố".into(),
+                "Gu".into(),
+            ],
+            "Gu",
+            &names,
+            &["lão cố".into()],
+        );
+        assert_eq!(got, vec!["Tiểu Cố"]);
+    }
+
+    #[test]
+    fn clean_names_drop_blanks() {
+        let got = clean_names(BTreeMap::from([
+            (" vi ".to_string(), " Lâm ".to_string()),
+            ("en".to_string(), " ".to_string()),
+        ]));
+        assert_eq!(got, BTreeMap::from([("vi".to_string(), "Lâm".to_string())]));
     }
 
     #[test]

@@ -196,7 +196,7 @@ pub fn run() {
             library::commands::ai_prefs_get,
             library::commands::ai_prefs_set,
             library::commands::wiki_search,
-            library::commands::wiki_save,
+            modules::wiki::tauri_commands::wiki_save,
             modules::global_wiki::tauri_commands::global_wiki_list,
             modules::global_wiki::tauri_commands::global_wiki_save,
             modules::global_wiki::tauri_commands::global_wiki_remove,

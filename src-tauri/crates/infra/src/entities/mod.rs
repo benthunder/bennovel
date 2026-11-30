@@ -1,5 +1,6 @@
 //! SeaORM entities, one file per table.
 
+pub mod ai_book;
 pub mod author;
 pub mod chapter;
 pub mod chapter_image;

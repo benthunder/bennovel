@@ -1,19 +1,20 @@
 //! Inbound adapter: Tauri commands of a book's wiki that need no AI.
 
-use super::SqliteNameIndex;
+use super::{SqliteNameIndex, SqliteTranslationRewriter};
 use crate::shared::{user_db, user_db_path};
-use bennovel_core::modules::wiki::{BookWiki, WikiEntry, WikiService};
+use bennovel_core::modules::wiki::{BookWiki, WikiEntry, WikiEntryInput, WikiService};
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::wiki::SeaOrmWikiRepo;
 use tauri::{AppHandle, Runtime};
 
-async fn service<R: Runtime>(
-    app: &AppHandle<R>,
-    user: &str,
-) -> Result<WikiService<SeaOrmWikiRepo, SqliteNameIndex>, AppError> {
-    let names = SqliteNameIndex::new(user_db_path(app, user)?);
+type AppWikiService = WikiService<SeaOrmWikiRepo, SqliteNameIndex, SqliteTranslationRewriter>;
+
+async fn service<R: Runtime>(app: &AppHandle<R>, user: &str) -> Result<AppWikiService, AppError> {
+    let path = user_db_path(app, user)?;
+    let names = SqliteNameIndex::new(path.clone());
+    let rewriter = SqliteTranslationRewriter::new(path);
     let db = user_db(app, user).await?;
-    Ok(WikiService::new(SeaOrmWikiRepo::new(db), names))
+    Ok(WikiService::new(SeaOrmWikiRepo::new(db), names, rewriter))
 }
 
 /// A book's wiki: entries, relations and its settings.
@@ -107,4 +108,16 @@ pub async fn wiki_relate<R: Runtime>(
         .await?
         .add_relation(novel_id, &from_uid, &to_uid, &kind, &lang, &note)
         .await
+}
+
+/// Adds or edits an entry (the user's from now on); a changed Vietnamese name is
+/// written into the translated chapters too.
+#[tauri::command]
+pub async fn wiki_save<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    entry: WikiEntryInput,
+) -> Result<WikiEntry, AppError> {
+    service(&app, &user).await?.save(novel_id, entry).await
 }

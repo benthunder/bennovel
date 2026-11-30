@@ -46,6 +46,15 @@ impl WikiEntry {
             .map(String::as_str)
             .unwrap_or("")
     }
+
+    /// The name the wiki shows: the Vietnamese one, else the original.
+    pub fn shown(&self) -> &str {
+        self.names
+            .get(WIKI_LANG)
+            .map(|n| n.trim())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| self.name.trim())
+    }
 }
 
 #[cfg(test)]
@@ -71,6 +80,14 @@ mod tests {
             source: "ai".into(),
             updated_at: 0,
         }
+    }
+
+    #[test]
+    fn shown_prefers_the_vietnamese_name() {
+        let mut e = entry(&[]);
+        assert_eq!(e.shown(), "Lin");
+        e.names.insert("vi".into(), " Lâm ".into());
+        assert_eq!(e.shown(), "Lâm");
     }
 
     #[test]

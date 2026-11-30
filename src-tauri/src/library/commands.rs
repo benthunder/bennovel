@@ -1082,20 +1082,6 @@ pub async fn wiki_search<R: Runtime>(
     ai_blocking(move || wiki::search(&db::open(&path)?, novel_id, &query, 50)).await
 }
 
-/// Adds or edits an entry (the user's from now on).
-#[tauri::command]
-pub async fn wiki_save<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    entry: wiki::EntryInput,
-) -> Result<wiki::Entry, AiError> {
-    let path = db_path(&app, &user)?;
-    // A changed Vietnamese name is written into the translated chapters too.
-    ai_blocking(move || Ok(super::smart_merge::save_entry(&db::open(&path)?, novel_id, entry)?.0))
-        .await
-}
-
 /// Writes the wiki's names into the book's translations; returns the paragraphs changed.
 #[tauri::command]
 pub async fn wiki_apply_to_text<R: Runtime>(

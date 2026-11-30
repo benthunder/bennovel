@@ -19,16 +19,22 @@
 //!   language in.
 
 use super::llm::{AiError, Chat};
+pub(crate) use bennovel_core::modules::wiki::entry_kind::kind_of;
+pub use bennovel_core::modules::wiki::entry_kind::KINDS;
+#[cfg(test)]
+use bennovel_core::modules::wiki::name_rules::is_blocked;
 pub(crate) use bennovel_core::modules::wiki::name_rules::{
-    clean_list, is_blocked, name_piece, name_words,
+    clean_list, kept_aliases, name_piece, name_words,
 };
 use bennovel_core::modules::wiki::relation_kind::{english_rel, rel_kind_in};
 pub use bennovel_core::modules::wiki::relation_kind::{rel_type, REL_TYPES, REL_VI_OTHER};
 #[cfg(test)]
 pub use bennovel_core::modules::wiki::BookWiki as Wiki;
+use bennovel_core::modules::wiki::EntryFields;
 pub use bennovel_core::modules::wiki::WIKI_LANG;
 pub use bennovel_core::modules::wiki::{
-    WikiEntry as Entry, WikiMeta as Meta, WikiRelation as Relation, RAW,
+    WikiEntry as Entry, WikiEntryInput as EntryInput, WikiMeta as Meta, WikiRelation as Relation,
+    RAW,
 };
 use bennovel_core::shared::head;
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -36,16 +42,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub const KINDS: &[&str] = &[
-    "character",
-    "place",
-    "faction",
-    "item",
-    "level",
-    "skill",
-    "term",
-    "other",
-];
 /// Text of the entries or relations put in one request of `translate_missing`, in
 /// characters (about 1,500 tokens): the reply is about as long, so both stay well inside
 /// any model's limits however long the descriptions are.
@@ -61,26 +57,6 @@ const CONTEXT_ENTRIES: usize = 40;
 /// Text of a chapter the AI reads to learn from it, in characters.
 const ORIGINAL_CHARS: usize = 12_000;
 const TRANSLATED_CHARS: usize = 6_000;
-/// An entry as the app sends it: a new one without `uid`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EntryInput {
-    #[serde(default)]
-    pub uid: Option<String>,
-    pub kind: String,
-    pub name: String,
-    #[serde(default)]
-    pub names: BTreeMap<String, String>,
-    #[serde(default)]
-    pub aliases: Vec<String>,
-    #[serde(default)]
-    pub summaries: BTreeMap<String, String>,
-    #[serde(default)]
-    pub rank: Option<i64>,
-    #[serde(default)]
-    pub meta: Meta,
-}
-
 const ENTRY_COLS: &str =
     "e.uid, e.kind, e.name, e.names, e.aliases, e.summaries, e.first_chapter, e.source, e.updated_at, e.rank,
      (select c.display_number from chapters c where c.novel_id = e.novel_id and c.number = e.first_chapter),
@@ -397,31 +373,6 @@ pub(crate) fn by_uid(conn: &Connection, uid: &str) -> rusqlite::Result<Option<En
     .optional()
 }
 
-/// `aliases` as kept: without the name itself, repeats, words the user unlinked and
-/// pieces of the entry's longer names.
-fn kept_aliases(
-    aliases: &[String],
-    name: &str,
-    names: &BTreeMap<String, String>,
-    blocked: &[String],
-) -> Vec<String> {
-    let full: Vec<&str> = std::iter::once(name)
-        .chain(names.values().map(String::as_str))
-        .collect();
-    clean_list(aliases.iter().cloned(), name)
-        .into_iter()
-        .filter(|a| !is_blocked(blocked, a) && !name_piece(a, full.iter().copied()))
-        .collect()
-}
-
-fn clean_names(names: BTreeMap<String, String>) -> BTreeMap<String, String> {
-    names
-        .into_iter()
-        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
-        .collect()
-}
-
 /// An entry's fields as written to its row.
 struct Fields<'a> {
     kind: &'a str,
@@ -497,33 +448,22 @@ fn insert_entry(
     Ok(uid)
 }
 
-fn kind_of(kind: &str) -> &'static str {
-    let k = kind.trim().to_ascii_lowercase();
-    KINDS.iter().find(|x| **x == k).copied().unwrap_or("other")
-}
-
 /// Saves an entry the user wrote or edited; it is theirs from now on.
 pub fn save(conn: &Connection, novel_id: i64, input: EntryInput) -> Result<Entry, AiError> {
-    let name = input.name.trim().to_string();
-    if name.is_empty() {
-        return Err(AiError::Other("wiki-name-empty".into()));
-    }
-    let kind = kind_of(&input.kind);
-    let names = clean_names(input.names);
-    let aliases = clean_list(input.aliases, &name);
-    let summaries = clean_names(input.summaries);
-    let meta = input.meta.for_kind(kind);
+    let uid = input.uid.clone();
+    let f = EntryFields::from_user(input).map_err(|e| AiError::Other(e.to_string()))?;
+    let name = f.name.clone();
     let fields = Fields {
-        kind,
-        name: &name,
-        names: &names,
-        aliases: &aliases,
-        summaries: &summaries,
-        rank: input.rank.filter(|_| kind == "level"),
-        meta: &meta,
-        source: "user",
+        kind: &f.kind,
+        name: &f.name,
+        names: &f.names,
+        aliases: &f.aliases,
+        summaries: &f.summaries,
+        rank: f.rank,
+        meta: &f.meta,
+        source: &f.source,
     };
-    let id: Option<i64> = match input.uid.as_deref() {
+    let id: Option<i64> = match uid.as_deref() {
         Some(uid) => Some(
             conn.query_row(
                 "select id from wiki_entries where uid = ?1 and novel_id = ?2",

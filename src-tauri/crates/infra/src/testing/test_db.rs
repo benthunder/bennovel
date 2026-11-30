@@ -1,7 +1,7 @@
 use crate::connect;
 use crate::entities::{
-    author, chapter, chapter_image, global_wiki, novel, novel_translation, reading_history,
-    rule_list, tombstone, wiki_book, wiki_entry, wiki_note, wiki_relation,
+    ai_book, author, chapter, chapter_image, global_wiki, novel, novel_translation,
+    reading_history, rule_list, tombstone, wiki_book, wiki_entry, wiki_note, wiki_relation,
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Schema};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,6 +20,7 @@ pub async fn test_db() -> DatabaseConnection {
     // Parents before children, for the foreign keys.
     create(&db, author::Entity).await;
     create(&db, novel::Entity).await;
+    create(&db, ai_book::Entity).await;
     create(&db, novel_translation::Entity).await;
     create(&db, chapter::Entity).await;
     create(&db, chapter_image::Entity).await;

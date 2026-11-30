@@ -1,9 +1,11 @@
 use super::chapter_shown::chapter_shown;
 use super::wiki_entry_row::WikiEntryRow;
 use super::wiki_relation_row::WikiRelationRow;
-use crate::entities::{wiki_book, wiki_entry, wiki_note, wiki_relation};
+use crate::entities::{ai_book, novel, wiki_book, wiki_entry, wiki_note, wiki_relation};
 use crate::{begin_write, db_err, new_uid};
-use bennovel_core::modules::wiki::{NewRelation, WikiEntry, WikiNote, WikiRelation, WikiRepo};
+use bennovel_core::modules::wiki::{
+    EntryFields, NewRelation, WikiEntry, WikiNote, WikiRelation, WikiRepo,
+};
 use bennovel_core::shared::AppError;
 use sea_orm::sea_query::{Expr, Query, SelectStatement};
 use sea_orm::ActiveValue::Set;
@@ -60,6 +62,24 @@ fn entry_select() -> Select<wiki_entry::Entity> {
             ),
             "first_chapter_shown",
         )
+}
+
+/// The columns a save writes (JSON as text).
+fn written(f: &EntryFields, at: i64) -> wiki_entry::ActiveModel {
+    let text =
+        |v: Result<String, serde_json::Error>, empty: &str| v.unwrap_or_else(|_| empty.into());
+    wiki_entry::ActiveModel {
+        kind: Set(f.kind.clone()),
+        name: Set(f.name.clone()),
+        names: Set(text(serde_json::to_string(&f.names), "{}")),
+        aliases: Set(json(&f.aliases)),
+        summaries: Set(text(serde_json::to_string(&f.summaries), "{}")),
+        rank: Set(f.rank),
+        source: Set(f.source.clone()),
+        updated_at: Set(at),
+        meta: Set(text(serde_json::to_string(&f.meta), "{}")),
+        ..Default::default()
+    }
 }
 
 /// A list as stored in a JSON text column.
@@ -296,9 +316,74 @@ impl WikiRepo for SeaOrmWikiRepo {
             .map_err(db_err)?;
         Ok(uid)
     }
+
+    async fn entry_named(&self, novel_id: i64, name: &str) -> Result<Option<String>, AppError> {
+        wiki_entry::Entity::find()
+            .select_only()
+            .column(wiki_entry::Column::Uid)
+            .filter(wiki_entry::Column::NovelId.eq(novel_id))
+            .filter(wiki_entry::Column::Name.eq(name))
+            .into_tuple()
+            .one(&self.db)
+            .await
+            .map_err(db_err)
+    }
+
+    async fn update_entry(&self, uid: &str, f: &EntryFields, at: i64) -> Result<(), AppError> {
+        let mut row = written(f, at);
+        row.deleted = Set(false);
+        wiki_entry::Entity::update_many()
+            .set(row)
+            .filter(wiki_entry::Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn insert_entry(
+        &self,
+        novel_id: i64,
+        f: &EntryFields,
+        at: i64,
+    ) -> Result<String, AppError> {
+        let uid = new_uid(&self.db).await?;
+        let mut row = written(f, at);
+        row.uid = Set(uid.clone());
+        row.novel_id = Set(novel_id);
+        row.summary = Set(String::new());
+        row.first_chapter = Set(None);
+        row.deleted = Set(false);
+        row.blocked = Set("[]".into());
+        row.lang_source = Set(self.book_lang(novel_id).await?);
+        wiki_entry::Entity::insert(row)
+            .exec_without_returning(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(uid)
+    }
 }
 
 impl SeaOrmWikiRepo {
+    /// The language a book's original names are written in: the one the AI found,
+    /// else the import's; blank for a missing book.
+    async fn book_lang(&self, novel_id: i64) -> Result<String, AppError> {
+        let found = ai_book::Entity::find_by_id(novel_id)
+            .one(&self.db)
+            .await
+            .map_err(db_err)?
+            .map(|a| a.source_lang)
+            .filter(|l| !l.is_empty() && l != "auto");
+        if let Some(lang) = found {
+            return Ok(lang);
+        }
+        let book = novel::Entity::find_by_id(novel_id)
+            .one(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(book.map(|n| n.original_lang).unwrap_or_default())
+    }
+
     /// Every relation from `from` to `to`, removed ones too.
     async fn between(&self, from: &str, to: &str) -> Result<Vec<wiki_relation::Model>, AppError> {
         wiki_relation::Entity::find()
@@ -318,7 +403,7 @@ mod tests {
         seed_book, seed_chapters, seed_wiki_entry, seed_wiki_note, seed_wiki_relation, test_db,
     };
     use bennovel_core::modules::wiki::WikiService;
-    use bennovel_core::testing::FakeNameIndex;
+    use bennovel_core::testing::{FakeNameIndex, FakeTranslationRewriter};
     use sea_orm::ActiveValue::Set;
 
     /// Book 1: entries a (ch 1), b (ch 5), c; relations ab, ac; notes on a. Book 2: entry z.
@@ -433,7 +518,11 @@ mod tests {
     #[tokio::test]
     async fn the_service_reads_a_chapter_view_through_sea_orm() {
         let db = seeded().await;
-        let service = WikiService::new(SeaOrmWikiRepo::new(db.clone()), FakeNameIndex::default());
+        let service = WikiService::new(
+            SeaOrmWikiRepo::new(db.clone()),
+            FakeNameIndex::default(),
+            FakeTranslationRewriter::default(),
+        );
         let w = service.at_chapter(1, 3).await.unwrap();
         assert_eq!(uids(&w.entries, |e| &e.uid), vec!["c", "a"]);
         assert_eq!(uids(&w.relations, |r| &r.uid), vec!["ac"]);
@@ -460,6 +549,7 @@ mod tests {
         let service = WikiService::new(
             SeaOrmWikiRepo::new(seeded().await),
             FakeNameIndex::default(),
+            FakeTranslationRewriter::default(),
         );
         let a = service.unlink("a", "Lin Er").await.unwrap();
         assert!(a.aliases.is_empty());
@@ -474,6 +564,7 @@ mod tests {
         let service = WikiService::new(
             SeaOrmWikiRepo::new(seeded().await),
             FakeNameIndex::default(),
+            FakeTranslationRewriter::default(),
         );
         let uid = service
             .add_relation(1, "b", "c", "cứu mạng", "vi", "n")
@@ -506,5 +597,48 @@ mod tests {
                 .unwrap(),
             "ab"
         );
+    }
+
+    #[tokio::test]
+    async fn the_service_saves_entries_in_the_books_language_through_sea_orm() {
+        let db = seeded().await;
+        let ai = ai_book::ActiveModel {
+            novel_id: Set(1),
+            source_lang: Set("zh".into()),
+        };
+        ai_book::Entity::insert(ai)
+            .exec_without_returning(&db)
+            .await
+            .unwrap();
+        let service = WikiService::new(
+            SeaOrmWikiRepo::new(db.clone()),
+            FakeNameIndex::default(),
+            FakeTranslationRewriter::default(),
+        );
+        let input = |uid: Option<&str>, name: &str| {
+            serde_json::from_value(serde_json::json!({
+                "uid": uid, "kind": "level", "name": name, "rank": 2,
+                "names": {"vi": "Kim Đan"}, "aliases": ["Jindan"]
+            }))
+            .unwrap()
+        };
+        let e = service.save(1, input(None, "金丹")).await.unwrap();
+        assert_eq!(
+            (e.rank, e.aliases.clone()),
+            (Some(2), vec!["Jindan".to_string()])
+        );
+        let row = wiki_entry::Entity::find()
+            .filter(wiki_entry::Column::Uid.eq(&e.uid))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (row.lang_source.as_str(), row.source.as_str()),
+            ("zh", "user")
+        );
+        // Editing the seeded entry "a" keeps its uid and makes it the user's.
+        let a = service.save(1, input(Some("a"), "Lin")).await.unwrap();
+        assert_eq!((a.uid.as_str(), a.kind.as_str()), ("a", "level"));
     }
 }
