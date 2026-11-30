@@ -1,11 +1,11 @@
-//! Inbound adapter: Tauri commands of a book's wiki that need no AI.
+//! Inbound adapter: Tauri commands of a book's wiki.
 
 use super::{learn_service, SqliteNameIndex, SqliteTranslationRewriter};
 use crate::library::merge_queue;
-use crate::shared::{sqlite_err, user_db, user_db_path, with_library};
+use crate::shared::{run_ai, sqlite_err, user_db, user_db_path, user_llm, with_library};
 use bennovel_core::modules::wiki::{
-    AllowedMerge, BookWiki, EntryMerge, MergeApplied, MergeGroupPick, MergePick, MergeSuggestion,
-    RawName, WikiEntry, WikiEntryInput, WikiMergeService, WikiService,
+    AllowedMerge, BookWiki, EntryMerge, MergeApplied, MergeGroup, MergeGroupPick, MergePick,
+    MergeSuggestion, RawName, WikiEntry, WikiEntryInput, WikiMergeService, WikiService,
 };
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::wiki::{SeaOrmChapterFactsRepo, SeaOrmWikiRepo};
@@ -314,4 +314,17 @@ pub async fn wiki_apply_to_text<R: Runtime>(
     novel_id: i64,
 ) -> Result<usize, AppError> {
     merge_service(&app, &user).await?.apply_wiki(novel_id).await
+}
+
+/// The AI's groups for one entry, by the user's LLM.
+#[tauri::command]
+pub async fn wiki_merge_entry_ai<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    uid: String,
+) -> Result<Vec<MergeGroup>, AppError> {
+    let llm = user_llm(user_db_path(&app, &user)?).await?;
+    let service = merge_service(&app, &user).await?;
+    run_ai(async move { service.ai_for_entry(llm, novel_id, &uid).await }).await
 }

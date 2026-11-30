@@ -41,6 +41,24 @@ pub enum AiError {
 }
 
 impl AiError {
+    /// The LLM can't be used now (not set up, refused key, no connection, busy or out
+    /// of credit): queued work waits instead of failing.
+    pub fn pauses(&self) -> bool {
+        matches!(
+            self,
+            AiError::NotSet
+                | AiError::Auth(_)
+                | AiError::Network(_)
+                | AiError::Timeout
+                | AiError::Http(402 | 404 | 429 | 500..=599, _)
+        )
+    }
+
+    /// Worth another try in a while: it pauses, but not for a missing setting or key.
+    pub fn retry_later(&self) -> bool {
+        self.pauses() && !matches!(self, AiError::NotSet | AiError::Auth(_))
+    }
+
     /// A reply cut off at the length limit taken as it is, for callers that make do
     /// with the start of it (as they did before it was told apart).
     pub fn keep_cut(r: Result<String, AiError>) -> Result<String, AiError> {
@@ -71,5 +89,13 @@ mod tests {
     fn keep_cut_keeps_the_start_of_a_cut_reply() {
         let cut = Err(AiError::Truncated("half".into()));
         assert_eq!(AiError::keep_cut(cut).unwrap(), "half");
+    }
+
+    #[test]
+    fn a_busy_server_pauses_and_is_tried_again_but_a_bad_key_is_not() {
+        assert!(AiError::Http(503, String::new()).retry_later());
+        assert!(AiError::Auth(String::new()).pauses());
+        assert!(!AiError::Auth(String::new()).retry_later());
+        assert!(!AiError::Empty.pauses());
     }
 }

@@ -287,7 +287,7 @@ fn ask(rec: &Records, llm: &dyn Chat, uids: &[String]) -> Result<Vec<Answered>, 
 
 /// Errors worth another try in a while (not a missing setting or a refused key).
 fn again(e: &AiError) -> bool {
-    super::queue::pauses(e) && !matches!(e, AiError::NotSet | AiError::Auth(_))
+    e.retry_later()
 }
 
 /// Works through the library file's queued blocks, `PARALLEL` at a time, until none is
