@@ -66,6 +66,13 @@ Reply with JSON only: {{\"raw\": \"...\", \"name\": \"...\", \"kind\": \"...\", 
     )
 }
 
+/// Translating a book's wiki into `lang` (a language's name).
+pub fn wiki_translate_prompt(lang: &str) -> String {
+    format!(
+        "You translate the wiki of a novel into {lang}. For each entry, give its name as a translation of this novel would write it (keep established forms; in Vietnamese, the Sino-Vietnamese reading for a Chinese, Korean or Japanese name, also one an English original romanizes: Seol-Hwi → Tuyết Huy, never the romanization) and its description in {lang}; for each relation, its words in {lang}. Fill only the fields asked for. Reply with only one JSON object and nothing else: {{\"entries\": [{{\"id\": number, \"name\": \"...\", \"summary\": \"...\"}}], \"relations\": [{{\"id\": number, \"label\": \"...\"}}]}}"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +90,17 @@ mod tests {
         let p = merge_prompt(true, "English");
         assert!(p.contains("nguyên tác (English)"));
         assert!(p.ends_with("Chỉ trả về nhóm có mục số [1]; bỏ qua mọi nhóm khác."));
+    }
+
+    #[test]
+    fn the_wiki_prompt_names_the_language_and_has_no_template_braces() {
+        let p = wiki_translate_prompt("English");
+        assert!(p.contains("into English") && p.contains("\"relations\": [{\"id\""));
+        assert!(!p.contains("{{") && !p.contains("}}"));
+    }
+
+    #[test]
+    fn the_retranslate_prompt_has_no_template_braces() {
+        assert!(!retranslate_prompt("English").contains("{{"));
     }
 }

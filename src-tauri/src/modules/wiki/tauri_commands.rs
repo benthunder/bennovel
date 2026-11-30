@@ -8,7 +8,7 @@ use bennovel_core::modules::wiki::{
     AllowedMerge, BookWiki, EntryMerge, Ladder, MergeApplied, MergeGroup, MergeGroupPick,
     MergePick, MergeRun, MergeSuggestion, RawName, RetranslateKeep, RetranslateKept,
     RetranslateProposal, RetranslateService, RetranslateTarget, WikiEntry, WikiEntryInput,
-    WikiMergeService, WikiService,
+    WikiMergeService, WikiService, WikiTranslateService,
 };
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::wiki::{SeaOrmChapterFactsRepo, SeaOrmPassageRepo, SeaOrmWikiRepo};
@@ -439,4 +439,18 @@ pub async fn wiki_retranslate_apply<R: Runtime>(
         .await?
         .apply(novel_id, keep)
         .await
+}
+
+/// Translates what the wiki is missing in `lang` with the user's LLM; returns how many
+/// entries and relations changed.
+#[tauri::command]
+pub async fn wiki_translate<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    lang: String,
+) -> Result<usize, AppError> {
+    let llm = user_llm(user_db_path(&app, &user)?).await?;
+    let service = WikiTranslateService::new(SeaOrmWikiRepo::new(user_db(&app, &user).await?));
+    run_ai(async move { service.translate(llm, novel_id, &lang).await }).await
 }

@@ -13,6 +13,7 @@ mod merge_records;
 pub mod merge_rules;
 mod merge_service;
 pub mod merge_sets;
+mod missing_words;
 pub mod name_rules;
 pub mod noun_rules;
 mod ports;
@@ -25,14 +26,18 @@ mod service;
 mod skip_key;
 pub mod spelling;
 mod store_user_entry;
+mod translate_batches;
+mod translate_section;
+mod translate_service;
 mod vi_names;
 
 pub use dto::{
     AiAnswer, AiEntry, AiRelation, AllowedMerge, BookWiki, EntryFields, EntryMerge, KeptFacts,
     Ladder, MergeAnswer, MergeApplied, MergeBlock, MergeGroup, MergeGroupPick, MergePick,
     MergeReason, MergeRun, MergeSuggestion, NewRelation, Paragraph, Passage, RawName,
-    RetranslateKeep, RetranslateKept, RetranslateProposal, RetranslateTarget, WikiEntry,
-    WikiEntryInput, WikiMeta, WikiNote, WikiRelation, RAW, WIKI_LANG,
+    RetranslateKeep, RetranslateKept, RetranslateProposal, RetranslateTarget, TranslatedEntry,
+    TranslatedRelation, WikiEntry, WikiEntryInput, WikiMeta, WikiNote, WikiRelation,
+    WikiTranslated, RAW, WIKI_LANG,
 };
 pub use found_names::found_names;
 pub use learn_service::WikiLearnService;
@@ -45,4 +50,6 @@ pub use ports::{
 pub use retranslate_service::RetranslateService;
 pub use service::WikiService;
 pub use skip_key::skip_key;
+pub use translate_section::TranslateSection;
+pub use translate_service::WikiTranslateService;
 pub use vi_names::names_in_vi;

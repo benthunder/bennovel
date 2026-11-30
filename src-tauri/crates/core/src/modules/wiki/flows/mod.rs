@@ -4,3 +4,4 @@ pub mod levels_flow;
 pub mod merge_flow;
 pub mod prompts;
 pub mod retranslate_flow;
+pub mod wiki_translate_flow;

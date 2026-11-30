@@ -1068,10 +1068,6 @@ pub async fn ai_resume<R: Runtime>(
     Ok(())
 }
 
-/* ---------- The book wiki (wiki.rs) ---------- */
-
-use super::wiki;
-
 /// A book's genre and the user's own instructions for its prompts.
 #[tauri::command]
 pub async fn ai_prefs_get<R: Runtime>(
@@ -1092,26 +1088,4 @@ pub async fn ai_prefs_set<R: Runtime>(
 ) -> Result<(), AiError> {
     let path = db_path(&app, &user)?;
     ai_blocking(move || Ok(translate::set_prefs(&db::open(&path)?, novel_id, &prefs)?)).await
-}
-
-/// Translates what the wiki is missing in `lang` with the user's LLM; returns how many
-/// entries and relations changed.
-#[tauri::command]
-pub async fn wiki_translate<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    lang: String,
-) -> Result<usize, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        let conn = db::open(&path)?;
-        let model = llm::load(&conn)?
-            .map(llm::OpenAi::new)
-            .ok_or(AiError::NotSet)?;
-        let done = wiki::translate_missing(&conn, &model, novel_id, &lang)?;
-        wiki::only_vi(&conn, novel_id).map_err(|e| AiError::Other(e.to_string()))?;
-        Ok(done)
-    })
-    .await
 }

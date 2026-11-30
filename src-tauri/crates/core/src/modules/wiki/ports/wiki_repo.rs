@@ -1,6 +1,6 @@
 use crate::modules::wiki::{EntryFields, NewRelation, WikiEntry, WikiMeta, WikiNote, WikiRelation};
 use crate::shared::AppError;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 
 /// Outbound port: where book wikis are stored. Removed rows stay, for sync.
@@ -206,6 +206,23 @@ pub trait WikiRepo: Send + Sync {
         novel_id: i64,
         key: &str,
         at: i64,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// Writes an entry's names and descriptions per language; `at` None keeps its time.
+    fn set_entry_words(
+        &self,
+        uid: &str,
+        names: &BTreeMap<String, String>,
+        summaries: &BTreeMap<String, String>,
+        at: Option<i64>,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// Writes a free relation's words per language; `at` None keeps its time.
+    fn set_relation_labels(
+        &self,
+        uid: &str,
+        labels: &BTreeMap<String, String>,
+        at: Option<i64>,
     ) -> impl Future<Output = Result<(), AppError>> + Send;
 }
 
