@@ -43,10 +43,11 @@ pub use bennovel_core::modules::translate::flows::prompts::{
 pub use bennovel_core::modules::translate::langs::{
     check_rewrite, check_target, AUTO, LANGS, STYLES,
 };
+use bennovel_core::modules::translate::parts::{
+    answer_part, run_parts, PartRun, PartStore, PartTools,
+};
 use bennovel_core::modules::translate::reply_text::{
-    chatter, clean, context_of, fit, fnv1a, half_by_size, join_replies, paragraph_blocks,
-    reply_paragraphs, split_paragraphs, split_reply, split_sentences_half, CHATTER_ERROR,
-    IMAGE_MARK, NO_CHATTER, WIKI_MARK,
+    clean, context_of, fit, reply_paragraphs, split_paragraphs, split_reply, IMAGE_MARK, WIKI_MARK,
 };
 use bennovel_core::modules::translate::{
     ChapterVersion, DraftPart, PartCacheRepo, Prefs, SavedText, SourceText, TranslationRepo,
@@ -58,11 +59,10 @@ use bennovel_core::shared::AppError;
 use bennovel_infra::modules::translate::{SeaOrmPartCacheRepo, SeaOrmTranslationRepo};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 /// Text sent to the LLM in one go, in characters.
-const CHUNK_CHARS: usize = 3500;
 /// Called with (parts done, parts in all) as a chapter's parts come back.
 pub type OnProgress = Arc<dyn Fn(usize, usize) + Send + Sync>;
 
@@ -361,18 +361,17 @@ fn write_chapter(f: &mut Flow, llm: &dyn Chat, hooks: &Hooks, mode: Mode) -> Res
     let title = (mode == Mode::Translate && !ff.title.trim().is_empty())
         .then(|| (title_prompt(&ff.req.lang), ff.title.clone()));
     let cache = PartCache::open(&ff.db, &ff.req)?.map(|c| c.with_draft(&ff.title, &ff.paragraphs));
-    let (out, title, found) = run_chunks_with(
-        llm,
-        &system,
-        &extract,
-        Some(&tools),
-        &ff.paragraphs,
+    let run = PartRun {
+        system: &system,
+        extract: &extract,
+        tools: Some(&tools),
         title,
-        hooks.progress.as_deref(),
-        cache.as_ref(),
-        hooks.stop.as_deref(),
-        ff.parallel,
-    )?;
+        progress: hooks.progress.as_deref(),
+        store: cache.as_ref().map(|c| c as &dyn PartStore),
+        stop: hooks.stop.as_deref(),
+        parallel: ff.parallel,
+    };
+    let (out, title, found) = run_parts(llm, &ff.paragraphs, &run)?;
     f.out = out;
     f.found = found;
     f.out_title = match mode {
@@ -475,23 +474,7 @@ fn part_tools<'a>(
     lookup: &'a (dyn Fn(&str) -> String + Sync),
     keep: &'a (dyn Fn(&str) + Sync),
 ) -> PartTools<'a> {
-    part_tools_for(&f.genre, lookup, keep)
-}
-
-/// The tools a chapter's parts, or a passage, are asked with for a book of `genre`.
-fn part_tools_for<'a>(
-    genre: &str,
-    lookup: &'a (dyn Fn(&str) -> String + Sync),
-    keep: &'a (dyn Fn(&str) + Sync),
-) -> PartTools<'a> {
-    PartTools {
-        // The wiki is kept in Vietnamese whatever the translation's language.
-        defs: super::wiki::part_tools(super::wiki::WIKI_LANG),
-        note: super::wiki::tool_prompt(super::wiki::WIKI_LANG, genre),
-        lookup,
-        keep,
-        off: AtomicBool::new(false),
-    }
+    PartTools::new(&f.genre, lookup, keep)
 }
 
 /// The vector search of the user's global wiki for a text of a book (global_wiki.rs),
@@ -599,443 +582,6 @@ fn glossary(
     })
 }
 
-/// A chapter back from the LLM: its paragraphs, the title's reply, the wiki facts.
-type Parts = (Vec<String>, Option<String>, Vec<String>);
-
-/// Sends the text paragraphs in parts of about `CHUNK_CHARS`, `PARALLEL_DEFAULT` at a time,
-/// each with the system prompt `system` makes for it,
-/// and puts the replies back in order; pictures stay where they are. `title` (a
-/// system prompt and the title) is asked alongside the parts. Whatever a part's reply
-/// has after `WIKI_MARK` comes back on its own, one per part. The first error stops
-/// what has not started yet and is returned; so does `stop` (as `AiError::Stopped`).
-/// Replies found in `cache` are not asked again, and each new one goes in it.
-///
-/// Where two parts meet the text must read on as one, so each part after the first
-/// is sent with the end of the part before it (as context, not to translate); a
-/// reply cut off by the model's length limit is asked again in two halves instead
-/// of losing its end; and a reply that put its paragraphs on single lines is split
-/// on those lines, so the parts do not run into each other.
-#[allow(clippy::too_many_arguments)]
-#[cfg(test)]
-fn run_chunks(
-    llm: &dyn Chat,
-    system: &(dyn Fn(&str) -> String + Sync),
-    paragraphs: &[String],
-    title: Option<(String, String)>,
-    progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
-    cache: Option<&PartCache>,
-    stop: Option<&AtomicBool>,
-) -> Result<Parts, AiError> {
-    run_chunks_with(
-        llm,
-        system,
-        "",
-        None,
-        paragraphs,
-        title,
-        progress,
-        cache,
-        stop,
-        PARALLEL_DEFAULT,
-    )
-}
-
-/// `run_chunks` where each part is first asked through `tools` (when given and the
-/// model takes them), and otherwise as text with `extract` added to its prompt, and
-/// `parallel` parts (at least one) go to the LLM at the same time.
-#[allow(clippy::too_many_arguments)]
-fn run_chunks_with(
-    llm: &dyn Chat,
-    system: &(dyn Fn(&str) -> String + Sync),
-    extract: &str,
-    tools: Option<&PartTools>,
-    paragraphs: &[String],
-    title: Option<(String, String)>,
-    progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
-    cache: Option<&PartCache>,
-    stop: Option<&AtomicBool>,
-    parallel: usize,
-) -> Result<Parts, AiError> {
-    // Whole blocks are gathered up to about `CHUNK_CHARS`: a part is the blocks
-    // `start..start + len` of the chapter, and a picture ends the part before it.
-    let mut pieces: Vec<(usize, Vec<&str>)> = Vec::new();
-    let mut chunk: Vec<&str> = Vec::new();
-    let mut size = 0;
-    for (i, p) in paragraphs.iter().enumerate() {
-        let picture = p.starts_with(IMAGE_MARK);
-        let len = p.chars().count();
-        if !chunk.is_empty() && (picture || size + len > CHUNK_CHARS) {
-            pieces.push((i - chunk.len(), std::mem::take(&mut chunk)));
-            size = 0;
-        }
-        if !picture {
-            size += len;
-            chunk.push(p);
-        }
-    }
-    if !chunk.is_empty() {
-        pieces.push((paragraphs.len() - chunk.len(), chunk));
-    }
-
-    // The requests: each text part with the end of the one before it, then the title.
-    let mut before: Option<&str> = None;
-    let mut asks: Vec<Ask> = Vec::new();
-    for (start, paras) in &pieces {
-        asks.push(Ask::Part {
-            start: *start,
-            paras: paras.clone(),
-            context: before.map(context_of),
-        });
-        before = paras.last().copied();
-    }
-    let parts = asks.len();
-    if let Some((prompt, text)) = &title {
-        asks.push(Ask::Title(prompt, text));
-    }
-    let total = asks.len();
-    let replies: Vec<Mutex<Option<String>>> = (0..total).map(|_| Mutex::new(None)).collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let done = std::sync::atomic::AtomicUsize::new(0);
-    let failed: Mutex<Option<AiError>> = Mutex::new(None);
-    // A part's key in the cache; the title's is told apart from the text parts'.
-    let key = |i: usize, text: &str| {
-        let kind = if i < parts { "p" } else { "t" };
-        format!("{kind}:{:016x}:{}", fnv1a(text), text.len())
-    };
-    // The parts kept from an earlier try.
-    let mut kept = 0;
-    if let Some(c) = cache {
-        for (i, ask) in asks.iter().enumerate() {
-            if let Some(reply) = c.get(&key(i, &ask.text()))? {
-                if let Some((start, blocks)) = ask.blocks(&reply) {
-                    c.place(start, &blocks)?;
-                }
-                *replies[i].lock().unwrap() = Some(reply);
-                kept += 1;
-            }
-        }
-    }
-    done.store(kept, Ordering::SeqCst);
-    if let Some(p) = progress {
-        p(kept, total);
-    }
-    std::thread::scope(|s| {
-        for _ in 0..parallel.max(1).min(total) {
-            s.spawn(|| loop {
-                if failed.lock().unwrap().is_some() {
-                    return;
-                }
-                let i = next.fetch_add(1, Ordering::SeqCst);
-                let Some(ask) = asks.get(i) else {
-                    return;
-                };
-                if replies[i].lock().unwrap().is_some() {
-                    continue;
-                }
-                if stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
-                    failed.lock().unwrap().get_or_insert(AiError::Stopped);
-                    return;
-                }
-                let reply = match ask {
-                    Ask::Part { paras, context, .. } => {
-                        let prompt = |text: &str| match context {
-                            Some(c) => format!("{}{}", system(text), context_prompt(c)),
-                            None => system(text),
-                        };
-                        let by_tools = match tools {
-                            Some(t) if !t.off.load(Ordering::SeqCst) => {
-                                ask_part_tools(llm, &prompt, paras, t)
-                            }
-                            _ => Ok(None),
-                        };
-                        let with_extract = |text: &str| format!("{}{extract}", prompt(text));
-                        // Facts that came through `process_wiki` are in the wiki already.
-                        let mut kept = false;
-                        let reply = match by_tools {
-                            Ok(Some(reply)) => {
-                                kept = true;
-                                Ok(reply)
-                            }
-                            Ok(None) => ask_part(llm, &with_extract, paras),
-                            Err(e) => Err(e),
-                        };
-                        // A reply that talks to the user (asks back, comments, asks
-                        // for another text) instead of giving the text is never kept:
-                        // asked once more as text with the rule in front, then failed.
-                        match reply {
-                            Ok(r) if chatter(split_reply(&r).0, paras) => {
-                                kept = false;
-                                let firm =
-                                    |text: &str| format!("{}{NO_CHATTER}", with_extract(text));
-                                match ask_part(llm, &firm, paras) {
-                                    Ok(r) if chatter(split_reply(&r).0, paras) => {
-                                        Err(AiError::Other(CHATTER_ERROR.into()))
-                                    }
-                                    other => other,
-                                }
-                            }
-                            other => other,
-                        }
-                        .inspect(|r| {
-                            // A text answer's facts go in the wiki as soon as it is in.
-                            if let (false, Some(t), (_, Some(facts))) =
-                                (kept, tools, split_reply(r))
-                            {
-                                (t.keep)(facts);
-                            }
-                        })
-                    }
-                    Ask::Title(prompt, text) => AiError::keep_cut(llm.chat(prompt, text)),
-                };
-                match reply {
-                    Ok(reply) => {
-                        if let Some(c) = cache {
-                            // Not kept is only slower next time: the part is asked again.
-                            if let Err(e) = c.put(&key(i, &ask.text()), &reply) {
-                                eprintln!("ai part cache: {e}");
-                            }
-                            // The part's blocks go in the translation where they belong.
-                            if let Some((start, blocks)) = ask.blocks(&reply) {
-                                if let Err(e) = c.place(start, &blocks) {
-                                    eprintln!("ai draft: {e}");
-                                }
-                            }
-                        }
-                        *replies[i].lock().unwrap() = Some(reply);
-                        let n = done.fetch_add(1, Ordering::SeqCst) + 1;
-                        if let Some(p) = progress {
-                            p(n, total);
-                        }
-                    }
-                    Err(e) => {
-                        failed.lock().unwrap().get_or_insert(e);
-                        return;
-                    }
-                }
-            });
-        }
-    });
-    if let Some(e) = failed.into_inner().unwrap() {
-        return Err(e);
-    }
-    let mut replies = replies
-        .into_iter()
-        .map(|r| r.into_inner().unwrap().unwrap_or_default());
-    // Put back by place: pictures stay where they are, each part's blocks go where
-    // the blocks it was made from are.
-    let mut out: Vec<String> = paragraphs
-        .iter()
-        .map(|p| {
-            if p.starts_with(IMAGE_MARK) {
-                p.clone()
-            } else {
-                String::new()
-            }
-        })
-        .collect();
-    let mut found = Vec::new();
-    for (start, paras) in &pieces {
-        let reply = replies.next().unwrap_or_default();
-        let (text, facts) = split_reply(&reply);
-        if let Some(facts) = facts {
-            found.push(facts.to_string());
-        }
-        for (k, block) in fit(reply_paragraphs(&clean(text), paras.len()), paras.len())
-            .into_iter()
-            .enumerate()
-        {
-            out[start + k] = block;
-        }
-    }
-    let title = (total > parts).then(|| replies.next().unwrap_or_default());
-    Ok((out, title, found))
-}
-
-/// One request of `run_chunks`.
-enum Ask<'a> {
-    /// Paragraphs of the chapter (blocks `start..` of it), with the end of the part
-    /// before them.
-    Part {
-        start: usize,
-        paras: Vec<&'a str>,
-        context: Option<String>,
-    },
-    /// The title's system prompt and the title.
-    Title(&'a str, &'a str),
-}
-
-impl Ask<'_> {
-    /// The text it sends, which keys its reply in the part cache.
-    fn text(&self) -> String {
-        match self {
-            Ask::Part { paras, .. } => paras.join("\n\n"),
-            Ask::Title(_, text) => text.to_string(),
-        }
-    }
-
-    /// Where a part's `reply` goes in the chapter: its first block and one paragraph
-    /// per block sent. None for the title.
-    fn blocks(&self, reply: &str) -> Option<(usize, Vec<String>)> {
-        match self {
-            Ask::Part { start, paras, .. } => {
-                let text = clean(split_reply(reply).0);
-                Some((
-                    *start,
-                    fit(reply_paragraphs(&text, paras.len()), paras.len()),
-                ))
-            }
-            Ask::Title(..) => None,
-        }
-    }
-}
-
-/// The reply for `paras`. A reply cut off by the model's length limit is asked again
-/// in two halves (a long paragraph is cut between sentences), and the halves' replies
-/// are put back together.
-/// The tools a translation or rewrite offers each part (wiki.rs `part_tools`).
-pub(crate) struct PartTools<'a> {
-    defs: serde_json::Value,
-    /// Added to the part's prompt: how to answer through the tools, the wiki's rules.
-    note: String,
-    /// The answer to `lookup_wiki` for a name.
-    lookup: &'a (dyn Fn(&str) -> String + Sync),
-    /// Puts a part's wiki facts in the wiki as soon as they come (`process_wiki`).
-    keep: &'a (dyn Fn(&str) + Sync),
-    /// The API or model refused tools: the remaining parts are asked as text.
-    off: AtomicBool,
-}
-
-/// Lookups a part may make before it must hand in its text.
-const MAX_LOOKUPS: usize = 3;
-
-/// A part asked through `tools`: the text from `process_content`, then `WIKI_MARK` and
-/// the facts from `process_wiki` (the reply a text answer gives, so the cache and the
-/// wiki read both alike). `lookup_wiki` is answered and the part asked again, up to
-/// `MAX_LOOKUPS` times. None when the part has to be asked as text instead: the model
-/// answered without the text tool, its arguments were not JSON, or the reply was cut
-/// off (the text way splits the part). A refusal of tools turns them off for the rest.
-fn ask_part_tools(
-    llm: &dyn Chat,
-    prompt: &dyn Fn(&str) -> String,
-    paras: &[&str],
-    tools: &PartTools,
-) -> Result<Option<String>, AiError> {
-    use serde_json::{json, Value};
-    let text = paras.join("\n\n");
-    let mut messages = vec![
-        json!({ "role": "system", "content": format!("{}{}", prompt(&text), tools.note) }),
-        json!({ "role": "user", "content": text }),
-    ];
-    let mut facts: Vec<String> = Vec::new();
-    for round in 0..=MAX_LOOKUPS {
-        let choice = if round < MAX_LOOKUPS {
-            json!("auto")
-        } else {
-            json!({ "type": "function", "function": { "name": super::wiki::PART_TEXT } })
-        };
-        let msg = match llm.chat_tools_with(&messages, &tools.defs, &choice) {
-            Ok(m) => m,
-            Err(AiError::Truncated(_)) => return Ok(None),
-            Err(e) if e.refuses_tools() => {
-                tools.off.store(true, Ordering::SeqCst);
-                return Ok(None);
-            }
-            Err(e) => return Err(e),
-        };
-        let calls: Vec<Value> = msg
-            .get("tool_calls")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        if calls.is_empty() {
-            // Answered in words: that is the text, as a text answer would be.
-            let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
-            return Ok((!content.trim().is_empty()).then(|| content.to_string()));
-        }
-        let mut written: Option<String> = None;
-        let mut answers: Vec<Value> = Vec::new();
-        for call in &calls {
-            let id = call.get("id").and_then(Value::as_str).unwrap_or("");
-            let f = call.get("function");
-            let name = f
-                .and_then(|f| f.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let args: Option<Value> = f
-                .and_then(|f| f.get("arguments"))
-                .and_then(Value::as_str)
-                .and_then(|a| serde_json::from_str(a).ok());
-            let answer = match name {
-                n if n == super::wiki::PART_TEXT => {
-                    let Some(blocks) = args
-                        .as_ref()
-                        .and_then(|a| a.get("paragraphs"))
-                        .and_then(paragraph_blocks)
-                    else {
-                        return Ok(None);
-                    };
-                    written = Some(blocks.join("\n\n"));
-                    "ok".to_string()
-                }
-                n if n == super::wiki::PART_FACTS => {
-                    if let Some(a) = args.filter(Value::is_object) {
-                        // Into the wiki now: the parts sent after this one find it.
-                        (tools.keep)(&a.to_string());
-                        facts.push(a.to_string());
-                    }
-                    "ok".to_string()
-                }
-                n if n == super::wiki::PART_LOOKUP => {
-                    let q = args
-                        .as_ref()
-                        .and_then(|a| a.get("name"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    (tools.lookup)(q)
-                }
-                _ => "unknown tool".to_string(),
-            };
-            answers.push(json!({ "role": "tool", "tool_call_id": id, "content": answer }));
-        }
-        if let Some(written) = written {
-            let mut reply = written;
-            if !facts.is_empty() {
-                reply.push_str(&format!("\n{WIKI_MARK}\n{}", facts.join("\n")));
-            }
-            return Ok(Some(reply));
-        }
-        // Looked up (or only recorded facts): answer every call and ask again.
-        messages.push(msg);
-        messages.extend(answers);
-    }
-    Ok(None)
-}
-
-fn ask_part(
-    llm: &dyn Chat,
-    prompt: &dyn Fn(&str) -> String,
-    paras: &[&str],
-) -> Result<String, AiError> {
-    let text = paras.join("\n\n");
-    match llm.chat(&prompt(&text), &text) {
-        Err(AiError::Truncated(_)) if paras.len() > 1 => {
-            let mid = half_by_size(paras);
-            let a = ask_part(llm, prompt, &paras[..mid])?;
-            let b = ask_part(llm, prompt, &paras[mid..])?;
-            Ok(join_replies(&a, &b, "\n\n"))
-        }
-        Err(AiError::Truncated(partial)) => match split_sentences_half(paras[0]) {
-            Some((x, y)) => {
-                let a = ask_part(llm, prompt, &[x])?;
-                let b = ask_part(llm, prompt, &[y])?;
-                Ok(join_replies(&a, &b, " "))
-            }
-            None => Err(AiError::Truncated(partial)),
-        },
-        r => r,
-    }
-}
-
 /// The replies kept for one chapter's parts (`ai_parts`), and its draft as the parts
 /// come back, in the library file (core repos).
 struct PartCache {
@@ -1080,6 +626,17 @@ impl PartCache {
         self
     }
 
+    /// The chapter is saved: its parts are not needed any more.
+    fn clear(conn: &Connection, req: &Request) -> Result<(), AiError> {
+        let at = version_of(req);
+        Ok(crate::shared::block_on_library(
+            file_of(conn),
+            |db| async move { SeaOrmPartCacheRepo::new(db).clear_parts(&at).await },
+        )?)
+    }
+}
+
+impl PartStore for PartCache {
     /// Writes `blocks` as the translation's segments at positions `start..`, the
     /// positions of the raw segments they translate. The row is a draft until the
     /// save node publishes it; one already published (a chapter translated again) is
@@ -1117,15 +674,6 @@ impl PartCache {
                     .put_part(&self.at, part, reply, now_ms())
                     .await
             },
-        )?)
-    }
-
-    /// The chapter is saved: its parts are not needed any more.
-    fn clear(conn: &Connection, req: &Request) -> Result<(), AiError> {
-        let at = version_of(req);
-        Ok(crate::shared::block_on_library(
-            file_of(conn),
-            |db| async move { SeaOrmPartCacheRepo::new(db).clear_parts(&at).await },
         )?)
     }
 }
@@ -1413,29 +961,11 @@ fn translate_passage(f: &mut PassageFlow, llm: &dyn Chat) -> Result<(), AiError>
     let (db, novel_id, chapter_id, lang) = (&f.db, f.req.novel_id, f.req.chapter_id, &f.req.lang);
     let lookup = |q: &str| lookup_in(db, novel_id, lang, llm, q);
     let keep = |facts: &str| keep_in(db, novel_id, chapter_id, lang, facts);
-    let tools = part_tools_for(&f.genre, &lookup, &keep);
+    let tools = PartTools::new(&f.genre, &lookup, &keep);
     let extract = super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &f.genre);
-    let with_extract = |t: &str| format!("{}{extract}", prompt(t));
     let paras: Vec<&str> = f.paras.iter().map(String::as_str).collect();
-    let (reply, kept) = match ask_part_tools(llm, &prompt, &paras, &tools)? {
-        Some(r) => (r, true),
-        None => (ask_part(llm, &with_extract, &paras)?, false),
-    };
-    let (reply, kept) = if chatter(split_reply(&reply).0, &paras) {
-        let firm = |t: &str| format!("{}{NO_CHATTER}", with_extract(t));
-        let again = ask_part(llm, &firm, &paras)?;
-        if chatter(split_reply(&again).0, &paras) {
-            return Err(AiError::Other(CHATTER_ERROR.into()));
-        }
-        (again, false)
-    } else {
-        (reply, kept)
-    };
-    let (body, facts) = split_reply(&reply);
-    // A text answer's facts go in the wiki now; the tools' are there already.
-    if let (false, Some(facts)) = (kept, facts) {
-        keep(facts);
-    }
+    let reply = answer_part(llm, &prompt, &extract, &paras, Some(&tools))?;
+    let (body, _) = split_reply(&reply);
     let body = clean(body);
     f.out = fit(reply_paragraphs(&body, paras.len()), paras.len());
     Ok(())
@@ -1473,6 +1003,61 @@ pub(crate) mod tests {
     use super::*;
     use bennovel_core::modules::translate::{TranslationRepo, Version};
     use bennovel_infra::modules::translate::SeaOrmTranslationRepo;
+
+    use bennovel_core::modules::translate::parts::{Parts, CHUNK_CHARS};
+    use bennovel_core::modules::wiki::flows::learn_prompts::{PART_FACTS, PART_LOOKUP, PART_TEXT};
+    use std::sync::atomic::Ordering;
+
+    /// `run_parts` with the parts asked as text, `PARALLEL_DEFAULT` at a time.
+    fn run_chunks(
+        llm: &dyn Chat,
+        system: &(dyn Fn(&str) -> String + Sync),
+        paragraphs: &[String],
+        title: Option<(String, String)>,
+        progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
+        store: Option<&dyn PartStore>,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Parts, AiError> {
+        run_chunks_with(
+            llm,
+            system,
+            "",
+            None,
+            paragraphs,
+            title,
+            progress,
+            store,
+            stop,
+            PARALLEL_DEFAULT,
+        )
+    }
+
+    /// `run_parts` with every option given.
+    #[allow(clippy::too_many_arguments)]
+    fn run_chunks_with(
+        llm: &dyn Chat,
+        system: &(dyn Fn(&str) -> String + Sync),
+        extract: &str,
+        tools: Option<&PartTools>,
+        paragraphs: &[String],
+        title: Option<(String, String)>,
+        progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
+        store: Option<&dyn PartStore>,
+        stop: Option<&AtomicBool>,
+        parallel: usize,
+    ) -> Result<Parts, AiError> {
+        let run = PartRun {
+            system,
+            extract,
+            tools,
+            title,
+            progress,
+            store,
+            stop,
+            parallel,
+        };
+        run_parts(llm, paragraphs, &run)
+    }
 
     /// What the core translation repo reads from the library file `conn` is on.
     fn from_core<T: Send, Fut: std::future::Future<Output = Result<T, AppError>>>(
@@ -2308,13 +1893,7 @@ pub(crate) mod tests {
     }
 
     fn tools_with<'a>(lookup: &'a (dyn Fn(&str) -> String + Sync)) -> PartTools<'a> {
-        PartTools {
-            defs: super::super::wiki::part_tools("vi"),
-            note: super::super::wiki::tool_prompt("vi", ""),
-            lookup,
-            keep: &|_| {},
-            off: AtomicBool::new(false),
-        }
+        PartTools::new("", lookup, &|_| {})
     }
 
     #[test]
@@ -2522,16 +2101,16 @@ pub(crate) mod tests {
         let llm = std::sync::Arc::new(Tooly::new(vec![
             calls(vec![call(
                 "c1",
-                super::super::wiki::PART_LOOKUP,
+                PART_LOOKUP,
                 serde_json::json!({ "name": "Seol-Hwi" }),
             )]),
             calls(vec![
                 call(
                     "c2",
-                    super::super::wiki::PART_TEXT,
+                    PART_TEXT,
                     serde_json::json!({ "paragraphs": ["Hết."] }),
                 ),
-                call("c3", super::super::wiki::PART_FACTS, facts),
+                call("c3", PART_FACTS, facts),
             ]),
         ]));
         let p = passage(&conn, llm.clone(), &passage_req(vec![2], false)).unwrap();
