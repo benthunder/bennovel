@@ -8,20 +8,13 @@
 //! they show it without being translated again. The user's own replace list
 //! (`rules.rs`) is theirs alone: merging never adds to it.
 
-use super::llm::AiError;
 use super::rules::Rule;
-use super::wiki::{self, Entry, WIKI_LANG};
-pub(crate) use bennovel_core::modules::wiki::merge_rules::{key, rule_ok, safe_find};
-pub use bennovel_core::modules::wiki::{merge_sets, EntryMerge};
+use super::wiki::WIKI_LANG;
 use bennovel_core::shared::replace_words;
 use rusqlite::Connection;
 
 /// The name an entry is written with in the translation.
 pub use bennovel_core::modules::wiki::skip_key;
-
-pub(crate) fn shown(e: &Entry) -> &str {
-    e.shown()
-}
 
 /// The book's live entries that look like one, for the user to review.
 #[cfg(test)]
@@ -29,8 +22,11 @@ pub fn suggest(
     conn: &Connection,
     novel_id: i64,
 ) -> rusqlite::Result<Vec<bennovel_core::modules::wiki::MergeSuggestion>> {
-    let all = wiki::entries(conn, novel_id)?;
-    Ok(merge_sets::suggest(&all, &skipped(conn, novel_id)?))
+    let all = super::wiki::entries(conn, novel_id)?;
+    Ok(bennovel_core::modules::wiki::merge_sets::suggest(
+        &all,
+        &skipped(conn, novel_id)?,
+    ))
 }
 
 #[cfg(test)]
@@ -56,18 +52,6 @@ pub fn skipped(
     let mut stmt = conn.prepare("select uids from wiki_merge_skips where novel_id = ?1")?;
     let rows = stmt.query_map([novel_id], |r| r.get(0))?;
     rows.collect()
-}
-
-/// What smart merge finds for entry `uid` (`merge_sets::for_entry`).
-pub fn for_entry(conn: &Connection, novel_id: i64, uid: &str) -> rusqlite::Result<EntryMerge> {
-    let all = wiki::entries(conn, novel_id)?;
-    let found = wiki::found_names(conn, novel_id, WIKI_LANG)?;
-    Ok(merge_sets::for_entry(
-        &all,
-        &skipped(conn, novel_id)?,
-        &found,
-        uid,
-    ))
 }
 
 /// Writes the kept name into the book's Vietnamese translations where the merged names
@@ -162,52 +146,11 @@ pub fn rewrite(conn: &Connection, novel_id: i64, new: &[Rule]) -> rusqlite::Resu
     Ok(changed)
 }
 
-/// Saves an entry the user edited; when its Vietnamese name changed, the old name is
-/// written over with the new one in the translated chapters too (`rewrite`), and the
-/// names table the translation reads follows. Returns the entry and the paragraphs changed.
-pub fn save_entry(
-    conn: &Connection,
-    novel_id: i64,
-    input: wiki::EntryInput,
-) -> Result<(Entry, usize), AiError> {
-    let before = match input.uid.as_deref() {
-        Some(uid) => wiki::entries(conn, novel_id)?
-            .into_iter()
-            .find(|e| e.uid == uid),
-        None => None,
-    };
-    let saved = wiki::save(conn, novel_id, input)?;
-    let mut changed = 0;
-    if let Some(old) = before {
-        let (from, to) = (
-            shown(&old).trim().to_string(),
-            shown(&saved).trim().to_string(),
-        );
-        if !from.is_empty()
-            && !to.is_empty()
-            && from != to
-            && from.chars().count() >= 2
-            && !to.contains(&from)
-        {
-            changed = rewrite(
-                conn,
-                novel_id,
-                &[Rule {
-                    find: from,
-                    replace: to,
-                }],
-            )?;
-        }
-    }
-    wiki::index_names(conn, None, novel_id, WIKI_LANG)?;
-    Ok((saved, changed))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::library::translate::tests::book;
-    use crate::library::wiki::EntryInput;
+    use crate::library::wiki::{self, EntryInput};
     use std::collections::BTreeMap;
 
     fn add(conn: &Connection, novel: i64, kind: &str, raw: &str, vi: &str) -> String {
@@ -246,52 +189,6 @@ mod tests {
         skip(&conn, novel, &[b.clone(), a.clone()]).unwrap();
         skip(&conn, novel, &[a.clone(), b.clone()]).unwrap();
         assert!(suggest(&conn, novel).unwrap().is_empty());
-        assert!(for_entry(&conn, novel, &a).unwrap().pairs.is_empty());
         assert_eq!(skipped(&conn, novel).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn an_edited_name_is_written_into_the_translations() {
-        let (conn, novel) = book("smart-merge-edit");
-        let a = add(&conn, novel, "character", "Ack Bi", "Ác Bi");
-        conn.execute_batch(
-            r#"insert into chapter_translations (chapter_id, lang, style, source, state, title, content)
-                 values (10, 'vi', 'natural', 'ai', 'published', 'Chương 1', '');
-               insert into segments (chapter_id, lang, style, position, type, content) values
-                 (10, 'vi', 'natural', 0, 'text', '["Ác Bi cười, Ác Binh đứng sau."]');"#,
-        )
-        .unwrap();
-        let e = wiki::entries(&conn, novel)
-            .unwrap()
-            .into_iter()
-            .find(|e| e.uid == a)
-            .unwrap();
-        let mut names = e.names.clone();
-        names.insert("vi".into(), "Ách Bi".into());
-        let (saved, n) = save_entry(
-            &conn,
-            novel,
-            wiki::EntryInput {
-                uid: Some(a.clone()),
-                kind: e.kind.clone(),
-                name: e.name.clone(),
-                names,
-                aliases: e.aliases.clone(),
-                summaries: e.summaries.clone(),
-                rank: e.rank,
-                meta: e.meta.clone(),
-            },
-        )
-        .unwrap();
-        assert_eq!(shown(&saved), "Ách Bi");
-        assert_eq!(n, 1);
-        let text: String = conn
-            .query_row(
-                "select content from segments where chapter_id = 10 and lang = 'vi'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(text, r#"["Ách Bi cười, Ác Binh đứng sau."]"#);
     }
 }

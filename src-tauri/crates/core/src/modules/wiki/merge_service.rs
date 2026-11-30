@@ -1,4 +1,5 @@
 use super::flows::merge_flow::ask_block;
+use super::load_entry_merge::load_entry_merge;
 use super::load_records::load_records;
 use super::merge_groups;
 use super::merge_rules::{rule_ok, rules_for, safe_find};
@@ -6,7 +7,7 @@ use super::merge_sets;
 use super::name_rules::{clean_list, kept_aliases};
 use super::store_user_entry::store_user_entry;
 use super::{
-    found_names, AllowedMerge, ChapterFactsRepo, EntryFields, EntryMerge, MergeApplied, MergeGroup,
+    AllowedMerge, ChapterFactsRepo, EntryFields, EntryMerge, MergeApplied, MergeGroup,
     MergeGroupPick, MergePick, MergeRecords, MergeSuggestion, NameIndex, RawName,
     TranslationRewriter, WikiEntry, WikiEntryInput, WikiRepo, WIKI_LANG,
 };
@@ -56,10 +57,7 @@ where
     /// Smart merge for one entry: the original names translated as its name, and the
     /// entries that look like it.
     pub async fn for_entry(&self, novel_id: i64, uid: &str) -> Result<EntryMerge, AppError> {
-        let all = self.repo.entries(novel_id).await?;
-        let skips = self.repo.skips(novel_id).await?;
-        let found = found_names(&self.facts.facts_in(novel_id, WIKI_LANG).await?);
-        Ok(merge_sets::for_entry(&all, &skips, &found, uid))
+        load_entry_merge(&self.repo, &self.facts, novel_id, uid).await
     }
 
     /// The user allowed the merge found for an entry (`for_entry`): every entry of

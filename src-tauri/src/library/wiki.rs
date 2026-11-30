@@ -32,12 +32,14 @@ use bennovel_core::modules::wiki::relation_kind::{english_rel, rel_kind_in};
 pub use bennovel_core::modules::wiki::relation_kind::{rel_type, REL_TYPES, REL_VI_OTHER};
 #[cfg(test)]
 pub use bennovel_core::modules::wiki::BookWiki as Wiki;
+#[cfg(test)]
 use bennovel_core::modules::wiki::EntryFields;
+#[cfg(test)]
+pub use bennovel_core::modules::wiki::WikiEntryInput as EntryInput;
 pub use bennovel_core::modules::wiki::WIKI_LANG;
 use bennovel_core::modules::wiki::{names_in_vi, AiAnswer, AiEntry, AiRelation};
 pub use bennovel_core::modules::wiki::{
-    WikiEntry as Entry, WikiEntryInput as EntryInput, WikiMeta as Meta, WikiRelation as Relation,
-    RAW,
+    WikiEntry as Entry, WikiMeta as Meta, WikiRelation as Relation, RAW,
 };
 use bennovel_core::shared::{head, parse_object};
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -400,6 +402,7 @@ fn insert_entry(
 }
 
 /// Saves an entry the user wrote or edited; it is theirs from now on.
+#[cfg(test)]
 pub fn save(conn: &Connection, novel_id: i64, input: EntryInput) -> Result<Entry, AiError> {
     let uid = input.uid.clone();
     let f = EntryFields::from_user(input).map_err(|e| AiError::Other(e.to_string()))?;
@@ -2749,29 +2752,6 @@ pub fn keep_found(
     Ok(())
 }
 
-/// Every name the translation requests found in the book's chapters in `lang`, as
-/// (original, translated, chapter number), from the facts kept per chapter.
-pub fn found_names(
-    conn: &Connection,
-    novel_id: i64,
-    lang: &str,
-) -> rusqlite::Result<Vec<(String, String, i64)>> {
-    let mut stmt = conn.prepare(
-        "select c.number, f.facts from chapter_wiki_facts f
-         join chapters c on c.id = f.chapter_id
-         where c.novel_id = ?1 and f.lang = ?2
-         order by c.number",
-    )?;
-    let rows: Vec<(i64, String)> = stmt
-        .query_map(params![novel_id, lang], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let chapters: Vec<(i64, Vec<String>)> = rows
-        .into_iter()
-        .map(|(n, facts)| (n, serde_json::from_str(&facts).unwrap_or_default()))
-        .collect();
-    Ok(bennovel_core::modules::wiki::found_names(&chapters))
-}
-
 #[cfg(test)]
 /// Fills the wiki from the facts kept for the book's chapters not read into it yet,
 /// in reading order, with no request; returns the changes made.
@@ -4569,6 +4549,7 @@ mod tests {
                 note: "Dạy võ cho hắn.".into(),
             },
         )
+        .unwrap()
         .unwrap();
         index_names(&conn, None, novel, "vi").unwrap();
         let (dest, ls, ld): (String, String, String) = conn

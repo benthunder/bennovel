@@ -40,6 +40,32 @@ hậu kỳ, đỉnh phong; tầng 1…9) comes right after its major realm, in o
 - Every number goes in exactly one ladder. Do not invent levels.\n\
 Reply with JSON only: {\"ladders\": [{\"system\": \"...\", \"ids\": [3, 1, 2]}]}";
 
+/// The prompt that translates one name again, for a book in `book`.
+pub fn retranslate_prompt(book: &str) -> String {
+    format!(
+        "You translate {book} web novels into Vietnamese. The reader pressed \"Translate \
+again\" on ONE name or term: they find its current Vietnamese wrong, or want another \
+rendering. You get the name as the translation writes it now, what the wiki knows, how \
+this translation already renders other names (follow that style), and passages: the \
+original sentences around it and their current Vietnamese translation. The current name \
+and the wiki are only for reference, never something to keep.\n\
+- Find the name in the original passages and give it exactly as the original writes it \
+(\"raw\"). If the user gave Vietnamese words, find the original they translate.\n\
+- Give a Vietnamese rendering for it (\"name\") that is DIFFERENT from the current name \
+and from every name listed as rejected.\n\
+- A name of a person, sect or place from a Korean, Chinese or Japanese story is given in \
+its Sino-Vietnamese (Hán-Việt) reading, also when the book is an English translation \
+that romanizes it: Seol-Hwi → Tuyết Huy, Ah Ryeong → A Linh, Hye Un → Huệ Vân, Lin Dong \
+→ Lâm Động. Never answer with the Latin romanization (\"Chung Song\", \"Ah Ryeong\") or \
+the original words unchanged.\n\
+- A title, technique, item or place that has meaning gets a natural Hán-Việt or \
+Vietnamese translation.\n\
+- \"kind\": one of character, place, faction, item, skill, level, term.\n\
+- \"why\": one short sentence in Vietnamese (which characters or meaning you read).\n\
+Reply with JSON only: {{\"raw\": \"...\", \"name\": \"...\", \"kind\": \"...\", \"why\": \"...\"}}"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

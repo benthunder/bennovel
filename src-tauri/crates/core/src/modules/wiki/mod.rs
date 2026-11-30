@@ -5,6 +5,7 @@ pub mod entry_kind;
 pub mod flows;
 mod found_names;
 mod learn_service;
+mod load_entry_merge;
 mod load_records;
 pub mod merge_groups;
 mod merge_queue_service;
@@ -17,23 +18,31 @@ pub mod noun_rules;
 mod ports;
 mod relate;
 pub mod relation_kind;
+mod retranslate_service;
+mod retranslate_text;
+mod save_user_entry;
 mod service;
 mod skip_key;
+pub mod spelling;
 mod store_user_entry;
 mod vi_names;
 
 pub use dto::{
     AiAnswer, AiEntry, AiRelation, AllowedMerge, BookWiki, EntryFields, EntryMerge, KeptFacts,
     Ladder, MergeAnswer, MergeApplied, MergeBlock, MergeGroup, MergeGroupPick, MergePick,
-    MergeReason, MergeRun, MergeSuggestion, NewRelation, RawName, WikiEntry, WikiEntryInput,
-    WikiMeta, WikiNote, WikiRelation, RAW, WIKI_LANG,
+    MergeReason, MergeRun, MergeSuggestion, NewRelation, Paragraph, Passage, RawName,
+    RetranslateKeep, RetranslateKept, RetranslateProposal, RetranslateTarget, WikiEntry,
+    WikiEntryInput, WikiMeta, WikiNote, WikiRelation, RAW, WIKI_LANG,
 };
 pub use found_names::found_names;
 pub use learn_service::WikiLearnService;
 pub use merge_queue_service::WikiMergeQueueService;
 pub use merge_records::MergeRecords;
 pub use merge_service::WikiMergeService;
-pub use ports::{ChapterFactsRepo, MergeQueueRepo, NameIndex, TranslationRewriter, WikiRepo};
+pub use ports::{
+    ChapterFactsRepo, MergeQueueRepo, NameIndex, PassageRepo, TranslationRewriter, WikiRepo,
+};
+pub use retranslate_service::RetranslateService;
 pub use service::WikiService;
 pub use skip_key::skip_key;
 pub use vi_names::names_in_vi;

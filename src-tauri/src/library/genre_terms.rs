@@ -905,7 +905,8 @@ mod tests {
             "kind\tvi\ten\tzh\tko\tja\tconvert\nsect\tVõ Đang phái\tWudang Sect|Wudang Clan\t武当派|武當派\t무당파\t武当派\tVõ Đang tông\n",
         )
         .unwrap();
-        let got: Vec<(&str, &str, Vec<(&str, &str)>)> = rows
+        type Got<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>);
+        let got: Vec<Got> = rows
             .iter()
             .map(|r| {
                 (

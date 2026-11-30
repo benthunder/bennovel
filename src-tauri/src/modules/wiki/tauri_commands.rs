@@ -6,11 +6,12 @@ use super::{
 use crate::shared::{run_ai, user_db, user_db_path, user_llm};
 use bennovel_core::modules::wiki::{
     AllowedMerge, BookWiki, EntryMerge, Ladder, MergeApplied, MergeGroup, MergeGroupPick,
-    MergePick, MergeRun, MergeSuggestion, RawName, WikiEntry, WikiEntryInput, WikiMergeService,
-    WikiService,
+    MergePick, MergeRun, MergeSuggestion, RawName, RetranslateKeep, RetranslateKept,
+    RetranslateProposal, RetranslateService, RetranslateTarget, WikiEntry, WikiEntryInput,
+    WikiMergeService, WikiService,
 };
 use bennovel_core::shared::AppError;
-use bennovel_infra::modules::wiki::{SeaOrmChapterFactsRepo, SeaOrmWikiRepo};
+use bennovel_infra::modules::wiki::{SeaOrmChapterFactsRepo, SeaOrmPassageRepo, SeaOrmWikiRepo};
 use tauri::{AppHandle, Manager, Runtime};
 
 type AppWikiService = WikiService<SeaOrmWikiRepo, SqliteNameIndex, SqliteTranslationRewriter>;
@@ -387,4 +388,55 @@ pub async fn wiki_levels_ai<R: Runtime>(
     let llm = user_llm(user_db_path(&app, &user)?).await?;
     let wiki = service(&app, &user).await?;
     run_ai(async move { wiki.order_levels_by_ai(llm, novel_id).await }).await
+}
+
+type AppRetranslateService = RetranslateService<
+    SeaOrmWikiRepo,
+    SeaOrmPassageRepo,
+    SeaOrmChapterFactsRepo,
+    SqliteNameIndex,
+    SqliteTranslationRewriter,
+>;
+
+async fn retranslate_service<R: Runtime>(
+    app: &AppHandle<R>,
+    user: &str,
+) -> Result<AppRetranslateService, AppError> {
+    let path = user_db_path(app, user)?;
+    let db = user_db(app, user).await?;
+    Ok(RetranslateService::new(
+        SeaOrmWikiRepo::new(db.clone()),
+        SeaOrmPassageRepo::new(db.clone()),
+        SeaOrmChapterFactsRepo::new(db),
+        SqliteNameIndex::new(path.clone()),
+        SqliteTranslationRewriter::new(path),
+    ))
+}
+
+/// Asks the user's LLM to translate one name again (an entry, or words selected in a
+/// chapter), with the sentences around it in the book; nothing changes yet.
+#[tauri::command]
+pub async fn wiki_retranslate_ask<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    target: RetranslateTarget,
+) -> Result<RetranslateProposal, AppError> {
+    let llm = user_llm(user_db_path(&app, &user)?).await?;
+    let service = retranslate_service(&app, &user).await?;
+    run_ai(async move { service.ask(llm, novel_id, &target).await }).await
+}
+
+/// Keeps the name the user chose; returns the entry and what smart merge finds now.
+#[tauri::command]
+pub async fn wiki_retranslate_apply<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    keep: RetranslateKeep,
+) -> Result<RetranslateKept, AppError> {
+    retranslate_service(&app, &user)
+        .await?
+        .apply(novel_id, keep)
+        .await
 }
