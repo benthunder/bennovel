@@ -1,14 +1,15 @@
 //! Inbound adapter: Tauri commands of a book's wiki.
 
 use super::{
-    learn_service, merge_queue_service, MergeQueue, SqliteNameIndex, SqliteTranslationRewriter,
+    learn_service, merge_queue_service, AppMergeService, MergeQueue, SqliteNameIndex,
+    SqliteTranslationRewriter,
 };
 use crate::shared::{run_ai, user_db, user_db_path, user_llm};
 use bennovel_core::modules::wiki::{
     AllowedMerge, BookWiki, EntryMerge, Ladder, MergeApplied, MergeGroup, MergeGroupPick,
     MergePick, MergeRun, MergeSuggestion, RawName, RetranslateKeep, RetranslateKept,
     RetranslateProposal, RetranslateService, RetranslateTarget, WikiEntry, WikiEntryInput,
-    WikiMergeService, WikiService, WikiTranslateService,
+    WikiService, WikiTranslateService,
 };
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::wiki::{SeaOrmChapterFactsRepo, SeaOrmPassageRepo, SeaOrmWikiRepo};
@@ -193,25 +194,12 @@ pub async fn wiki_set_auto<R: Runtime>(
     learn_service(db).set_auto(novel_id, auto).await
 }
 
-type AppMergeService = WikiMergeService<
-    SeaOrmWikiRepo,
-    SeaOrmChapterFactsRepo,
-    SqliteNameIndex,
-    SqliteTranslationRewriter,
->;
-
 async fn merge_service<R: Runtime>(
     app: &AppHandle<R>,
     user: &str,
 ) -> Result<AppMergeService, AppError> {
     let path = user_db_path(app, user)?;
-    let db = user_db(app, user).await?;
-    Ok(WikiMergeService::new(
-        SeaOrmWikiRepo::new(db.clone()),
-        SeaOrmChapterFactsRepo::new(db),
-        SqliteNameIndex::new(path.clone()),
-        SqliteTranslationRewriter::new(path),
-    ))
+    Ok(super::merge_service(user_db(app, user).await?, &path))
 }
 
 /// Merges `from_uid` into `into_uid` as the user asked; the translations take the kept

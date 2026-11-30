@@ -40,10 +40,10 @@ mod vi_names;
 pub use dto::{
     AiAnswer, AiEntry, AiRelation, AllowedMerge, BookWiki, EntryFields, EntryMerge, KeptFacts,
     Ladder, MergeAnswer, MergeApplied, MergeBlock, MergeGroup, MergeGroupPick, MergePick,
-    MergeReason, MergeRun, MergeSuggestion, NewRelation, Paragraph, Passage, RawName,
-    RetranslateKeep, RetranslateKept, RetranslateProposal, RetranslateTarget, TranslatedEntry,
-    TranslatedRelation, WikiEntry, WikiEntryInput, WikiMeta, WikiNote, WikiRecall, WikiRelation,
-    WikiTranslated, RAW, WIKI_LANG,
+    MergeReason, MergeRun, MergeSuggestion, NearName, NearRelation, NewRelation, Paragraph,
+    Passage, RawName, RetranslateKeep, RetranslateKept, RetranslateProposal, RetranslateTarget,
+    TranslatedEntry, TranslatedRelation, WikiEntry, WikiEntryInput, WikiMeta, WikiNote, WikiRecall,
+    WikiRelation, WikiTranslated, RAW, WIKI_LANG,
 };
 pub use found_names::found_names;
 pub use learn_input::CONTEXT_ENTRIES;
