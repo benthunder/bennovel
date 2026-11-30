@@ -818,13 +818,7 @@ mod tests {
     fn a_backup_carries_the_llm_settings_and_app_settings_to_a_new_device() {
         let (a, pa) = device("llm-a");
         let (mut c, _) = device("llm-c");
-        let config = super::super::llm::Config {
-            provider: "openai".into(),
-            base_url: "https://api.openai.com/v1".into(),
-            api_key: "sk-secret".into(),
-            model: "m".into(),
-        };
-        super::super::llm::save(&a, Some(&config)).unwrap();
+        crate::testing::save_llm(&a, &crate::testing::llm_config());
         let backup = pa.with_extension("llm.gz");
         backup_to(&a, &pa.with_extension("llm"), &backup, Some("{}"), None).unwrap();
 
@@ -969,23 +963,9 @@ mod tests {
     #[test]
     fn strip_forgets_the_llm() {
         let (conn, _) = crate::testing::book("strip");
-        crate::library::llm::save(
-            &conn,
-            Some(&crate::library::llm::Config {
-                provider: "custom".into(),
-                base_url: "http://x/v1/".into(),
-                api_key: "sk".into(),
-                model: "m".into(),
-            }),
-        )
-        .unwrap();
-        assert!(
-            crate::library::llm::settings(&conn)
-                .unwrap()
-                .unwrap()
-                .has_key
-        );
+        crate::testing::save_llm(&conn, &crate::testing::llm_config());
+        assert!(crate::testing::saved_llm(&conn).is_some());
         strip_ai(&conn).unwrap();
-        assert!(crate::library::llm::load(&conn).unwrap().is_none());
+        assert!(crate::testing::saved_llm(&conn).is_none());
     }
 }

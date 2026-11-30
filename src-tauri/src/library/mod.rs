@@ -11,7 +11,6 @@ pub mod db;
 pub mod folder;
 pub mod genre_terms;
 pub mod global_wiki;
-pub mod llm;
 pub mod ocr;
 pub mod queue;
 pub mod rules;

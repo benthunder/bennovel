@@ -13,6 +13,7 @@ pub struct FnChat {
     running: AtomicUsize,
     most: AtomicUsize,
     delay: Duration,
+    name: String,
 }
 
 impl FnChat {
@@ -25,12 +26,19 @@ impl FnChat {
             running: AtomicUsize::new(0),
             most: AtomicUsize::new(0),
             delay: Duration::ZERO,
+            name: "fn".into(),
         }
     }
 
     /// Each call takes `ms` milliseconds, so calls made together overlap.
     pub fn slow(mut self, ms: u64) -> Self {
         self.delay = Duration::from_millis(ms);
+        self
+    }
+
+    /// Reports `name` as its model.
+    pub fn named(mut self, name: &str) -> Self {
+        self.name = name.into();
         self
     }
 
@@ -56,7 +64,7 @@ impl Chat for FnChat {
     }
 
     fn model(&self) -> &str {
-        "fn"
+        &self.name
     }
 }
 

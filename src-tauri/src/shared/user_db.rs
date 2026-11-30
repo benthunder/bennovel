@@ -37,7 +37,7 @@ mod tests {
     use super::*;
     use bennovel_infra::entities::{
         ai_book, ai_book_pref, ai_job, ai_part, author, chapter, chapter_image,
-        chapter_translation, chapter_wiki_fact, global_wiki, glossary_entry, novel,
+        chapter_translation, chapter_wiki_fact, global_wiki, glossary_entry, llm_config, novel,
         novel_translation, reading_history, rule_list, segment, sync_state, tombstone, wiki_book,
         wiki_chapter, wiki_entry, wiki_merge_block, wiki_merge_skip, wiki_note, wiki_relation,
     };
@@ -60,6 +60,7 @@ mod tests {
         ai_job::Entity::find().one(&db).await.unwrap();
         ai_part::Entity::find().one(&db).await.unwrap();
         glossary_entry::Entity::find().one(&db).await.unwrap();
+        llm_config::Entity::find().one(&db).await.unwrap();
         author::Entity::find().one(&db).await.unwrap();
         chapter::Entity::find().one(&db).await.unwrap();
         chapter_image::Entity::find().one(&db).await.unwrap();

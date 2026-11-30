@@ -23,6 +23,7 @@ sea-orm = { version = "2.0.4", default-features = false, features = ["macros", "
 bennovel-core = { path = "crates/core" }
 aho-corasick = "1"
 bennovel-infra = { path = "crates/infra" }
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -50,7 +51,6 @@ tauri-plugin-system-bars = { path = "plugins/system-bars" }
 tauri-plugin-background-work = { path = "plugins/background-work" }
 tauri-plugin-deep-link = "2"
 tauri-plugin-opener = "2"
-ureq = { version = "2", default-features = false, features = ["tls"] }
 tokio = { workspace = true }
 tauri-plugin-notification = "2"
 aho-corasick = { workspace = true }

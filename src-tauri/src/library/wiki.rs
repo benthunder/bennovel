@@ -18,9 +18,9 @@
 //!   them in the reading language, else the raw ones, and `WikiTranslateService` fills a
 //!   language in.
 
-use super::llm::{AiError, Chat};
 use crate::modules::wiki::learn_service;
 use crate::shared::block_on_library;
+use bennovel_core::ai_kit::{AiError, Chat};
 #[cfg(test)]
 use bennovel_core::modules::wiki::entry_kind::kind_of;
 #[cfg(test)]

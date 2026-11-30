@@ -1,9 +1,9 @@
 use crate::connect;
 use crate::entities::{
     ai_book, ai_book_pref, ai_job, ai_part, author, chapter, chapter_image, chapter_translation,
-    chapter_wiki_fact, global_wiki, glossary_entry, novel, novel_translation, reading_history,
-    rule_list, segment, sync_state, tombstone, wiki_book, wiki_chapter, wiki_entry,
-    wiki_merge_block, wiki_merge_skip, wiki_note, wiki_relation,
+    chapter_wiki_fact, global_wiki, glossary_entry, llm_config, novel, novel_translation,
+    reading_history, rule_list, segment, sync_state, tombstone, wiki_book, wiki_chapter,
+    wiki_entry, wiki_merge_block, wiki_merge_skip, wiki_note, wiki_relation,
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Schema};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,6 +21,7 @@ pub async fn test_db() -> DatabaseConnection {
     let db = connect(&path).await.expect("test db");
     // Parents before children, for the foreign keys.
     create(&db, author::Entity).await;
+    create(&db, llm_config::Entity).await;
     create(&db, novel::Entity).await;
     create(&db, ai_book::Entity).await;
     create(&db, ai_book_pref::Entity).await;

@@ -1,15 +1,13 @@
-use super::{sqlite_err, with_library};
-use crate::library::llm;
-use bennovel_core::ai_kit::{AiError, Chat};
+use super::open_library;
+use crate::modules::llm::llm_service;
+use bennovel_core::ai_kit::Chat;
 use bennovel_core::shared::AppError;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 /// The LLM the user set up for this library; `llm-not-set` without one.
 pub async fn user_llm(path: PathBuf) -> Result<Arc<dyn Chat>, AppError> {
-    let config = with_library(path, |conn| llm::load(conn).map_err(sqlite_err)).await?;
-    let config = config.ok_or(AiError::NotSet)?;
-    Ok(Arc::new(llm::OpenAi::new(config)))
+    llm_service(open_library(&path).await?).chat().await
 }
 
 #[cfg(test)]

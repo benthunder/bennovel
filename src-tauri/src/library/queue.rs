@@ -22,8 +22,8 @@
 //! goes on to the next chapter, while a second task reads the kept facts into the wiki
 //! (`WikiLearnService::learn_pending`, no LLM request), then sends `wiki-updated`.
 
-use super::llm::AiError;
 use crate::modules::translate::queue_worker;
+use bennovel_core::ai_kit::AiError;
 use bennovel_core::ai_kit::Chat;
 use bennovel_core::modules::translate::{ChapterHooks, OnStarted, QueueEvents, QueueTurn, Stage};
 use bennovel_core::shared::AppError;
