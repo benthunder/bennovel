@@ -8,18 +8,18 @@
 //! they show it without being translated again. The user's own replace list
 //! (`rules.rs`) is theirs alone: merging never adds to it.
 
-use super::genre_terms::{embed, fold};
 use super::llm::AiError;
 use super::rules::Rule;
 use super::wiki::{self, Entry, WIKI_LANG};
-use bennovel_core::shared::replace_words;
+pub(crate) use bennovel_core::modules::wiki::merge_rules::{
+    keep_first, key, latin_pair, near, raw_close, raws_close, raws_of, rule_ok, rules_for,
+    safe_find, NEAR,
+};
+use bennovel_core::shared::{cosine_distance, embed, fold, replace_words};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Two names whose letter trigrams are closer than this may be one name with a typo or
-/// another spelling ("Tuyết Hui" / "Tuyết Huy").
-const NEAR: f32 = 0.3;
 /// Suggestions listed at most.
 const MAX: usize = 300;
 
@@ -75,68 +75,6 @@ pub(crate) fn shown(e: &Entry) -> &str {
     e.shown()
 }
 
-/// A name for comparing: lower case, hyphens and punctuation as spaces, the marks kept
-/// ("Seol-Hwi" = "seol hwi", but "Lý Tú" ≠ "Lý Tử").
-pub(crate) fn key(name: &str) -> String {
-    let s: String = name
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect();
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Whether an entry's Vietnamese name was translated (not the original kept as it is).
-fn translated(e: &Entry) -> bool {
-    let n = shown(e);
-    key(n) != key(&e.name) || n.chars().any(|c| !c.is_ascii())
-}
-
-/// Which of two entries to keep: the user's, then a translated name, then the one met
-/// first, then the one with more aliases. True keeps `a`.
-pub(crate) fn keep_first(a: &Entry, b: &Entry) -> bool {
-    let score = |e: &Entry| {
-        (
-            e.source == "user",
-            translated(e),
-            std::cmp::Reverse(e.first_chapter.unwrap_or(i64::MAX)),
-            e.aliases.len(),
-        )
-    };
-    score(a) >= score(b)
-}
-
-/// Whether `find` can be replaced by `to` as plain text without harming other words:
-/// not a short one-word name, and not a part of `to` (it would be replaced inside it).
-pub(crate) fn safe_find(find: &str, to: &str) -> bool {
-    let long = find.contains(' ') || find.contains('-') || find.chars().count() >= 6;
-    find.chars().count() >= 3 && long && find != to && !to.contains(find)
-}
-
-/// The names merging `from` into `into` writes over in the translations: the names `from` was written
-/// with in the translation → the kept name. A name is left out when replacing it as
-/// plain text would harm other words or other entries: a short one-word name, one the
-/// kept name holds (it would be replaced inside the kept name), one that is another
-/// live entry's name, or a title or nickname rather than the name misspelt (`rule_ok`).
-pub fn rules_for(from: &Entry, into: &Entry, others: &[Entry]) -> Vec<Rule> {
-    let to = shown(into).to_string();
-    let mut finds: Vec<String> = vec![shown(from).to_string(), from.name.trim().to_string()];
-    finds.dedup();
-    let taken = |f: &str| {
-        others.iter().any(|o| {
-            o.uid != from.uid && o.uid != into.uid && (shown(o) == f || o.name.trim() == f)
-        })
-    };
-    finds
-        .into_iter()
-        .filter(|f| safe_find(f, &to) && rule_ok(f, &to) && !taken(f))
-        .map(|find| Rule {
-            find,
-            replace: to.clone(),
-        })
-        .collect()
-}
-
 /// Two entries (by their place in the list) that look like one, and why.
 type Edge = (usize, usize, Reason);
 
@@ -188,7 +126,7 @@ fn edges(all: &[Entry], skips: &std::collections::HashSet<String>) -> Vec<Edge> 
             } else if sa.words.len() >= 2
                 && sa.words.len() == sb.words.len()
                 && sa.words.iter().any(|w| sb.words.contains(w))
-                && distance(&sa.vec, &sb.vec) < NEAR
+                && cosine_distance(&sa.vec, &sb.vec) < NEAR
                 && raws_close(a, b)
             {
                 Reason::NearName
@@ -362,105 +300,6 @@ pub struct EntryMerge {
 /// Chapters listed per original name at most.
 const CHAPTERS_SHOWN: usize = 5;
 
-/// Whether the translated name `b` is close to `a` (as `suggest` judges a near name).
-pub(crate) fn near(a: &str, b: &str) -> bool {
-    let (ka, kb) = (key(a), key(b));
-    if ka == kb {
-        return true;
-    }
-    let wa: Vec<String> = fold(&ka).split_whitespace().map(String::from).collect();
-    let wb: Vec<String> = fold(&kb).split_whitespace().map(String::from).collect();
-    wa.len() >= 2
-        && wa.len() == wb.len()
-        && wa.iter().any(|w| wb.contains(w))
-        && distance(&embed(a), &embed(b)) < NEAR
-}
-
-/// Whether `find` may become `to` as a replace rule: the same name written another way
-/// ("Cổ Đại Viêm" → "Cố Đại Diễm", "Dạ Tô Quang" → "Dữ Tú Quang"), or an original name
-/// the translation left as it was ("Gu Dae-yeom"), or any name while the kept one is not
-/// translated yet (a later merge carries the rule on to its translation). A title or a nickname ("Hắc Ma Chiến
-/// Quân" → "Cố Đại Diễm") is another word for the person, not a misspelling: replacing
-/// it in the text would put the person's name where the story says the title.
-pub(crate) fn rule_ok(find: &str, to: &str) -> bool {
-    super::detect_lang(find) != "vi" || super::detect_lang(to) != "vi" || spelled_alike(find, to)
-}
-
-/// Whether two names are one written another way: the same number of words with half
-/// of them the same, or few letters apart (marks, hyphens and case aside).
-pub(crate) fn spelled_alike(a: &str, b: &str) -> bool {
-    let (fa, fb) = (fold(&key(a)), fold(&key(b)));
-    if fa == fb {
-        return true;
-    }
-    let wa: Vec<&str> = fa.split_whitespace().collect();
-    let wb: Vec<&str> = fb.split_whitespace().collect();
-    if wa.len() == wb.len() && wa.iter().zip(&wb).filter(|(x, y)| x == y).count() * 2 >= wa.len() {
-        return true;
-    }
-    let (ca, cb): (Vec<char>, Vec<char>) = (
-        fa.chars().filter(|c| !c.is_whitespace()).collect(),
-        fb.chars().filter(|c| !c.is_whitespace()).collect(),
-    );
-    let longest = ca.len().max(cb.len());
-    longest > 0 && edits(&ca, &cb) * 3 <= longest
-}
-
-/// The letters to change, add or remove to turn `a` into `b`.
-fn edits(a: &[char], b: &[char]) -> usize {
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut prev = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let cur = row[j + 1];
-            row[j + 1] = (prev + usize::from(ca != cb)).min(row[j] + 1).min(cur + 1);
-            prev = cur;
-        }
-    }
-    row[b.len()]
-}
-
-/// Whether two original names are one written another way, more strictly than
-/// `spelled_alike`: more than half of the words the same, or few letters apart
-/// ("Heuk Bi" and "Ack Bi" are two people, though both end in "Bi").
-pub(crate) fn raw_close(a: &str, b: &str) -> bool {
-    let (fa, fb) = (fold(&key(a)), fold(&key(b)));
-    if fa == fb {
-        return true;
-    }
-    let wa: Vec<&str> = fa.split_whitespace().collect();
-    let wb: Vec<&str> = fb.split_whitespace().collect();
-    if wa.len() == wb.len() && wa.iter().zip(&wb).filter(|(x, y)| x == y).count() * 2 > wa.len() {
-        return true;
-    }
-    let (ca, cb): (Vec<char>, Vec<char>) = (
-        fa.chars().filter(|c| !c.is_whitespace()).collect(),
-        fb.chars().filter(|c| !c.is_whitespace()).collect(),
-    );
-    let longest = ca.len().max(cb.len());
-    longest > 0 && edits(&ca, &cb) * 4 <= longest
-}
-
-/// The original names of an entry: its name and aliases.
-fn raws_of(e: &Entry) -> impl Iterator<Item = &str> {
-    std::iter::once(e.name.trim()).chain(e.aliases.iter().map(|a| a.trim()))
-}
-
-/// Whether two entries with near translated names are also near in the original:
-/// a near translation of two different originals is two people (or places).
-/// Names in other scripts (Han and a romanised one, or two Han names) can't be told
-/// apart by their letters, so they don't count against the pair.
-fn raws_close(a: &Entry, b: &Entry) -> bool {
-    raws_of(a).any(|x| raws_of(b).any(|y| raw_close(x, y) || !latin_pair(x, y)))
-}
-
-/// Whether two names are both in Latin letters (so `raw_close` can judge them).
-fn latin_pair(a: &str, b: &str) -> bool {
-    let latin = |s: &str| matches!(super::detect_lang(s), "en" | "vi");
-    latin(a) && latin(b)
-}
-
 /// What smart merge finds for entry `uid`: the original names the translations (and
 /// the wiki) wrote as its name or close to it, and the pairs with this entry, from
 /// `suggest` and from those names when another entry of the same kind has them.
@@ -553,19 +392,6 @@ pub fn for_entry(conn: &Connection, novel_id: i64, uid: &str) -> rusqlite::Resul
         .filter(|s| Some(&s.into.uid) == kept.as_ref())
         .collect();
     Ok(EntryMerge { raws, pairs })
-}
-
-pub(crate) fn distance(a: &[f32], b: &[f32]) -> f32 {
-    let (mut dot, mut na, mut nb) = (0.0f32, 0.0f32, 0.0f32);
-    for (x, y) in a.iter().zip(b) {
-        dot += x * y;
-        na += x * x;
-        nb += y * y;
-    }
-    if na == 0.0 || nb == 0.0 {
-        return f32::MAX;
-    }
-    1.0 - dot / (na.sqrt() * nb.sqrt())
 }
 
 /// Writes the kept name into the book's Vietnamese translations where the merged names
@@ -1156,16 +982,6 @@ mod tests {
     }
 
     #[test]
-    fn a_title_or_nickname_gets_no_rule_but_a_misspelling_does() {
-        assert!(rule_ok("Cổ Đại Viêm", "Cố Đại Diễm"));
-        assert!(rule_ok("Dạ Tô Quang", "Dữ Tú Quang"));
-        assert!(rule_ok("Gu Dae-yeom", "Cố Đại Diễm"));
-        assert!(!rule_ok("Hắc Ma Chiến Quân", "Cố Đại Diễm"));
-        assert!(!rule_ok("Hắc Ma Chiến Tướng", "Cố Đại Diễm"));
-        assert!(!rule_ok("Thiếu chủ", "Tuyết Huy"));
-    }
-
-    #[test]
     fn a_pair_set_aside_is_not_suggested_again() {
         let (conn, novel) = book("smart-merge-skip");
         let a = add(&conn, novel, "character", "Seol-Hwi", "Tuyết Huy");
@@ -1187,10 +1003,6 @@ mod tests {
         let m = for_entry(&conn, novel, &a).unwrap();
         assert!(m.pairs.is_empty(), "{:?}", m.pairs);
         assert!(m.raws.iter().all(|r| r.raw != "Heuk Bi"), "{:?}", m.raws);
-        // The same original spelled another way is still one.
-        assert!(raw_close("Seol-Hwi", "Seol Hwi"));
-        assert!(raw_close("Gu Dae-yeom", "Gu Dae-yeon"));
-        assert!(!raw_close("Heuk Bi", "Ack Bi"));
     }
 
     #[test]

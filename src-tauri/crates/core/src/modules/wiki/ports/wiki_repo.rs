@@ -133,6 +133,28 @@ pub trait WikiRepo: Send + Sync {
         name: &str,
     ) -> impl Future<Output = Result<bool, AppError>> + Send;
 
+    /// Moves `from`'s live relations onto `into`; those linking the two, or that `into`
+    /// already has, are removed instead.
+    fn move_relations(
+        &self,
+        from: &str,
+        into: &str,
+        at: i64,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// Moves `from`'s notes onto `into`, where `into` has none for that chapter.
+    fn move_notes(
+        &self,
+        from: &str,
+        into: &str,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    fn set_first_chapter(
+        &self,
+        uid: &str,
+        first_chapter: Option<i64>,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
     /// Whether translating the book updates its wiki.
     fn set_auto(
         &self,

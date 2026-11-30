@@ -3,6 +3,8 @@
 mod dto;
 pub mod entry_kind;
 mod learn_service;
+pub mod merge_rules;
+mod merge_service;
 pub mod name_rules;
 pub mod noun_rules;
 mod ports;
@@ -17,6 +19,7 @@ pub use dto::{
     WikiEntryInput, WikiMeta, WikiNote, WikiRelation, RAW, WIKI_LANG,
 };
 pub use learn_service::WikiLearnService;
+pub use merge_service::WikiMergeService;
 pub use ports::{ChapterFactsRepo, NameIndex, TranslationRewriter, WikiRepo};
 pub use service::WikiService;
 pub use skip_key::skip_key;

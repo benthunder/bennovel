@@ -2,7 +2,9 @@
 
 use super::{learn_service, SqliteNameIndex, SqliteTranslationRewriter};
 use crate::shared::{user_db, user_db_path};
-use bennovel_core::modules::wiki::{BookWiki, WikiEntry, WikiEntryInput, WikiService};
+use bennovel_core::modules::wiki::{
+    BookWiki, WikiEntry, WikiEntryInput, WikiMergeService, WikiService,
+};
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::wiki::SeaOrmWikiRepo;
 use tauri::{AppHandle, Runtime};
@@ -184,4 +186,27 @@ pub async fn wiki_set_auto<R: Runtime>(
 ) -> Result<usize, AppError> {
     let db = user_db(&app, &user).await?;
     learn_service(db).set_auto(novel_id, auto).await
+}
+
+/// Merges `from_uid` into `into_uid` as the user asked; the translations take the kept
+/// name. Returns the kept entry.
+#[tauri::command]
+pub async fn wiki_merge<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    from_uid: String,
+    into_uid: String,
+) -> Result<WikiEntry, AppError> {
+    let path = user_db_path(&app, &user)?;
+    let db = user_db(&app, &user).await?;
+    let service = WikiMergeService::new(
+        SeaOrmWikiRepo::new(db),
+        SqliteNameIndex::new(path.clone()),
+        SqliteTranslationRewriter::new(path),
+    );
+    let (kept, _) = service
+        .merge_by_user(novel_id, &from_uid, &into_uid)
+        .await?;
+    Ok(kept)
 }

@@ -1,0 +1,196 @@
+use super::merge_rules::rules_for;
+use super::name_rules::{clean_list, kept_aliases};
+use super::{EntryFields, NameIndex, TranslationRewriter, WikiEntry, WikiRepo, WIKI_LANG};
+use crate::shared::{now_ms, AppError};
+
+/// Merging wiki entries that are one person, place or thing written two ways.
+pub struct WikiMergeService<R: WikiRepo, N: NameIndex, T: TranslationRewriter> {
+    repo: R,
+    names: N,
+    rewriter: T,
+}
+
+impl<R: WikiRepo, N: NameIndex, T: TranslationRewriter> WikiMergeService<R, N, T> {
+    pub fn new(repo: R, names: N, rewriter: T) -> Self {
+        Self {
+            repo,
+            names,
+            rewriter,
+        }
+    }
+
+    /// Merges `from_uid` into `into_uid` as the user asked and writes the kept name
+    /// over the merged one in the translations. Returns the kept entry and the
+    /// paragraphs changed.
+    pub async fn merge_by_user(
+        &self,
+        novel_id: i64,
+        from_uid: &str,
+        into_uid: &str,
+    ) -> Result<(WikiEntry, usize), AppError> {
+        let all = self.repo.entries(novel_id).await?;
+        let (Some(from), Some(into)) = (
+            all.iter().find(|e| e.uid == from_uid),
+            all.iter().find(|e| e.uid == into_uid),
+        ) else {
+            return Err(invalid("wiki-entry-missing"));
+        };
+        let rules = rules_for(from, into, &all);
+        let kept = self.merge(from_uid, into_uid, true).await?;
+        let changed = self.rewriter.rewrite(novel_id, &rules).await?;
+        self.names.reindex(novel_id, WIKI_LANG).await?;
+        Ok((kept, changed))
+    }
+
+    /// Makes entry `from` part of entry `into`: `into` takes `from`'s names as aliases,
+    /// the names and descriptions it lacks per language, its relations and notes, and
+    /// `from` is removed. A merge the user asked for makes `into` theirs.
+    pub async fn merge(
+        &self,
+        from_uid: &str,
+        into_uid: &str,
+        by_user: bool,
+    ) -> Result<WikiEntry, AppError> {
+        if from_uid == into_uid {
+            return Err(invalid("wiki-merge-same"));
+        }
+        let (Some((_, from)), Some((_, into))) = (
+            self.repo.entry(from_uid).await?,
+            self.repo.entry(into_uid).await?,
+        ) else {
+            return Err(invalid("wiki-entry-missing"));
+        };
+        let mut aliases = into.aliases.clone();
+        aliases.push(from.name.clone());
+        aliases.extend(from.aliases.iter().cloned());
+        let aliases = clean_list(aliases, &into.name);
+        let mut names = into.names.clone();
+        for (lang, name) in &from.names {
+            names.entry(lang.clone()).or_insert_with(|| name.clone());
+        }
+        let mut summaries = into.summaries.clone();
+        for (lang, text) in &from.summaries {
+            summaries
+                .entry(lang.clone())
+                .or_insert_with(|| text.clone());
+        }
+        let fields = EntryFields {
+            aliases: kept_aliases(&aliases, &into.name, &names, &into.blocked),
+            kind: into.kind.clone(),
+            name: into.name.clone(),
+            names,
+            summaries,
+            rank: into.rank.or(from.rank),
+            meta: from.meta.clone().merged(into.meta.clone()),
+            source: match by_user {
+                true => "user".into(),
+                false => into.source.clone(),
+            },
+        };
+        let now = now_ms();
+        self.repo.update_entry(into_uid, &fields, now).await?;
+        let first = match (into.first_chapter, from.first_chapter) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        self.repo.set_first_chapter(into_uid, first).await?;
+        self.repo.move_relations(from_uid, into_uid, now).await?;
+        self.repo.move_notes(from_uid, into_uid).await?;
+        self.names.move_entry(from_uid, into_uid).await?;
+        self.repo
+            .remove_entries(&[from_uid.to_string()], now)
+            .await?;
+        let (_, kept) = self
+            .repo
+            .entry(into_uid)
+            .await?
+            .ok_or_else(|| invalid("wiki-entry-missing"))?;
+        Ok(kept)
+    }
+}
+
+fn invalid(code: &str) -> AppError {
+    AppError::Invalid(code.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{FakeNameIndex, FakeTranslationRewriter, FakeWikiRepo};
+    use std::collections::BTreeMap;
+
+    type Service = WikiMergeService<FakeWikiRepo, FakeNameIndex, FakeTranslationRewriter>;
+
+    fn entry(uid: &str, name: &str, vi: &str, first: Option<i64>) -> WikiEntry {
+        WikiEntry {
+            uid: uid.into(),
+            kind: "character".into(),
+            name: name.into(),
+            names: BTreeMap::from([("vi".to_string(), vi.to_string())]),
+            summaries: BTreeMap::from([("en".to_string(), format!("about {uid}"))]),
+            first_chapter: first,
+            source: "ai".into(),
+            ..Default::default()
+        }
+    }
+
+    fn service(repo: FakeWikiRepo) -> Service {
+        WikiMergeService::new(
+            repo,
+            FakeNameIndex::default(),
+            FakeTranslationRewriter::default(),
+        )
+    }
+
+    fn pair() -> FakeWikiRepo {
+        FakeWikiRepo::default()
+            .with(entry("a", "Seol-Hwi", "Tuyết Hui", Some(2)))
+            .with(entry("b", "Seol Hwi", "Tuyết Huy", Some(5)))
+            .with(entry("c", "Mo", "Mặc", None))
+    }
+
+    #[tokio::test]
+    async fn the_kept_entry_takes_the_others_names_relations_and_chapter() {
+        let s = service(
+            pair()
+                .with_relation("ac", "a", "c", None)
+                .with_relation("ab", "a", "b", None)
+                .with_note("a", "vi", 2, "young"),
+        );
+        let kept = s.merge("a", "b", false).await.unwrap();
+        assert_eq!(kept.aliases, vec!["Seol-Hwi"]);
+        assert_eq!(
+            (kept.names["vi"].as_str(), kept.first_chapter),
+            ("Tuyết Huy", Some(2))
+        );
+        assert_eq!(kept.source, "ai");
+        let rels = s.repo.relations(1).await.unwrap();
+        assert_eq!(rels.len(), 1);
+        assert_eq!(
+            (rels[0].from_uid.as_str(), rels[0].to_uid.as_str()),
+            ("b", "c")
+        );
+        assert_eq!(s.repo.notes(1).await.unwrap()[0].entry_uid, "b");
+        assert_eq!(s.names.moves(), vec![("a".to_string(), "b".to_string())]);
+        assert_eq!(s.repo.entries(1).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_merge_by_the_user_rewrites_the_translations_and_is_theirs() {
+        let s = service(pair());
+        let (kept, _) = s.merge_by_user(1, "a", "b").await.unwrap();
+        assert_eq!(kept.source, "user");
+        let rules = s.rewriter.calls().remove(0).1;
+        assert_eq!(rules[0].find, "Tuyết Hui");
+        assert_eq!(s.names.calls(), vec![(1, "vi".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn merging_needs_two_entries() {
+        let s = service(pair());
+        let same = s.merge("a", "a", true).await.unwrap_err();
+        assert_eq!(same.to_string(), "wiki-merge-same");
+        let missing = s.merge_by_user(1, "a", "z").await.unwrap_err();
+        assert_eq!(missing.to_string(), "wiki-entry-missing");
+    }
+}

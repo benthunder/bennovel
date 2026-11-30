@@ -1087,25 +1087,6 @@ pub async fn wiki_apply_to_text<R: Runtime>(
     .await
 }
 
-/// Merges entry `from_uid` into `into_uid` (one entity written two ways).
-#[tauri::command]
-pub async fn wiki_merge<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    from_uid: String,
-    into_uid: String,
-) -> Result<wiki::Entry, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        let conn = db::open(&path)?;
-        let kept = super::smart_merge::merge_with_rules(&conn, novel_id, &from_uid, &into_uid)?.0;
-        wiki::index_names(&conn, None, novel_id, wiki::WIKI_LANG)?;
-        Ok(kept)
-    })
-    .await
-}
-
 /// The book's wiki entries that look like one written two ways, for the user to review
 /// before anything is merged.
 #[tauri::command]

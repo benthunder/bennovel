@@ -25,8 +25,9 @@
 use super::genre_terms::{embed, fold};
 use super::llm::{AiError, Chat};
 use super::rules::Rule;
-use super::smart_merge::{self, distance, safe_find, shown};
+use super::smart_merge::{self, safe_find, shown};
 use super::wiki::{self, Entry, EntryInput, WIKI_LANG};
+use bennovel_core::shared::cosine_distance;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -481,7 +482,7 @@ pub fn for_entry(
         .all
         .iter()
         .filter(|e| e.kind == me.kind && e.uid != me.uid)
-        .map(|e| (e, distance(&v, &embed(shown(e)))))
+        .map(|e| (e, cosine_distance(&v, &embed(shown(e)))))
         .collect();
     near.sort_by(|a, b| a.1.total_cmp(&b.1));
     uids.extend(near.into_iter().take(FOR_ENTRY).map(|(e, _)| e.uid.clone()));

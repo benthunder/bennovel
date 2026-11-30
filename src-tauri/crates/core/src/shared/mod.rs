@@ -1,7 +1,10 @@
 //! Code used by two or more modules.
 
 mod app_error;
+mod cosine_distance;
 mod detect_lang;
+mod embed;
+mod fold;
 mod head;
 mod library_file;
 mod now_iso;
@@ -11,7 +14,10 @@ mod replace_words;
 mod unique_slug;
 
 pub use app_error::AppError;
+pub use cosine_distance::cosine_distance;
 pub use detect_lang::detect_lang;
+pub use embed::{embed, DIMS};
+pub use fold::fold;
 pub use head::head;
 pub use library_file::library_file;
 pub use now_iso::now_iso;

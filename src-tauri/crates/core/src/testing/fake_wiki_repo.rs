@@ -358,6 +358,52 @@ impl WikiRepo for FakeWikiRepo {
         Ok(self.titles.iter().any(|t| t == name.trim()))
     }
 
+    async fn move_relations(&self, from: &str, into: &str, _at: i64) -> Result<(), AppError> {
+        let mut relations = self.relations.lock().unwrap();
+        let has = |rs: &[(WikiRelation, bool)], f: &str, t: &str, k: &str| {
+            rs.iter()
+                .any(|(r, _)| r.from_uid == f && r.to_uid == t && r.kind == k)
+        };
+        let snapshot = relations.clone();
+        for (r, removed) in relations.iter_mut().filter(|(_, removed)| !removed) {
+            let between = (r.from_uid == from && r.to_uid == into)
+                || (r.from_uid == into && r.to_uid == from);
+            let taken = (r.from_uid == from && has(&snapshot, into, &r.to_uid, &r.kind))
+                || (r.to_uid == from && has(&snapshot, &r.from_uid, into, &r.kind));
+            if between || taken {
+                *removed = true;
+                continue;
+            }
+            if r.from_uid == from {
+                r.from_uid = into.into();
+            }
+            if r.to_uid == from {
+                r.to_uid = into.into();
+            }
+        }
+        Ok(())
+    }
+
+    async fn move_notes(&self, from: &str, into: &str) -> Result<(), AppError> {
+        let mut notes = self.notes.lock().unwrap();
+        let taken: Vec<(String, i64)> = notes
+            .iter()
+            .filter(|n| n.entry_uid == into)
+            .map(|n| (n.lang.clone(), n.chapter))
+            .collect();
+        for n in notes.iter_mut().filter(|n| n.entry_uid == from) {
+            if !taken.contains(&(n.lang.clone(), n.chapter)) {
+                n.entry_uid = into.into();
+            }
+        }
+        Ok(())
+    }
+
+    async fn set_first_chapter(&self, uid: &str, first: Option<i64>) -> Result<(), AppError> {
+        self.edit_entry(uid, |e| e.first_chapter = first);
+        Ok(())
+    }
+
     async fn set_auto(&self, _novel_id: i64, auto: bool) -> Result<(), AppError> {
         *self.off.lock().unwrap() = !auto;
         Ok(())
