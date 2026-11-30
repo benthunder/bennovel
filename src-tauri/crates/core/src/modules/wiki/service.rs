@@ -1,16 +1,22 @@
+use super::flows::levels_flow::ask_ladders;
 use super::name_rules::is_blocked;
 use super::relate::relate;
 use super::relation_kind::rel_type;
 use super::store_user_entry::store_user_entry;
 use super::{
-    skip_key, BookWiki, NameIndex, NewRelation, TranslationRewriter, WikiEntry, WikiEntryInput,
-    WikiRepo, RAW, WIKI_LANG,
+    skip_key, BookWiki, Ladder, NameIndex, NewRelation, TranslationRewriter, WikiEntry,
+    WikiEntryInput, WikiRepo, RAW, WIKI_LANG,
 };
+use crate::ai_kit::Chat;
 use crate::modules::replace_rules::Rule;
 use crate::shared::{now_ms, AppError};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
-/// Use cases of a book's wiki that need no AI.
+/// Levels sent to the AI at most.
+const LEVELS: usize = 400;
+
+/// Use cases of a book's wiki: entries, relations, levels.
 pub struct WikiService<R: WikiRepo, N: NameIndex, T: TranslationRewriter> {
     repo: R,
     names: N,
@@ -234,6 +240,28 @@ impl<R: WikiRepo, N: NameIndex, T: TranslationRewriter> WikiService<R, N, T> {
             done += 1;
         }
         Ok(done)
+    }
+
+    /// Asks the AI to order every level of the book into ladders (`LEVELS` at most), then
+    /// sets each ladder as it answered. Returns the ladders.
+    pub async fn order_levels_by_ai(
+        &self,
+        llm: Arc<dyn Chat>,
+        novel_id: i64,
+    ) -> Result<Vec<Ladder>, AppError> {
+        let mut levels: Vec<WikiEntry> = self
+            .repo
+            .entries(novel_id)
+            .await?
+            .into_iter()
+            .filter(|e| e.kind == "level")
+            .collect();
+        levels.truncate(LEVELS);
+        let ladders = ask_ladders(llm, &levels).await?;
+        for l in &ladders {
+            self.set_ladder(novel_id, &l.system, &l.uids).await?;
+        }
+        Ok(ladders)
     }
 
     /// Sets a merge suggestion aside: the same entries are never suggested together again.
@@ -579,5 +607,22 @@ mod tests {
         let s = service();
         s.skip_merge(1, &["b".into(), "a".into()]).await.unwrap();
         assert_eq!(s.repo.skips(), vec!["a+b"]);
+    }
+
+    #[tokio::test]
+    async fn the_ai_orders_levels_and_they_become_the_users() {
+        let s = service();
+        let lv = |name: &str| {
+            serde_json::from_value(serde_json::json!({"kind": "level", "name": name})).unwrap()
+        };
+        let high = s.save(1, lv("Trúc Cơ")).await.unwrap();
+        let low = s.save(1, lv("Luyện Khí")).await.unwrap();
+        let reply = r#"{"ladders":[{"system":"Tu luyện","ids":[2,1]}]}"#;
+        let llm = Arc::new(crate::testing::FakeChat::new(vec![reply.into()]));
+        let ladders = s.order_levels_by_ai(llm, 1).await.unwrap();
+        assert_eq!(ladders[0].uids, vec![low.uid.clone(), high.uid.clone()]);
+        let (_, e) = s.repo.entry(&high.uid).await.unwrap().unwrap();
+        assert_eq!((e.rank, e.meta.system.as_str()), (Some(2), "Tu luyện"));
+        assert_eq!(e.source, "user");
     }
 }

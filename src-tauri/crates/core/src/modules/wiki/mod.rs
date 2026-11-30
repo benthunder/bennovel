@@ -24,9 +24,9 @@ mod vi_names;
 
 pub use dto::{
     AiAnswer, AiEntry, AiRelation, AllowedMerge, BookWiki, EntryFields, EntryMerge, KeptFacts,
-    MergeAnswer, MergeApplied, MergeBlock, MergeGroup, MergeGroupPick, MergePick, MergeReason,
-    MergeRun, MergeSuggestion, NewRelation, RawName, WikiEntry, WikiEntryInput, WikiMeta, WikiNote,
-    WikiRelation, RAW, WIKI_LANG,
+    Ladder, MergeAnswer, MergeApplied, MergeBlock, MergeGroup, MergeGroupPick, MergePick,
+    MergeReason, MergeRun, MergeSuggestion, NewRelation, RawName, WikiEntry, WikiEntryInput,
+    WikiMeta, WikiNote, WikiRelation, RAW, WIKI_LANG,
 };
 pub use found_names::found_names;
 pub use learn_service::WikiLearnService;

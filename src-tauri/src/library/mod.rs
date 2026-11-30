@@ -11,7 +11,6 @@ pub mod db;
 pub mod folder;
 pub mod genre_terms;
 pub mod global_wiki;
-pub mod levels;
 pub mod llm;
 pub mod names;
 pub mod ocr;

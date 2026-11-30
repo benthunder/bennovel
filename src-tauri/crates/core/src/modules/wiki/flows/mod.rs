@@ -1,4 +1,5 @@
 //! The wiki's AI flows: prompts and flow configs.
 
+pub mod levels_flow;
 pub mod merge_flow;
 pub mod prompts;

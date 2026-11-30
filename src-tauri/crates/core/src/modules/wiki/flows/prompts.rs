@@ -27,6 +27,19 @@ Chỉ trả về đúng một JSON, không giải thích thêm: {\"groups\":[{\"
     s
 }
 
+/// The prompt that orders a book's levels into ladders.
+pub const LEVELS_PROMPT: &str =
+    "You order the levels (cảnh giới, realms, ranks) of a web novel. You get \
+every level the wiki knows, numbered, with its Vietnamese name, the ladder and rank the \
+translation gave (often wrong or missing), where it first appears and a description.\n\
+- Put the levels in ladders: one per system of the story (cultivation, body tempering, \
+alchemy, rune master, beast ranks…). Name each ladder in Vietnamese, short; keep a name \
+already used when it fits.\n\
+- In each ladder, list the levels from lowest to highest. A minor stage (sơ kỳ, trung kỳ, \
+hậu kỳ, đỉnh phong; tầng 1…9) comes right after its major realm, in order.\n\
+- Every number goes in exactly one ladder. Do not invent levels.\n\
+Reply with JSON only: {\"ladders\": [{\"system\": \"...\", \"ids\": [3, 1, 2]}]}";
+
 #[cfg(test)]
 mod tests {
     use super::*;

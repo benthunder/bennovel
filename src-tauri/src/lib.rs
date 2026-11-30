@@ -189,7 +189,7 @@ pub fn run() {
             library::commands::wiki_retranslate_ask,
             library::commands::wiki_retranslate_apply,
             modules::wiki::tauri_commands::wiki_levels_set,
-            library::commands::wiki_levels_ai,
+            modules::wiki::tauri_commands::wiki_levels_ai,
             modules::wiki::tauri_commands::wiki_merge_apply,
             library::commands::ai_prefs_get,
             library::commands::ai_prefs_set,
