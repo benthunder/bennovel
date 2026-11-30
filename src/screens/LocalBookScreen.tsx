@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ChapterSheet, useSectionName } from '../components/ChapterSheet';
-import { BookOpenIcon, ChevronLeftIcon, DownloadIcon, LanguagesIcon, ListIcon, MaximizeIcon, MinimizeIcon, SlidersIcon, SparklesIcon } from '../components/Icons';
+import { BookOpenIcon, ChevronLeftIcon, DownloadIcon, ListIcon, MaximizeIcon, MinimizeIcon, SlidersIcon, SparklesIcon } from '../components/Icons';
 import { ReaderChrome, ReaderStatusBar, useImmersive } from '../components/ReaderChrome';
 import { ReaderTools, type ToolsTab, type Translation } from '../components/ReaderTools';
 import { Spinner } from '../components/ui';
 import { WikiPopup, markWikiTerms, wikiTerms, type WikiTerms } from '../components/WikiPopup';
-import { RetranslateSheet } from '../components/WikiNameTools';
 import { applyReplaceRules, getBookRules, saveBookRules } from '../data/repository';
 import { CONTENT_LANGS, type ContentLang, type ReplaceRule } from '../data/types';
 import { useI18n } from '../i18n';
@@ -521,23 +520,15 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   // Watches the content's height once; the callback reads the latest render's helpers.
   const contentRef = useRef<HTMLDivElement>(null);
   /**
-   * Text selected in a chapter. Words (a name, a term): a button by them translates
-   * them again with the sentences around them (`RetranslateSheet`), and another the
-   * whole paragraph. More than that (a sentence, several paragraphs): once the selection
-   * stops moving, the whole paragraphs it touches are translated at once
-   * (`translatePassage`). Library books only.
+   * The text last selected in a chapter: the part and the whole paragraphs it touches.
+   * Nothing is done with it until "Translate / rewrite the selection" in the AI tab
+   * (`translatePassage`). It outlives the selection itself (a tap on a button clears that
+   * first) and goes when a new selection starts in the chapter, or once it is used.
+   * Library books only.
    */
-  const [picked, setPicked] = useState<{ text: string; at: number; passage: string; paras: number[]; x: number; y: number } | null>(null);
-  const [retr, setRetr] = useState<{ text: string; at: number; passage: string } | null>(null);
-  const translatePassageRef = useRef(translatePassage);
-  translatePassageRef.current = translatePassage;
+  const [picked, setPicked] = useState<{ text: string; at: number; paras: number[] } | null>(null);
   useEffect(() => {
     if (!place) return;
-    // A finger or the mouse still down: the selection is still being made.
-    let down = false;
-    let timer: number | undefined;
-    const onDown = () => { down = true; };
-    const onUp = () => { down = false; };
     /** The part and the paragraphs (their `data-i`) the selection touches, within the part it starts in. */
     const read = () => {
       const sel = window.getSelection();
@@ -550,46 +541,34 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
       const paras = [...part.querySelectorAll<HTMLElement>('p[data-i]')]
         .filter(p => range.intersectsNode(p))
         .map(p => Number(p.dataset.i));
-      return { sel, text, node, part, range, paras, at: Number(part.getAttribute('data-part')) };
+      return paras.length ? { text, paras, at: Number(part.getAttribute('data-part')) } : null;
     };
     const onSel = () => {
-      window.clearTimeout(timer);
       const r = read();
-      if (!r || !r.paras.length) { setPicked(null); return; }
-      if ([...r.text].length <= 40 && r.paras.length === 1) {
-        const box = r.range.getBoundingClientRect();
-        // The paragraph the words were selected in: the AI reads that one first.
-        const passage = r.node?.closest('p')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-        setPicked({ text: r.text, at: r.at, passage, paras: r.paras, x: box.left + box.width / 2, y: box.bottom });
-        return;
-      }
-      setPicked(null);
-      const key = `${r.at}:${r.paras.join(',')}`;
-      const fire = () => {
-        if (down) { timer = window.setTimeout(fire, 300); return; }
-        const now = read();
-        if (!now || `${now.at}:${now.paras.join(',')}` !== key) return;
-        now.sel.removeAllRanges();
-        void translatePassageRef.current(now.at, now.paras);
-      };
-      timer = window.setTimeout(fire, 700);
+      if (r) setPicked(p => p && p.at === r.at && p.text === r.text && p.paras.join() === r.paras.join() ? p : r);
+    };
+    // A press on the text with nothing selected: a new selection (or none) starts.
+    const onDown = (e: Event) => {
+      if (window.getSelection()?.toString()) return;
+      if (e.target instanceof Node && contentRef.current?.contains(e.target)) setPicked(null);
     };
     document.addEventListener('selectionchange', onSel);
     document.addEventListener('pointerdown', onDown, true);
-    document.addEventListener('pointerup', onUp, true);
-    document.addEventListener('pointercancel', onUp, true);
-    document.addEventListener('touchstart', onDown, true);
-    document.addEventListener('touchend', onUp, true);
     return () => {
-      window.clearTimeout(timer);
       document.removeEventListener('selectionchange', onSel);
       document.removeEventListener('pointerdown', onDown, true);
-      document.removeEventListener('pointerup', onUp, true);
-      document.removeEventListener('pointercancel', onUp, true);
-      document.removeEventListener('touchstart', onDown, true);
-      document.removeEventListener('touchend', onUp, true);
     };
   }, [place?.novelId]);
+  /** Translates (or, for a book already in that language, rewrites) the paragraphs picked. */
+  const translatePicked = () => {
+    if (!picked) return;
+    const { at, paras } = picked;
+    setPicked(null);
+    window.getSelection()?.removeAllRanges();
+    // On a phone the sheet would hide the paragraphs coming back.
+    if (lay.isPhone) setTools(null);
+    void translatePassage(at, paras);
+  };
   const onResize = useRef(() => {});
   onResize.current = () => { if (!landing.current) keep(); grow(); };
   useEffect(() => {
@@ -783,36 +762,14 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
           onOpenWiki={() => { setWikiPop(null); app.push({ s: 'bookWiki', novelId: place.novelId, title: book.title ?? t('book.untitled'), lang: wikiPop.lang }); }} />
       )}
 
-      {picked && place && !retr && (
-        <div style={{ position: 'fixed', zIndex: 45, display: 'flex', gap: 8, left: Math.min(Math.max(8, picked.x - 130), window.innerWidth - 268), top: Math.min(picked.y + 10, window.innerHeight - 56) }}>
-          <button type="button" data-reader-retranslate className="btn btn-primary"
-            onMouseDown={e => e.preventDefault()}
-            onClick={e => { e.stopPropagation(); setRetr({ text: picked.text, at: picked.at, passage: picked.passage }); setPicked(null); window.getSelection()?.removeAllRanges(); }}
-            style={{ height: 38, padding: '0 14px', gap: 6, boxShadow: 'var(--glass-shadow)' }}>
-            <LanguagesIcon size={14} />{t('reader.retranslate')}
-          </button>
-          <button type="button" data-reader-passage className="btn btn-primary"
-            onMouseDown={e => e.preventDefault()}
-            onClick={e => { e.stopPropagation(); const { at, paras } = picked; setPicked(null); window.getSelection()?.removeAllRanges(); void translatePassage(at, paras); }}
-            style={{ height: 38, padding: '0 14px', gap: 6, boxShadow: 'var(--glass-shadow)' }}>
-            <SparklesIcon size={14} />{t('reader.passage')}
-          </button>
-        </div>
-      )}
-
-      {retr && place && (
-        <RetranslateSheet novelId={place.novelId} lang="vi" target={{ text: retr.text, chapterIndex: retr.at, passage: retr.passage, label: `“${retr.text}”` }}
-          onClose={() => setRetr(null)}
-          onDone={() => { app.reloadText(); app.reloadAi(); }} />
-      )}
-
       {toc && <ChapterSheet sections={book.sections} current={index} marks={marks ?? undefined} onPick={jump} onClose={() => setToc(false)} />}
 
       {tools && (
         <ReaderTools key={tools} initialTab={tools} glossary={NO_GLOSSARY} lang={lang} rulesLang={rulesLang} rules={rules} onRulesChange={changeRules}
           onClose={() => setTools(null)} onTranslate={tr => void translateChapter(tr)}
           onTranslateFrom={place ? translateFrom : undefined} aiLangs={[...AI_LANGS]} aiHint={t('ai.hint')}
-          aiBook={place ? { user: place.user, novelId: place.novelId } : undefined} />
+          aiBook={place ? { user: place.user, novelId: place.novelId } : undefined}
+          picked={place ? (picked ? { text: picked.text, paras: picked.paras.length } : null) : undefined} onPicked={translatePicked} />
       )}
     </div>
   );

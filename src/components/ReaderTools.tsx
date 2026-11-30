@@ -21,7 +21,7 @@ const MARGIN_TEXT = { narrow: 95, normal: 90, wide: 80 };
  * Reading settings and the (simulated) AI dictionary / translator.
  * Phone: bottom sheet over the chapter. Tablet and desktop: a side panel the chapter makes room for.
  */
-export function ReaderTools({ glossary, lang, rulesLang, rules, onRulesChange, onClose, onTranslate, onTranslateFrom, aiLangs, aiHint, aiBook, initialTab = 'reading' }: {
+export function ReaderTools({ glossary, lang, rulesLang, rules, onRulesChange, onClose, onTranslate, onTranslateFrom, aiLangs, aiHint, aiBook, picked, onPicked, initialTab = 'reading' }: {
   glossary: Record<string, GlossaryTerm>;
   /** Language of the text on screen; replace rules are kept per language. */
   lang: ContentLang;
@@ -39,6 +39,12 @@ export function ReaderTools({ glossary, lang, rulesLang, rules, onRulesChange, o
   aiHint?: string;
   /** The library book: its genre and instructions for the AI are shown and kept with it. */
   aiBook?: { user: string; novelId: number };
+  /**
+   * The text selected in the chapter, for "translate / rewrite the selection" (its
+   * whole paragraphs): null while nothing is; no such action when left out.
+   */
+  picked?: { text: string; paras: number } | null;
+  onPicked?: () => void;
   initialTab?: ToolsTab;
 }) {
   const { t } = useI18n();
@@ -63,7 +69,7 @@ export function ReaderTools({ glossary, lang, rulesLang, rules, onRulesChange, o
         <div className="nx-scroll" style={{ overflowY: 'auto', padding: '0 20px calc(env(safe-area-inset-bottom) + 30px)', display: 'flex', flexDirection: 'column', gap: 18 }}>
           {tab === 'reading' && <ReadingTab />}
           {tab === 'replace' && <ReplaceTab lang={rulesLang ?? lang} rules={rules} onChange={onRulesChange} />}
-          {tab === 'ai' && <AiTab glossary={glossary} currentLang={lang} onTranslate={onTranslate} onTranslateFrom={onTranslateFrom} langs={aiLangs} hint={aiHint} book={aiBook} />}
+          {tab === 'ai' && <AiTab glossary={glossary} currentLang={lang} onTranslate={onTranslate} onTranslateFrom={onTranslateFrom} langs={aiLangs} hint={aiHint} book={aiBook} picked={picked} onPicked={onPicked} />}
         </div>
       </div>
     </div>
@@ -237,7 +243,7 @@ function ReplaceTab({ lang, rules, onChange }: { lang: ContentLang; rules: Repla
 const panel: React.CSSProperties = { borderRadius: 30, background: 'var(--frost)', padding: 16, display: 'flex', flexDirection: 'column', gap: 12 };
 const panelIcon = (bg: string, fg: string): React.CSSProperties => ({ width: 34, height: 34, borderRadius: '50%', background: bg, color: fg, display: 'grid', placeItems: 'center' });
 
-function AiTab({ glossary: terms, currentLang, onTranslate, onTranslateFrom, langs, hint, book }: {
+function AiTab({ glossary: terms, currentLang, onTranslate, onTranslateFrom, langs, hint, book, picked, onPicked }: {
   glossary: Record<string, GlossaryTerm>;
   currentLang: ContentLang;
   onTranslate: (t: Translation) => void;
@@ -245,6 +251,8 @@ function AiTab({ glossary: terms, currentLang, onTranslate, onTranslateFrom, lan
   langs?: ContentLangInfo[];
   hint?: string;
   book?: { user: string; novelId: number };
+  picked?: { text: string; paras: number } | null;
+  onPicked?: () => void;
 }) {
   const { t } = useI18n();
   // The book's genre and instructions, the same ones "translate the whole book" uses.
@@ -291,6 +299,27 @@ function AiTab({ glossary: terms, currentLang, onTranslate, onTranslateFrom, lan
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {picked !== undefined && onPicked && (
+        <div style={panel} data-ai-picked={picked ? 'ready' : 'none'}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={panelIcon('var(--color-accent-300)', 'var(--color-accent-900)')}><SparklesIcon size={17} /></span>
+            <div className="display" style={{ fontSize: 18 }}>{t('tr.picked')}</div>
+          </div>
+          {picked ? (
+            <div style={{ background: 'var(--color-bg)', borderRadius: 16, padding: '10px 12px', fontSize: 13, display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>“{picked.text}”</span>
+              <span className="muted" style={{ fontSize: 11 }}>{t('tr.pickedParas', { n: picked.paras })}</span>
+            </div>
+          ) : (
+            <div className="muted" style={{ fontSize: 12 }}>{t('tr.pickedNone')}</div>
+          )}
+          <button type="button" data-ai-picked-run className="btn btn-primary" style={{ height: 48, fontSize: 15, gap: 8 }} disabled={!picked}
+            onMouseDown={e => e.preventDefault()} onClick={onPicked}>
+            <SparklesIcon size={15} />{t('tr.pickedRun')}
+          </button>
+          <div className="muted" style={{ fontSize: 11, marginTop: -4 }}>{t('tr.pickedSub')}</div>
+        </div>
+      )}
       <div style={panel}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span style={panelIcon('var(--color-accent-2-300)', 'var(--color-accent-2-900)')}><BookIcon size={17} /></span>

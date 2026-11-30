@@ -677,45 +677,27 @@ test('an entry is translated again with the sentences around it, then checked ag
   expect((await calls(page)).find(c => c.cmd === 'wiki_merge_entry_allow')?.args).toMatchObject({ intoUid: 'a', fromUids: ['i'] });
 });
 
-test('words selected in a chapter are translated again and become a wiki entry', async ({ page }, info) => {
-  await nativeApp(page);
-  await page.goto('/');
-  await page.getByText('Võ Động Càn Khôn').filter({ visible: true }).first().click();
-  await page.getByRole('button', { name: /Bắt đầu đọc|Đọc tiếp/ }).filter({ visible: true }).first().click();
-  const first = page.locator('[data-part="0"]');
-  await expect(first.getByText('萧炎 走了过来。')).toBeVisible();
-  await first.getByText('萧炎 走了过来。').evaluate(p => {
-    const node = p.firstChild!;
-    const r = document.createRange();
-    r.setStart(node, 0);
-    r.setEnd(node, 2);
-    const sel = window.getSelection()!;
-    sel.removeAllRanges();
-    sel.addRange(r);
-  });
-  const button = page.locator('[data-reader-retranslate]');
-  await expect(button).toBeVisible();
-  await page.screenshot({ path: `test-results/wiki-${info.project.name}-reader-select.png` });
-  await button.click();
-  const sheet = page.locator('[data-retranslate-sheet]');
-  await expect(sheet.locator('[data-retr-name]')).toHaveValue('Tiêu Viêm');
-  expect((await calls(page)).find(c => c.cmd === 'wiki_retranslate_ask')?.args).toMatchObject({ target: { text: '萧炎', chapterIndex: 0 } });
-  await expect(sheet).toContainText('Chưa có trong wiki');
-  await page.screenshot({ path: `test-results/wiki-${info.project.name}-reader-retranslate.png` });
-  await sheet.getByRole('button', { name: 'Dùng tên này' }).click();
-  expect((await calls(page)).find(c => c.cmd === 'wiki_retranslate_apply')?.args).toMatchObject({
-    keep: { uid: null, raw: '萧炎', name: 'Tiêu Viêm', kind: 'character', old: ['萧炎'] }
-  });
-  await expect(sheet.locator('[data-merge-check="none"]')).toHaveCount(1);
-});
+/** Opens the reader's tools on the AI tab. */
+async function openAiTab(page: Page) {
+  await page.getByRole('button', { name: 'Công cụ đọc' }).filter({ visible: true }).first().click();
+  await page.getByText('Công cụ AI', { exact: true }).click();
+}
 
-test('a sentence selected in a chapter translates its whole paragraphs at once', async ({ page }, info) => {
+test('selected text is translated only from the AI tab, whole paragraphs at once', async ({ page }, info) => {
   await nativeApp(page);
   await page.goto('/');
   await page.getByText('Võ Động Càn Khôn').filter({ visible: true }).first().click();
   await page.getByRole('button', { name: /Bắt đầu đọc|Đọc tiếp/ }).filter({ visible: true }).first().click();
   const first = page.locator('[data-part="0"]');
   await expect(first.getByText('萧炎 走了过来。')).toBeVisible();
+
+  // Nothing selected: the action is there, off, with a hint.
+  await openAiTab(page);
+  const box = page.locator('[data-ai-picked]');
+  await expect(box).toHaveAttribute('data-ai-picked', 'none');
+  await expect(page.locator('[data-ai-picked-run]')).toBeDisabled();
+  await page.getByRole('button', { name: 'Đóng' }).filter({ visible: true }).first().click();
+
   // From the middle of the first paragraph to the middle of the second: both, whole.
   await first.evaluate(part => {
     const ps = part.querySelectorAll('p[data-i]');
@@ -728,10 +710,17 @@ test('a sentence selected in a chapter translates its whole paragraphs at once',
     sel.removeAllRanges();
     sel.addRange(r);
   });
-  // No button for words: the selection is a passage.
-  await expect(page.locator('[data-reader-retranslate]')).toHaveCount(0);
-  await expect(first.locator('p[data-passage="waiting"]')).toHaveCount(2);
-  await page.screenshot({ path: `test-results/wiki-${info.project.name}-passage-waiting.png` });
+  // No floating buttons, and nothing is translated by selecting alone.
+  await page.waitForTimeout(1200);
+  await expect(page.locator('[data-reader-retranslate], [data-reader-passage]')).toHaveCount(0);
+  await expect(first.locator('p[data-passage]')).toHaveCount(0);
+  expect((await calls(page)).filter(c => c.cmd === 'ai_translate_passage')).toEqual([]);
+
+  await openAiTab(page);
+  await expect(box).toHaveAttribute('data-ai-picked', 'ready');
+  await expect(box).toContainText('2 đoạn');
+  await page.screenshot({ path: `test-results/wiki-${info.project.name}-picked-ai-tab.png` });
+  await page.locator('[data-ai-picked-run]').click();
   await expect(first.locator('p[data-i="0"]')).toHaveText('Lâm Động nhìn người của Đạo Tông.');
   await expect(first.locator('p[data-i="1"]')).toHaveText('Động thiếu cười.');
   await expect(first.locator('p[data-i="2"]')).toHaveText('萧炎 走了过来。');
@@ -739,8 +728,9 @@ test('a sentence selected in a chapter translates its whole paragraphs at once',
     expect.objectContaining({ novelId: 1, index: 0, shown: [0, 1], fromAi: false })
   ]);
   await page.screenshot({ path: `test-results/wiki-${info.project.name}-passage-done.png` });
+  if (info.project.name === 'desktop') await page.getByRole('button', { name: 'Đóng' }).filter({ visible: true }).first().click();
 
-  // Words: the paragraph's button translates the one they are in.
+  // Words: the paragraph they are in.
   await first.locator('p[data-i="2"]').evaluate(p => {
     const r = document.createRange();
     r.setStart(p.firstChild!, 0);
@@ -749,7 +739,9 @@ test('a sentence selected in a chapter translates its whole paragraphs at once',
     sel.removeAllRanges();
     sel.addRange(r);
   });
-  await page.locator('[data-reader-passage]').click();
+  await openAiTab(page);
+  await expect(box).toContainText('萧炎');
+  await page.locator('[data-ai-picked-run]').click();
   await expect(first.locator('p[data-i="2"]')).toHaveText('Tiêu Viêm bước tới.');
 });
 
