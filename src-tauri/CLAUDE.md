@@ -139,7 +139,8 @@ Rules:
 - Fakes implement the same traits as production code, so a trait change breaks the fake at
   compile time, not silently at runtime.
 - `testing/` is `#[cfg(test)]`-only. Test names describe behavior: `skips_step_when_cached`.
-- Cross-module / end-to-end tests go in `src-tauri/tests/`.
+- No separate test files or `tests/` folder: every test, including end-to-end flow tests, lives in
+  the `mod tests` of the file it covers. `testing/` holds only shared fakes, never tests.
 
 ## 7. Before a PR
 `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test` pass. Keep PRs to one feature/module.
