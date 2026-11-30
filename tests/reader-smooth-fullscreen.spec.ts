@@ -2,7 +2,8 @@ import { expect, test, type Page } from '@playwright/test';
 
 // The next chapter comes in while the reader scrolls down. It used to lay out all of its
 // paragraphs (300 here) in one frame: on a 4x slower CPU that frame took ~110-160 ms and
-// the scroll stopped for it. Now it comes in a few paragraphs a frame (~30-40 ms at worst).
+// the scroll stopped for it. Now it comes in a few paragraphs at a time, between frames
+// (~30-40 ms at worst), and only once the reader is nearly through the chapter before.
 
 async function openLongBook(page: Page) {
   await page.addInitScript(() => {
@@ -70,8 +71,9 @@ test('the next chapter comes in without stopping the scroll', async ({ page }, i
     return { worst: Math.round(Math.max(...frames)), parts: document.querySelectorAll('[data-part][data-ready]').length };
   });
   console.log('next chapter', JSON.stringify(r));
-  expect(r.parts).toBeGreaterThan(1);
   expect(r.worst).toBeLessThan(90);
+  // It lays out between frames, so it may still be coming in when the scroll stops.
+  await expect(page.locator('[data-part="1"][data-ready]')).toBeAttached();
 });
 
 test('the full-screen button hides the bars and the header, and gives them back', async ({ page }) => {
@@ -105,4 +107,25 @@ test('the full-screen button hides the bars and the header, and gives them back'
   await expect.poll(async () => (await calls()).at(-1)).toBe(false);
   await page.getByRole('button', { name: /Continue/ }).filter({ visible: true }).first().click();
   await expect.poll(async () => (await calls()).at(-1)).toBe(true);
+});
+
+test('the next chapter is added only once the reader is nearly through the current one', async ({ page }, info) => {
+  test.skip(info.project.name !== 'phone', 'one device is enough');
+  await openLongBook(page);
+  const parts = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-part]')].map(p => Number(p.dataset.part)));
+  const scrollToEnd = (screensLeft: number) => page.evaluate(n => {
+    const el = document.querySelector<HTMLElement>('.nx-scroll')!;
+    const part = document.querySelector<HTMLElement>('[data-part="0"]')!;
+    el.scrollTop = part.offsetTop + part.offsetHeight - el.clientHeight * (1 + n);
+  }, screensLeft);
+  await page.waitForTimeout(300);
+  // Reading through the chapter: scrolling alone adds nothing.
+  await scrollToEnd(4);
+  await page.waitForTimeout(300);
+  expect(await parts()).toEqual([0]);
+  await expect(page.locator('[data-next-loading]')).toBeAttached();
+  // Nearly through it: the next one comes in after it.
+  await scrollToEnd(0.5);
+  await expect.poll(parts).toEqual([0, 1]);
+  await expect(page.locator('[data-part="1"][data-ready]')).toBeAttached();
 });
