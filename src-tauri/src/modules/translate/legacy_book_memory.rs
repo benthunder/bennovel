@@ -3,11 +3,13 @@ use crate::library::{db, wiki};
 use crate::modules::cast::cast_service;
 use crate::modules::genre_terms;
 use crate::modules::global_wiki::global_wiki_service;
+use crate::modules::wiki::recall_service;
 use crate::shared::block_on_library;
 use bennovel_core::ai_kit::{AiError, Chat};
 use bennovel_core::modules::global_wiki::GlobalHits;
 use bennovel_core::modules::translate::reply_text::WIKI_MARK;
 use bennovel_core::modules::translate::{BookMemory, MemoryAt};
+use bennovel_core::modules::wiki::WikiRecall;
 use bennovel_core::shared::AppError;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -39,11 +41,16 @@ impl LegacyBookMemory {
         })
     }
 
+    /// What the book's wiki knows of the names `text` has.
+    fn wiki_recall(&self, at: &MemoryAt, text: &str) -> Result<WikiRecall, AppError> {
+        block_on_library(&self.db, |db| async move {
+            recall_service(db).recall(at.novel_id, text, &at.lang).await
+        })
+    }
+
     /// The wiki looked up again for a part, with what the text's recall found.
     fn fresh_recall(&self, at: &MemoryAt, notes: &MemoryNotes, part: &str) -> String {
-        let fresh = db::open(&self.db)
-            .and_then(|conn| wiki::recall(&conn, None, at.novel_id, part, &at.lang));
-        match fresh {
+        match self.wiki_recall(at, part) {
             Ok(r) => r.with(&notes.recall).prompt(part),
             Err(e) => {
                 eprintln!("ai part recall: {e}");
@@ -60,7 +67,7 @@ impl BookMemory for LegacyBookMemory {
         text: &str,
         genre: &str,
         glossary: &[(String, String)],
-        llm: Option<&dyn Chat>,
+        _llm: Option<&dyn Chat>,
     ) -> Result<Value, AppError> {
         let cast = block_on_library(&self.db, |db| async move {
             cast_service(db).load(at.novel_id, text, &at.lang).await
@@ -70,8 +77,7 @@ impl BookMemory for LegacyBookMemory {
         // Spellings the table has no exact match for, through its vector table.
         genre_terms::near(&mut terms, text);
         wiki::index_names(&conn, None, at.novel_id, &at.lang)?;
-        let recall =
-            wiki::recall(&conn, llm, at.novel_id, text, &at.lang).map_err(AiError::from)?;
+        let recall = self.wiki_recall(at, text)?;
         let global = self.global(&conn, at, text)?;
         let notes = MemoryNotes {
             genre_terms: terms.without(&global.pairs()),

@@ -30,6 +30,7 @@ mod wiki_entry;
 mod wiki_entry_input;
 mod wiki_meta;
 mod wiki_note;
+mod wiki_recall;
 mod wiki_relation;
 mod wiki_translated;
 
@@ -65,5 +66,6 @@ pub use wiki_entry::{WikiEntry, RAW, WIKI_LANG};
 pub use wiki_entry_input::WikiEntryInput;
 pub use wiki_meta::WikiMeta;
 pub use wiki_note::WikiNote;
+pub use wiki_recall::WikiRecall;
 pub use wiki_relation::WikiRelation;
 pub use wiki_translated::WikiTranslated;
