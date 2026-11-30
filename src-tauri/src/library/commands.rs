@@ -523,52 +523,6 @@ pub async fn llm_config_set<R: Runtime>(
     .await
 }
 
-/// How many parts of a chapter go to the LLM at the same time, with its range.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiParallel {
-    pub value: usize,
-    pub default: usize,
-    pub min: usize,
-    pub max: usize,
-}
-
-fn ai_parallel_of(value: usize) -> AiParallel {
-    AiParallel {
-        value,
-        default: translate::PARALLEL_DEFAULT,
-        min: translate::PARALLEL_MIN,
-        max: translate::PARALLEL_MAX,
-    }
-}
-
-/// The "translation threads" setting (advanced settings in Profile).
-#[tauri::command]
-pub async fn ai_parallel_get<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-) -> Result<AiParallel, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(ai_parallel_of(translate::parallel(&db::open(&path)?)?))).await
-}
-
-/// Saves it, brought into its range; the next chapter translated uses it.
-#[tauri::command]
-pub async fn ai_parallel_set<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    value: usize,
-) -> Result<AiParallel, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        Ok(ai_parallel_of(translate::set_parallel(
-            &db::open(&path)?,
-            value,
-        )?))
-    })
-    .await
-}
-
 fn llm_for(conn: &rusqlite::Connection) -> Result<llm::OpenAi, AiError> {
     Ok(llm::OpenAi::new(llm::load(conn)?.ok_or(AiError::NotSet)?))
 }
@@ -829,86 +783,6 @@ pub async fn ai_translate_passage<R: Runtime>(
     .await
 }
 
-/// The AI text of a chapter, if it was made.
-#[tauri::command]
-pub async fn ai_chapter<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    index: usize,
-    lang: String,
-    style: String,
-) -> Result<Option<translate::Translated>, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        let conn = db::open(&path)?;
-        let chapter_id = chapter_id(&conn, novel_id, index)?;
-        Ok(translate::get(&conn, chapter_id, &lang, &style)?)
-    })
-    .await
-}
-
-/// The draft of a chapter being translated: the parts back so far, to read while the
-/// rest comes.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiDraft {
-    title: String,
-    paragraphs: Vec<String>,
-    /// Where each paragraph goes in the chapter: the position of the raw block it
-    /// translates, so the reader can put each one in place as it comes.
-    positions: Vec<i64>,
-}
-
-#[tauri::command]
-pub async fn ai_chapter_draft<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    index: usize,
-    lang: String,
-    style: String,
-) -> Result<Option<AiDraft>, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        let conn = db::open(&path)?;
-        let chapter_id = chapter_id(&conn, novel_id, index)?;
-        Ok(
-            translate::draft(&conn, chapter_id, &lang, &style)?.map(|(title, blocks)| {
-                let (positions, paragraphs) = blocks.into_iter().unzip();
-                AiDraft {
-                    title,
-                    paragraphs,
-                    positions,
-                }
-            }),
-        )
-    })
-    .await
-}
-
-/// Which chapters have an AI version, and in which languages and styles.
-#[tauri::command]
-pub async fn ai_marks<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-) -> Result<Vec<translate::Mark>, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(translate::marks(&db::open(&path)?, novel_id)?)).await
-}
-
-/// The AI versions of a book (language, style, chapters done).
-#[tauri::command]
-pub async fn ai_versions<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-) -> Result<Vec<translate::Version>, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(translate::versions(&db::open(&path)?, novel_id)?)).await
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Queued {
@@ -1066,26 +940,4 @@ pub async fn ai_resume<R: Runtime>(
         .kick(path.clone(), user.clone());
     queue.kick(path, user, ui_lang);
     Ok(())
-}
-
-/// A book's genre and the user's own instructions for its prompts.
-#[tauri::command]
-pub async fn ai_prefs_get<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-) -> Result<translate::Prefs, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(translate::prefs(&db::open(&path)?, novel_id)?)).await
-}
-
-#[tauri::command]
-pub async fn ai_prefs_set<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    prefs: translate::Prefs,
-) -> Result<(), AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(translate::set_prefs(&db::open(&path)?, novel_id, &prefs)?)).await
 }

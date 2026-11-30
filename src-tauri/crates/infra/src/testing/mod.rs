@@ -1,6 +1,7 @@
 //! Shared test database and seeds (also other crates', with feature `testing`).
 
 mod seed_book;
+mod seed_chapter_text;
 mod seed_chapters;
 mod seed_segment;
 mod seed_translation;
@@ -8,6 +9,7 @@ mod seed_wiki;
 mod test_db;
 
 pub use seed_book::seed_book;
+pub use seed_chapter_text::seed_chapter_text;
 pub use seed_chapters::seed_chapters;
 pub use seed_segment::seed_segment;
 pub use seed_translation::seed_translation;

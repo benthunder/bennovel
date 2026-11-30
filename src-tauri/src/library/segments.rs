@@ -14,35 +14,12 @@
 //! and position, never by id.
 
 use super::blocks;
-use crate::book::image;
+use bennovel_core::shared::block::{segment_of, segment_paragraph};
 use rusqlite::{params, Connection};
 
 /// `style` as the table keeps it: empty for the book's own text.
 fn style_key(style: Option<&str>) -> &str {
     style.unwrap_or("")
-}
-
-/// (type, content) of the segment for paragraph `p`; None for an empty one.
-fn row_of(p: &str) -> Option<(&'static str, String)> {
-    if let Some(key) = image::key_of(p) {
-        return Some(("img", key.to_string()));
-    }
-    let sentences = blocks::sentences(p);
-    if sentences.is_empty() {
-        return None;
-    }
-    Some(("text", serde_json::to_string(&sentences).ok()?))
-}
-
-/// The paragraph a segment stands for (a picture is `IMAGE_MARK + key`).
-fn paragraph_of(kind: &str, content: &str) -> String {
-    if kind == "img" {
-        return image::paragraph(content);
-    }
-    match serde_json::from_str::<Vec<String>>(content) {
-        Ok(sentences) => blocks::join(&sentences),
-        Err(_) => content.to_string(),
-    }
 }
 
 /// Writes `blocks` as the segments at positions `start..` of the chapter's text in
@@ -68,7 +45,7 @@ pub fn put<S: AsRef<str>>(
     )?;
     for (k, block) in blocks.iter().enumerate() {
         let position = (start + k) as i64;
-        match row_of(block.as_ref()) {
+        match segment_of(block.as_ref()) {
             Some((kind, content)) => {
                 insert.execute(params![chapter_id, lang, style, position, kind, content])?
             }
@@ -116,7 +93,7 @@ pub fn paragraphs(
          where chapter_id = ?1 and lang = ?2 and style = ?3 order by position",
     )?;
     let rows = stmt.query_map(params![chapter_id, lang, style_key(style)], |r| {
-        Ok(paragraph_of(
+        Ok(segment_paragraph(
             &r.get::<_, String>(0)?,
             &r.get::<_, String>(1)?,
         ))
@@ -139,7 +116,7 @@ pub fn placed(
     let rows = stmt.query_map(params![chapter_id, lang, style_key(style)], |r| {
         Ok((
             r.get::<_, i64>(0)?,
-            paragraph_of(&r.get::<_, String>(1)?, &r.get::<_, String>(2)?),
+            segment_paragraph(&r.get::<_, String>(1)?, &r.get::<_, String>(2)?),
         ))
     })?;
     rows.collect()

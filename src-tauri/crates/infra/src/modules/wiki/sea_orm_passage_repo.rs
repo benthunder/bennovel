@@ -1,5 +1,5 @@
-use crate::db_err;
 use crate::entities::{chapter, segment};
+use crate::{chapter_at, chapter_ids, db_err};
 use bennovel_core::modules::wiki::spelling::loose_ascii;
 use bennovel_core::modules::wiki::{Paragraph, PassageRepo, WIKI_LANG};
 use bennovel_core::shared::AppError;
@@ -16,19 +16,6 @@ pub struct SeaOrmPassageRepo {
 impl SeaOrmPassageRepo {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
-    }
-
-    /// The chapter ids of a book in reading order.
-    async fn chapter_ids(&self, novel_id: i64) -> Result<Vec<i64>, AppError> {
-        chapter::Entity::find()
-            .select_only()
-            .column(chapter::Column::Id)
-            .filter(chapter::Column::NovelId.eq(novel_id))
-            .order_by_asc(chapter::Column::Number)
-            .into_tuple()
-            .all(&self.db)
-            .await
-            .map_err(db_err)
     }
 }
 
@@ -86,7 +73,7 @@ impl PassageRepo for SeaOrmPassageRepo {
         if rows.is_empty() {
             return Ok(vec![]);
         }
-        let order = self.chapter_ids(novel_id).await?;
+        let order = chapter_ids(&self.db, novel_id).await?;
         Ok(rows
             .into_iter()
             .map(|(chapter_id, position, content)| Paragraph {
@@ -116,16 +103,7 @@ impl PassageRepo for SeaOrmPassageRepo {
     }
 
     async fn chapter_at(&self, novel_id: i64, index: usize) -> Result<Option<i64>, AppError> {
-        chapter::Entity::find()
-            .select_only()
-            .column(chapter::Column::Id)
-            .filter(chapter::Column::NovelId.eq(novel_id))
-            .order_by_asc(chapter::Column::Number)
-            .offset(index as u64)
-            .into_tuple()
-            .one(&self.db)
-            .await
-            .map_err(db_err)
+        chapter_at(&self.db, novel_id, index).await
     }
 }
 

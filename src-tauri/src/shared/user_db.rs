@@ -36,9 +36,10 @@ pub async fn open_library(path: &Path) -> Result<DatabaseConnection, AppError> {
 mod tests {
     use super::*;
     use bennovel_infra::entities::{
-        ai_book, author, chapter, chapter_image, chapter_wiki_fact, global_wiki, novel,
-        novel_translation, reading_history, rule_list, segment, tombstone, wiki_book, wiki_chapter,
-        wiki_entry, wiki_merge_block, wiki_merge_skip, wiki_note, wiki_relation,
+        ai_book, ai_book_pref, ai_part, author, chapter, chapter_image, chapter_translation,
+        chapter_wiki_fact, global_wiki, glossary_entry, novel, novel_translation, reading_history,
+        rule_list, segment, sync_state, tombstone, wiki_book, wiki_chapter, wiki_entry,
+        wiki_merge_block, wiki_merge_skip, wiki_note, wiki_relation,
     };
     use sea_orm::EntityTrait;
 
@@ -55,9 +56,13 @@ mod tests {
     async fn every_entity_reads_from_a_migrated_library() {
         let db = migrated().await;
         ai_book::Entity::find().one(&db).await.unwrap();
+        ai_book_pref::Entity::find().one(&db).await.unwrap();
+        ai_part::Entity::find().one(&db).await.unwrap();
+        glossary_entry::Entity::find().one(&db).await.unwrap();
         author::Entity::find().one(&db).await.unwrap();
         chapter::Entity::find().one(&db).await.unwrap();
         chapter_image::Entity::find().one(&db).await.unwrap();
+        chapter_translation::Entity::find().one(&db).await.unwrap();
         chapter_wiki_fact::Entity::find().one(&db).await.unwrap();
         global_wiki::Entity::find().one(&db).await.unwrap();
         novel::Entity::find().one(&db).await.unwrap();
@@ -65,6 +70,7 @@ mod tests {
         reading_history::Entity::find().one(&db).await.unwrap();
         rule_list::Entity::find().one(&db).await.unwrap();
         segment::Entity::find().one(&db).await.unwrap();
+        sync_state::Entity::find().one(&db).await.unwrap();
         tombstone::Entity::find().one(&db).await.unwrap();
         wiki_book::Entity::find().one(&db).await.unwrap();
         wiki_chapter::Entity::find().one(&db).await.unwrap();
