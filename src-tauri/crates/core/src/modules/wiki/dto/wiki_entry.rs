@@ -10,7 +10,7 @@ pub const RAW: &str = "raw";
 pub const WIKI_LANG: &str = "vi";
 
 /// One thing the wiki knows: a character, place, faction, item, level, skill or term.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WikiEntry {
     pub uid: String,

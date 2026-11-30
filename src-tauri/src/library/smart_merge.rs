@@ -12,6 +12,7 @@ use super::genre_terms::{embed, fold};
 use super::llm::AiError;
 use super::rules::Rule;
 use super::wiki::{self, Entry, WIKI_LANG};
+use bennovel_core::shared::replace_words;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -657,34 +658,6 @@ pub fn rewrite(conn: &Connection, novel_id: i64, new: &[Rule]) -> rusqlite::Resu
         )?;
     }
     Ok(changed)
-}
-
-/// `text` with every `find` that stands as whole words (not inside a longer word)
-/// written `to`; None when there is none.
-pub(crate) fn replace_words(text: &str, find: &str, to: &str) -> Option<String> {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    let mut any = false;
-    for (i, _) in text.match_indices(find) {
-        if i < last {
-            continue;
-        }
-        let before = text[..i].chars().next_back();
-        let after = text[i + find.len()..].chars().next();
-        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-        if word(before) || word(after) {
-            continue;
-        }
-        out.push_str(&text[last..i]);
-        out.push_str(to);
-        last = i + find.len();
-        any = true;
-    }
-    if !any {
-        return None;
-    }
-    out.push_str(&text[last..]);
-    Some(out)
 }
 
 /// Saves an entry the user edited; when its Vietnamese name changed, the old name is

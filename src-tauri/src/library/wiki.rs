@@ -23,8 +23,10 @@ pub(crate) use bennovel_core::modules::wiki::entry_kind::kind_of;
 pub use bennovel_core::modules::wiki::entry_kind::KINDS;
 #[cfg(test)]
 use bennovel_core::modules::wiki::name_rules::is_blocked;
-pub(crate) use bennovel_core::modules::wiki::name_rules::{
-    clean_list, kept_aliases, name_piece, name_words,
+pub(crate) use bennovel_core::modules::wiki::name_rules::{clean_list, kept_aliases, name_piece};
+use bennovel_core::modules::wiki::noun_rules::{
+    chapter_heading, common_noun, heading_paragraph, numbered, proper_aliases, proper_noun,
+    raw_alias, title_kind,
 };
 use bennovel_core::modules::wiki::relation_kind::{english_rel, rel_kind_in};
 pub use bennovel_core::modules::wiki::relation_kind::{rel_type, REL_TYPES, REL_VI_OTHER};
@@ -32,11 +34,12 @@ pub use bennovel_core::modules::wiki::relation_kind::{rel_type, REL_TYPES, REL_V
 pub use bennovel_core::modules::wiki::BookWiki as Wiki;
 use bennovel_core::modules::wiki::EntryFields;
 pub use bennovel_core::modules::wiki::WIKI_LANG;
+use bennovel_core::modules::wiki::{names_in_vi, AiAnswer, AiEntry, AiRelation};
 pub use bennovel_core::modules::wiki::{
     WikiEntry as Entry, WikiEntryInput as EntryInput, WikiMeta as Meta, WikiRelation as Relation,
     RAW,
 };
-use bennovel_core::shared::head;
+use bennovel_core::shared::{head, parse_object};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -83,59 +86,6 @@ fn entry_row(r: &Row) -> rusqlite::Result<Entry> {
         meta: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or_default(),
         blocked: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
     })
-}
-
-/// `text` with the entries' original names written as the wiki's Vietnamese ones ("Seol-Hwi"
-/// → "Tuyết Huy"): a note or description the AI wrote with names left untranslated.
-/// Pieces of names and one-letter names are left alone.
-pub(crate) fn names_in_vi(all: &[Entry], text: &str) -> String {
-    let mut rules: Vec<(&str, &str)> = Vec::new();
-    for e in all {
-        let Some(vi) = e
-            .names
-            .get(WIKI_LANG)
-            .map(|v| v.trim())
-            .filter(|v| !v.is_empty())
-        else {
-            continue;
-        };
-        let full = [e.name.as_str(), vi];
-        for raw in std::iter::once(&e.name).chain(e.aliases.iter()) {
-            let raw = raw.trim();
-            // Only names in another script than Vietnamese's own words ("Seol-Hwi", "Ah
-            // Ryeong", "林动"), never a Vietnamese nickname.
-            let foreign = english_rel(raw)
-                || !raw
-                    .chars()
-                    .any(|c| c.is_ascii_alphabetic() || is_vi_letter(c));
-            // One short Latin word ("Tang", "Lan") may be a Vietnamese word too.
-            let short_word =
-                english_rel(raw) && name_words(raw).len() == 1 && raw.chars().count() < 4;
-            if short_word
-                || raw.chars().count() < 2
-                || raw == vi
-                || !foreign
-                || name_piece(raw, full)
-                || vi.contains(raw)
-            {
-                continue;
-            }
-            rules.push((raw, vi));
-        }
-    }
-    rules.sort_by_key(|(f, _)| std::cmp::Reverse(f.chars().count()));
-    let mut out = text.to_string();
-    for (f, to) in rules {
-        if let Some(t) = super::smart_merge::replace_words(&out, f, to) {
-            out = t;
-        }
-    }
-    out
-}
-
-/// A letter of Vietnamese beyond plain ASCII (ă, ơ, đ, ế…).
-fn is_vi_letter(c: char) -> bool {
-    ('\u{00C0}'..='\u{024F}').contains(&c) || ('\u{1E00}'..='\u{1EFF}').contains(&c)
 }
 
 /// How a relation reads in prompts to the model (English words for the types).
@@ -1017,388 +967,6 @@ pub fn tidy_all(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/* ---------- What the AI writes ---------- */
-
-#[derive(Debug, Deserialize)]
-struct AiEntry {
-    name: String,
-    /// What the AI says the name is: "proper" or "common". A common noun is never kept,
-    /// however the rest reads (`upsert_ai_entry`).
-    #[serde(default)]
-    noun: String,
-    #[serde(default)]
-    kind: String,
-    #[serde(default)]
-    translated: String,
-    #[serde(default)]
-    aliases: Vec<String>,
-    #[serde(default)]
-    summary: String,
-    #[serde(default)]
-    rank: Option<i64>,
-    #[serde(default)]
-    meta: Meta,
-}
-
-#[derive(Debug, Deserialize)]
-struct AiRelation {
-    from: String,
-    to: String,
-    relation: String,
-    #[serde(default)]
-    note: String,
-}
-
-/// Words that follow a name to make a family, sect, place or building of it ("Mặc
-/// gia", "Lâm tộc", "Lin family"): the one lower-case word a proper noun may end with.
-const NAME_SUFFIXES: &[&str] = &[
-    "gia",
-    "thị",
-    "tộc",
-    "phái",
-    "môn",
-    "tông",
-    "giáo",
-    "bang",
-    "hội",
-    "quốc",
-    "triều",
-    "thành",
-    "trấn",
-    "thôn",
-    "sơn",
-    "phong",
-    "cốc",
-    "động",
-    "hồ",
-    "giang",
-    "hà",
-    "hải",
-    "châu",
-    "đảo",
-    "lâu",
-    "các",
-    "điện",
-    "cung",
-    "phủ",
-    "viện",
-    "tự",
-    "quán",
-    "trang",
-    "đường",
-    "đài",
-    "uyển",
-    "family",
-    "clan",
-    "sect",
-    "city",
-    "town",
-    "village",
-    "mountain",
-    "peak",
-    "valley",
-    "lake",
-    "river",
-    "sea",
-    "island",
-    "palace",
-    "hall",
-    "temple",
-    "manor",
-    "kingdom",
-    "empire",
-    "dynasty",
-    "academy",
-    "pavilion",
-    "tower",
-    "house",
-    "realm",
-];
-
-/// Whether `name`, in a script with capitals, is written as a proper noun: its first
-/// word capitalised and, past one word, another capitalised word too ("Trần Bình An",
-/// "núi Lạc Phách" fails the first, "Bé gái váy hồng" or "Tổ trạch" at the start of a
-/// sentence fail the second), or a name with one of `NAME_SUFFIXES` ("Mặc gia"). None
-/// for a script without capitals (Chinese…).
-fn capitalised_name(name: &str) -> Option<bool> {
-    let words: Vec<&str> = name.split_whitespace().collect();
-    let cap = |w: &str| -> Option<bool> {
-        let c = w.chars().find(|c| c.is_alphabetic())?;
-        (c.is_uppercase() || c.is_lowercase()).then(|| c.is_uppercase())
-    };
-    let first = words.iter().find_map(|w| cap(w))?;
-    if !first {
-        return Some(false);
-    }
-    let rest: Vec<&str> = words
-        .iter()
-        .skip(1)
-        .copied()
-        .filter(|w| cap(w).is_some())
-        .collect();
-    Some(
-        rest.is_empty()
-            || rest.iter().any(|w| cap(w) == Some(true))
-            || (rest.len() == 1 && NAME_SUFFIXES.contains(&rest[0].to_lowercase().as_str())),
-    )
-}
-
-/// Common nouns, pronouns, ways of calling someone and generic titles, lower case, that
-/// the AI sometimes gives as a name or an alias: capitalised at the start of a sentence
-/// ("Đường", "Hắn", "Master") or written in a script without capitals ("师父", "这家伙"),
-/// they would pass for one. Never a wiki entry, an entry's translated name or an alias.
-const COMMON_WORDS: &[&str] = &[
-    // Vietnamese
-    "đường",
-    "con đường",
-    "ngõ",
-    "phố",
-    "núi",
-    "sông",
-    "suối",
-    "biển",
-    "rừng",
-    "làng",
-    "nhà",
-    "cửa",
-    "kiếm",
-    "đao",
-    "linh khí",
-    "chân khí",
-    "tông môn",
-    "môn phái",
-    "sơn môn",
-    "trời",
-    "đất",
-    "người",
-    "tên",
-    "gã",
-    "hắn",
-    "nàng",
-    "chàng",
-    "lão",
-    "ông",
-    "bà",
-    "ta",
-    "ngươi",
-    "mình",
-    "nó",
-    "họ",
-    "bọn họ",
-    "chúng ta",
-    "sư phụ",
-    "sư tôn",
-    "sư huynh",
-    "sư tỷ",
-    "sư đệ",
-    "sư muội",
-    "trưởng lão",
-    "chưởng môn",
-    "tông chủ",
-    "lão già",
-    "ông lão",
-    "lão nhân",
-    "tiểu tử",
-    "thiếu niên",
-    "thiếu nữ",
-    "cô nương",
-    "công tử",
-    "tiểu thư",
-    "thiếu gia",
-    "lão gia",
-    "tiền bối",
-    "vãn bối",
-    "đạo hữu",
-    "các hạ",
-    "đại ca",
-    "đại nhân",
-    "bệ hạ",
-    "điện hạ",
-    "hoàng thượng",
-    "phu nhân",
-    "cha",
-    "mẹ",
-    "phụ thân",
-    "mẫu thân",
-    "đứa bé",
-    "tiểu cô nương",
-    "kẻ đó",
-    "người đó",
-    "người này",
-    "tên này",
-    "tên kia",
-    "gã này",
-    // English
-    "he",
-    "she",
-    "him",
-    "her",
-    "they",
-    "it",
-    "man",
-    "woman",
-    "boy",
-    "girl",
-    "master",
-    "teacher",
-    "elder",
-    "senior",
-    "junior",
-    "sir",
-    "lady",
-    "lord",
-    "brother",
-    "sister",
-    "father",
-    "mother",
-    "old man",
-    "the old man",
-    "this guy",
-    "that guy",
-    "this man",
-    "road",
-    "path",
-    "way",
-    "street",
-    "sword",
-    "mountain",
-    "river",
-    "city",
-    "town",
-    "village",
-    "sect",
-    "clan",
-    "spirit energy",
-    "qi",
-    // Chinese
-    "他",
-    "她",
-    "它",
-    "我",
-    "你",
-    "此人",
-    "那人",
-    "这人",
-    "这家伙",
-    "那家伙",
-    "老头",
-    "老者",
-    "少年",
-    "少女",
-    "姑娘",
-    "公子",
-    "师父",
-    "师尊",
-    "师兄",
-    "师姐",
-    "师弟",
-    "师妹",
-    "前辈",
-    "道友",
-    "长老",
-    "掌门",
-    "宗主",
-    "路",
-    "道路",
-    "山",
-    "河",
-    "城",
-    "剑",
-    "宗门",
-    "灵气",
-    // Korean, Japanese
-    "그",
-    "그녀",
-    "사부",
-    "스승",
-    "선배",
-    "장로",
-    "그놈",
-    "彼",
-    "彼女",
-    "師匠",
-    "先輩",
-];
-
-/// Demonstratives that make a description of whatever comes before them ("tên này",
-/// "người kia", "lão già đó"): such a phrase is never a name.
-const DEMONSTRATIVES: &[&str] = &["này", "kia", "đó", "ấy", "nọ", "đấy"];
-
-/// Whether `s` is a common noun rather than a name: empty or one letter, a chapter's
-/// heading, one of `COMMON_WORDS` (in any case), a phrase ending in a demonstrative
-/// ("tên này"), or written in lower case in a script with capitals ("đường", "the old
-/// man", "núi Lạc Phách"; `capitalised_name`).
-pub(crate) fn common_noun(s: &str) -> bool {
-    let t = s.trim();
-    if t.chars().count() < 2 || chapter_heading(t) {
-        return true;
-    }
-    let lower = t.to_lowercase();
-    let lower = lower.trim_matches(|c: char| !c.is_alphanumeric());
-    if COMMON_WORDS.contains(&lower) {
-        return true;
-    }
-    let words: Vec<&str> = lower.split_whitespace().collect();
-    if words.len() > 1 && words.last().is_some_and(|w| DEMONSTRATIVES.contains(w)) {
-        return true;
-    }
-    capitalised_name(t) == Some(false)
-}
-
-/// Whether the AI's `name` (as the original writes it) with its `translated` form reads
-/// as a proper noun: two letters at least, not a common word (`common_noun`), and
-/// capitalised as a name wherever its script has capitals (`capitalised_name`: "núi",
-/// "linh khí", "Bé gái váy hồng" are not), its translation too. A Chinese name has no
-/// capitals, so its translation tells.
-fn proper_noun(name: &str, translated: &str) -> bool {
-    if name.trim().chars().count() < 2
-        || chapter_heading(name)
-        || chapter_heading(translated)
-        || numbered(name)
-        || common_noun(name)
-        || (!translated.trim().is_empty() && common_noun(translated))
-    {
-        return false;
-    }
-    match capitalised_name(name) {
-        Some(ok) => ok,
-        None => capitalised_name(translated).unwrap_or(true),
-    }
-}
-
-/// `aliases` without the common nouns among them (`common_noun`): "tên này", "hắn",
-/// "the old man" stand for anyone, and the reader would mark them everywhere.
-fn proper_aliases(aliases: Vec<String>) -> Vec<String> {
-    aliases.into_iter().filter(|a| !common_noun(a)).collect()
-}
-
-/// Whether a name ends in a part number in brackets, as a chapter's title split over
-/// several chapters does ("Those Who Leave Must Return (2)"): no name is written so.
-fn numbered(name: &str) -> bool {
-    let n = name.trim();
-    let Some(inner) = n
-        .strip_suffix(')')
-        .and_then(|r| r.rsplit_once('('))
-        .map(|(_, i)| i)
-    else {
-        return false;
-    };
-    !inner.trim().is_empty() && inner.trim().chars().all(|c| c.is_ascii_digit())
-}
-
-/// The kinds a chapter's title may be taken for by mistake. A character, a place or a
-/// sect named as a chapter's title is still a name.
-fn title_kind(kind: &str) -> bool {
-    matches!(kind, "term" | "other")
-}
-
-/// Whether a paragraph (a segment's JSON content) is only a chapter's heading.
-fn heading_paragraph(content: &str) -> bool {
-    serde_json::from_str::<Vec<String>>(content)
-        .map(|v| v.len() == 1 && chapter_heading(&v[0]))
-        .unwrap_or(false)
-}
-
 /// Whether `name` is a chapter's title in the book: a paragraph of its own right after
 /// a heading paragraph ("Chapter 350", then "Those Who Leave Must Return").
 fn chapter_title(conn: &Connection, novel_id: i64, name: &str) -> rusqlite::Result<bool> {
@@ -1442,109 +1010,6 @@ fn chapter_titles(conn: &Connection, novel_id: i64) -> rusqlite::Result<HashSet<
 /// Whether the book is written in Vietnamese (a convert), so its original names are too.
 fn vietnamese_book(conn: &Connection, novel_id: i64) -> bool {
     book_lang(conn, novel_id).map(|l| l == "vi").unwrap_or(true)
-}
-
-/// The original name among `aliases` for an entry whose name is Vietnamese in a book
-/// that is not: the translation sometimes writes the Vietnamese name as the original
-/// ("Tuyết Huy", with "Seol-Hwi" as its other name).
-fn raw_alias<'a>(name: &str, aliases: &'a [String]) -> Option<&'a str> {
-    if super::detect_lang(name) != "vi" {
-        return None;
-    }
-    aliases
-        .iter()
-        .map(|a| a.trim())
-        .find(|a| a.chars().count() >= 2 && super::detect_lang(a) != "vi")
-}
-
-/// Words that head a chapter, volume or episode title ("Chapter 320", "Chương 12",
-/// "Quyển 3", "Episode 4"), lower case.
-const HEADINGS: &[&str] = &[
-    "chapter",
-    "chap",
-    "ch",
-    "chương",
-    "chuong",
-    "episode",
-    "ep",
-    "part",
-    "phần",
-    "volume",
-    "vol",
-    "quyển",
-    "tập",
-    "hồi",
-    "book",
-    "act",
-    "arc",
-    "prologue",
-    "epilogue",
-    "side story",
-    "extra",
-    "ngoại truyện",
-    "phiên ngoại",
-    "mở đầu",
-    "kết thúc",
-];
-
-/// Whether a name is only a chapter's (or volume's, episode's) heading: a heading word
-/// and a number ("Chapter 320", "Chương 318", "Ch. 5", "Quyển III"), "第三百二十章",
-/// "제320화", or a number alone. The AI sometimes lists a chapter's title as a wiki entry;
-/// it is not a name, and the wiki would fill with hundreds of them.
-pub(crate) fn chapter_heading(name: &str) -> bool {
-    let n = name.trim().to_lowercase();
-    if n.is_empty() {
-        return false;
-    }
-    let original: Vec<char> = name.trim().chars().collect();
-    // A number, a Roman one in capitals ("III", not "Mi"), or a Chinese one.
-    let numeral = |s: &str| {
-        let s = s.trim_start_matches(|c: char| c.is_whitespace() || ".:#-–—".contains(c));
-        let first = s
-            .split(|c: char| c.is_whitespace() || ":.-–—".contains(c))
-            .next()
-            .unwrap_or("");
-        !first.is_empty()
-            && (first.chars().all(|c| c.is_ascii_digit())
-                || first.chars().all(|c| "IVXLC".contains(c))
-                || first
-                    .chars()
-                    .all(|c| "一二三四五六七八九十百千零〇两".contains(c)))
-    };
-    if n.chars()
-        .all(|c| c.is_ascii_digit() || c.is_whitespace() || ".:-#".contains(c))
-    {
-        return true;
-    }
-    if HEADINGS.iter().any(|h| {
-        n.strip_prefix(h).is_some_and(|rest| {
-            // "prologue", "ngoại truyện" alone are headings too.
-            if rest.trim().is_empty() {
-                return h.chars().count() > 4;
-            }
-            let rest: String = original.iter().skip(h.chars().count()).collect();
-            rest.starts_with(|c: char| !c.is_alphabetic()) && numeral(&rest)
-        })
-    }) {
-        return true;
-    }
-    // 第三百二十章, 第12回, 제320화, 320화, 12장
-    let cjk = |s: &str| {
-        s.chars()
-            .all(|c| c.is_ascii_digit() || "一二三四五六七八九十百千零〇两".contains(c))
-            && !s.is_empty()
-    };
-    if let Some(rest) = n.strip_prefix('第') {
-        if let Some(num) = rest.strip_suffix(['章', '回', '节', '節', '卷', '话', '話', '集'])
-        {
-            return cjk(num.trim());
-        }
-    }
-    let n = n.strip_prefix('제').unwrap_or(&n).trim();
-    if let Some(num) = n.strip_suffix(['화', '장', '권']) {
-        return cjk(num.trim());
-    }
-    false
 }
 
 /// The live entry an AI item stands for when its own name is new: one that has any of
@@ -3020,15 +2485,6 @@ fn run_tool(
     })
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct AiAnswer {
-    #[serde(default)]
-    entries: Vec<AiEntry>,
-    #[serde(default)]
-    relations: Vec<AiRelation>,
-}
-
-/// Applies a JSON answer (the object anywhere in the reply); returns the changes made.
 fn apply_json(
     conn: &Connection,
     novel_id: i64,
@@ -3036,7 +2492,7 @@ fn apply_json(
     chapter: Option<i64>,
     reply: &str,
 ) -> rusqlite::Result<usize> {
-    let Some(answer) = parse_object::<AiAnswer>(reply) else {
+    let Some(answer) = AiAnswer::parse(reply) else {
         return Ok(0);
     };
     let mut changes = 0;
@@ -3135,7 +2591,7 @@ pub fn learn(
 
 /// Whether any of the facts the translation requests brought reads as JSON.
 pub fn has_found(found: &[String]) -> bool {
-    found.iter().any(|f| parse_object::<AiAnswer>(f).is_some())
+    found.iter().any(|f| AiAnswer::parse(f).is_some())
 }
 
 /// The wiki queue's turn (queue.rs): every book whose wiki learns gets the facts kept
@@ -3180,7 +2636,7 @@ pub fn learn_part(
     if !auto(conn, novel_id)? {
         return Ok(0);
     }
-    let Some(answer) = parse_object::<AiAnswer>(facts) else {
+    let Some(answer) = AiAnswer::parse(facts) else {
         return Ok(0);
     };
     let chapter: Option<i64> = conn
@@ -3221,7 +2677,7 @@ pub fn settled_names(
     found: &[String],
 ) -> rusqlite::Result<Vec<(String, String)>> {
     let mut out: Vec<(String, String)> = Vec::new();
-    for answer in found.iter().filter_map(|f| parse_object::<AiAnswer>(f)) {
+    for answer in found.iter().filter_map(|f| AiAnswer::parse(f)) {
         for item in answer.entries {
             let (name, written) = (item.name.trim(), item.translated.trim());
             if name.is_empty() || written.chars().count() < 2 {
@@ -3310,7 +2766,7 @@ pub fn found_names(
     let mut out = Vec::new();
     for (number, facts) in rows {
         let found: Vec<String> = serde_json::from_str(&facts).unwrap_or_default();
-        for answer in found.iter().filter_map(|f| parse_object::<AiAnswer>(f)) {
+        for answer in found.iter().filter_map(|f| AiAnswer::parse(f)) {
             for item in answer.entries {
                 let (raw, tr) = (item.name.trim(), item.translated.trim());
                 if !raw.is_empty() && !tr.is_empty() {
@@ -3811,12 +3267,6 @@ fn too_big(e: &AiError) -> bool {
     }
 }
 
-/// The JSON object anywhere in a model's reply.
-fn parse_object<T: serde::de::DeserializeOwned>(reply: &str) -> Option<T> {
-    let (a, b) = (reply.find('{')?, reply.rfind('}')?);
-    serde_json::from_str(reply.get(a..=b)?).ok()
-}
-
 /// Takes what stays on this device out of a copy about to be synced.
 pub fn strip(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -4140,31 +3590,6 @@ mod tests {
 
     #[test]
     fn common_nouns_never_enter_the_wiki() {
-        for w in [
-            "tên này",
-            "đường",
-            "Đường",
-            "Hắn",
-            "người kia",
-            "the old man",
-            "Master",
-            "这家伙",
-            "sư phụ",
-            "Sư phụ",
-            "núi Lạc Phách",
-        ] {
-            assert!(common_noun(w), "{w}");
-        }
-        for w in [
-            "Ly Châu động thiên",
-            "Ninh Diêu",
-            "Trần Bình An",
-            "宁姚",
-            "Lạc Phách sơn",
-            "Baek Ho",
-        ] {
-            assert!(!common_noun(w), "{w}");
-        }
         let (conn, novel) = book("common-nouns");
         // The AI says it is a common noun: dropped, whatever its case.
         let road = AiEntry {
@@ -5720,48 +5145,6 @@ mod tests {
         // Not in Vietnamese yet: kept until it is translated.
         let qing = all.iter().find(|e| e.name == "青檀").unwrap();
         assert_eq!(qing.names["en"], "Qing Tan");
-    }
-
-    #[test]
-    fn chapter_headings_are_not_names() {
-        for h in [
-            "Chapter 320",
-            "Chương 318",
-            "Ch. 5",
-            "chapter 12: The End",
-            "Quyển III",
-            "Tập 4",
-            "Episode 7",
-            "第三百二十章",
-            "第12回",
-            "제320화",
-            "320화",
-            "Prologue",
-            "Ngoại truyện",
-            "320",
-            "Hồi 9",
-        ] {
-            assert!(chapter_heading(h), "{h}");
-            assert!(!proper_noun(h, h), "{h}");
-        }
-        for n in [
-            "Chapman",
-            "Chương Hàm",
-            "Lâm Động",
-            "Cheok Myeong",
-            "Volume Lord",
-            "Book of Lies",
-            "Tập Hiền Điện",
-            "Phần Thiên Cốc",
-            "Hồi Xuân Đan",
-            "Act",
-            "Mak Hwa",
-            "Chương Mi",
-            "Tập Di",
-            "Phần Lý",
-        ] {
-            assert!(!chapter_heading(n), "{n}");
-        }
     }
 
     #[test]
