@@ -5,8 +5,9 @@ use super::{
 };
 use crate::shared::{run_ai, user_db, user_db_path, user_llm};
 use bennovel_core::modules::wiki::{
-    AllowedMerge, BookWiki, EntryMerge, MergeApplied, MergeGroup, MergeGroupPick, MergePick,
-    MergeRun, MergeSuggestion, RawName, WikiEntry, WikiEntryInput, WikiMergeService, WikiService,
+    AllowedMerge, BookWiki, EntryMerge, Ladder, MergeApplied, MergeGroup, MergeGroupPick,
+    MergePick, MergeRun, MergeSuggestion, RawName, WikiEntry, WikiEntryInput, WikiMergeService,
+    WikiService,
 };
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::wiki::{SeaOrmChapterFactsRepo, SeaOrmWikiRepo};
@@ -374,4 +375,16 @@ pub async fn wiki_merge_ai_control<R: Runtime>(
             .kick(user_db_path(&app, &user)?, user);
     }
     Ok(run)
+}
+
+/// Asks the user's LLM to order every level of the book into ladders, and sets them.
+#[tauri::command]
+pub async fn wiki_levels_ai<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+) -> Result<Vec<Ladder>, AppError> {
+    let llm = user_llm(user_db_path(&app, &user)?).await?;
+    let wiki = service(&app, &user).await?;
+    run_ai(async move { wiki.order_levels_by_ai(llm, novel_id).await }).await
 }
