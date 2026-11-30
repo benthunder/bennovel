@@ -2,13 +2,12 @@ use super::flows::levels_flow::ask_ladders;
 use super::name_rules::is_blocked;
 use super::relate::relate;
 use super::relation_kind::rel_type;
-use super::store_user_entry::store_user_entry;
+use super::save_user_entry::save_user_entry;
 use super::{
     skip_key, BookWiki, Ladder, NameIndex, NewRelation, TranslationRewriter, WikiEntry,
     WikiEntryInput, WikiRepo, RAW, WIKI_LANG,
 };
 use crate::ai_kit::Chat;
-use crate::modules::replace_rules::Rule;
 use crate::shared::{now_ms, AppError};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -36,22 +35,8 @@ impl<R: WikiRepo, N: NameIndex, T: TranslationRewriter> WikiService<R, N, T> {
     /// before (even by a removed entry) brings that entry back. When the shown name
     /// changed, the translations are written over with the new one.
     pub async fn save(&self, novel_id: i64, input: WikiEntryInput) -> Result<WikiEntry, AppError> {
-        let uid = input.uid.clone().filter(|u| !u.is_empty());
-        // Only an edit of a live entry renames it in the translations.
-        let before = match &uid {
-            Some(uid) => self
-                .repo
-                .entries(novel_id)
-                .await?
-                .into_iter()
-                .find(|e| &e.uid == uid),
-            None => None,
-        };
-        let saved = store_user_entry(&self.repo, novel_id, input).await?;
-        if let Some(rule) = before.and_then(|b| rename(&b, &saved)) {
-            self.rewriter.rewrite(novel_id, &[rule]).await?;
-        }
-        self.names.reindex(novel_id, WIKI_LANG).await?;
+        let (saved, _) =
+            save_user_entry(&self.repo, &self.names, &self.rewriter, novel_id, input).await?;
         Ok(saved)
     }
 
@@ -280,15 +265,6 @@ impl<R: WikiRepo, N: NameIndex, T: TranslationRewriter> WikiService<R, N, T> {
 
 /// The rule writing `before`'s shown name over with `after`'s, when it changed and the
 /// old one is long enough to find safely and not part of the new one.
-fn rename(before: &WikiEntry, after: &WikiEntry) -> Option<Rule> {
-    let (from, to) = (before.shown(), after.shown());
-    let ok = !to.is_empty() && from != to && from.chars().count() >= 2 && !to.contains(from);
-    ok.then(|| Rule {
-        find: from.into(),
-        replace: to.into(),
-    })
-}
-
 /// Entries a search shows at most.
 const SEARCH_MAX: usize = 50;
 

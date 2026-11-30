@@ -1072,38 +1072,6 @@ pub async fn ai_resume<R: Runtime>(
 
 use super::wiki;
 
-/// Asks the user's LLM to translate one name again (an entry, or words selected in a
-/// chapter), with the sentences around it in the book; nothing changes yet.
-#[tauri::command]
-pub async fn wiki_retranslate_ask<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    target: super::retranslate::Target,
-) -> Result<super::retranslate::Proposal, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        let conn = db::open(&path)?;
-        let model = llm::load(&conn)?
-            .map(llm::OpenAi::new)
-            .ok_or(AiError::NotSet)?;
-        super::retranslate::ask(&conn, &model, novel_id, &target)
-    })
-    .await
-}
-
-/// Keeps the name the user chose; returns the entry and what smart merge finds now.
-#[tauri::command]
-pub async fn wiki_retranslate_apply<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    keep: super::retranslate::Keep,
-) -> Result<super::retranslate::Kept, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || super::retranslate::apply(&db::open(&path)?, novel_id, keep)).await
-}
-
 /// A book's genre and the user's own instructions for its prompts.
 #[tauri::command]
 pub async fn ai_prefs_get<R: Runtime>(
