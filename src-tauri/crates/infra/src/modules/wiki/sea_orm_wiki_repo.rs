@@ -565,6 +565,46 @@ impl WikiRepo for SeaOrmWikiRepo {
         tx.commit().await.map_err(db_err)
     }
 
+    async fn name_holder(
+        &self,
+        novel_id: i64,
+        name: &str,
+        uid: &str,
+    ) -> Result<Option<(String, bool)>, AppError> {
+        wiki_entry::Entity::find()
+            .select_only()
+            .column(wiki_entry::Column::Uid)
+            .column(wiki_entry::Column::Deleted)
+            .filter(wiki_entry::Column::NovelId.eq(novel_id))
+            .filter(wiki_entry::Column::Name.eq(name))
+            .filter(wiki_entry::Column::Uid.ne(uid))
+            .into_tuple()
+            .one(&self.db)
+            .await
+            .map_err(db_err)
+    }
+
+    async fn free_name(&self, uid: &str, at: i64) -> Result<(), AppError> {
+        let Some(row) = wiki_entry::Entity::find()
+            .filter(wiki_entry::Column::Uid.eq(uid))
+            .filter(wiki_entry::Column::Deleted.eq(true))
+            .one(&self.db)
+            .await
+            .map_err(db_err)?
+        else {
+            return Ok(());
+        };
+        let name = format!("{} #{}", row.name, row.uid);
+        let mut row: wiki_entry::ActiveModel = row.into();
+        row.name = Set(name);
+        row.updated_at = Set(at);
+        wiki_entry::Entity::update(row)
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
     async fn set_first_chapter(&self, uid: &str, first: Option<i64>) -> Result<(), AppError> {
         wiki_entry::Entity::update_many()
             .col_expr(wiki_entry::Column::FirstChapter, Expr::value(first))
@@ -1102,5 +1142,28 @@ mod tests {
         assert_eq!(of_a, vec![1, 4, 5]);
         assert!(repo.entry("b").await.unwrap().is_some());
         assert_eq!(repo.entries(1).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_removed_rows_name_can_be_given_up() {
+        let repo = SeaOrmWikiRepo::new(seeded().await);
+        assert_eq!(
+            repo.name_holder(1, "Mo", "a").await.unwrap(),
+            Some(("b".into(), false))
+        );
+        assert_eq!(repo.name_holder(1, "Mo", "b").await.unwrap(), None);
+        repo.free_name("b", 9).await.unwrap();
+        assert!(repo.name_holder(1, "Mo", "a").await.unwrap().is_some());
+        repo.remove_entries(&["b".to_string()], 9).await.unwrap();
+        assert_eq!(
+            repo.name_holder(1, "Mo", "a").await.unwrap(),
+            Some(("b".into(), true))
+        );
+        repo.free_name("b", 10).await.unwrap();
+        assert_eq!(repo.name_holder(1, "Mo", "a").await.unwrap(), None);
+        assert_eq!(
+            repo.entry_named(1, "Mo #b").await.unwrap(),
+            Some("b".into())
+        );
     }
 }

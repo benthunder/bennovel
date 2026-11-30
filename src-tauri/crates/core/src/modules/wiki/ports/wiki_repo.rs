@@ -189,6 +189,17 @@ pub trait WikiRepo: Send + Sync {
         novel_id: i64,
     ) -> impl Future<Output = Result<HashSet<String>, AppError>> + Send;
 
+    /// The book's row named `name` other than `uid`, with whether it is removed.
+    fn name_holder(
+        &self,
+        novel_id: i64,
+        name: &str,
+        uid: &str,
+    ) -> impl Future<Output = Result<Option<(String, bool)>, AppError>> + Send;
+
+    /// Gives a removed row's name up ("name #uid"), so a live entry can take it.
+    fn free_name(&self, uid: &str, at: i64) -> impl Future<Output = Result<(), AppError>> + Send;
+
     /// Records a merge suggestion set aside (`skip_key`); once is enough.
     fn add_skip(
         &self,

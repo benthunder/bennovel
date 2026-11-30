@@ -1,10 +1,11 @@
 //! Inbound adapter: Tauri commands of a book's wiki that need no AI.
 
 use super::{learn_service, SqliteNameIndex, SqliteTranslationRewriter};
-use crate::shared::{user_db, user_db_path};
+use crate::library::merge_queue;
+use crate::shared::{sqlite_err, user_db, user_db_path, with_library};
 use bennovel_core::modules::wiki::{
-    AllowedMerge, BookWiki, EntryMerge, MergeSuggestion, RawName, WikiEntry, WikiEntryInput,
-    WikiMergeService, WikiService,
+    AllowedMerge, BookWiki, EntryMerge, MergeApplied, MergeGroupPick, MergePick, MergeSuggestion,
+    RawName, WikiEntry, WikiEntryInput, WikiMergeService, WikiService,
 };
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::wiki::{SeaOrmChapterFactsRepo, SeaOrmWikiRepo};
@@ -271,4 +272,46 @@ pub async fn wiki_merge_entry_allow<R: Runtime>(
             raws.as_deref().unwrap_or_default(),
         )
         .await
+}
+
+/// Merges the pairs and AI groups the user kept from smart merge.
+#[tauri::command]
+pub async fn wiki_merge_apply<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    picks: Vec<MergePick>,
+    groups: Option<Vec<MergeGroupPick>>,
+) -> Result<MergeApplied, AppError> {
+    let groups = groups.unwrap_or_default();
+    let done = merge_service(&app, &user)
+        .await?
+        .apply_kept(novel_id, &picks, &groups)
+        .await?;
+    // The groups merged leave the whole wiki's AI run: else what the AI first wrote
+    // for them (a name the user changed, an original name) brings them back.
+    let sets: Vec<Vec<String>> = groups
+        .iter()
+        .map(|g| {
+            std::iter::once(g.into_uid.clone())
+                .chain(g.from_uids.iter().cloned())
+                .collect()
+        })
+        .collect();
+    // why: the merge queue is still legacy (rusqlite) until it moves to infra.
+    with_library(user_db_path(&app, &user)?, move |conn| {
+        merge_queue::drop_applied(conn, novel_id, &sets).map_err(sqlite_err)
+    })
+    .await?;
+    Ok(done)
+}
+
+/// Writes the wiki's names into the book's translations; returns the paragraphs changed.
+#[tauri::command]
+pub async fn wiki_apply_to_text<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+) -> Result<usize, AppError> {
+    merge_service(&app, &user).await?.apply_wiki(novel_id).await
 }

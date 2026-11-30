@@ -541,13 +541,12 @@ mod tests {
         .unwrap();
         assert_eq!(status(&conn, novel).unwrap().groups.len(), 2);
         // The user keeps another final name for the first group: the AI's still differs.
-        let picks = vec![smart_merge_ai::GroupPick {
-            into_uid: b.clone(),
-            from_uids: vec![a.clone()],
-            name: "Ngụy Diễn Chân".into(),
-            raw: String::new(),
-        }];
-        smart_merge_ai::apply_groups(&conn, novel, &picks, &mut HashMap::new()).unwrap();
+        wiki::merge(&conn, novel, &a, &b, true).unwrap();
+        conn.execute(
+            "update wiki_entries set names = json_set(names, '$.vi', 'Ngụy Diễn Chân') where uid = ?1",
+            [&b],
+        )
+        .unwrap();
         let left = status(&conn, novel).unwrap().groups;
         assert_eq!(
             left.len(),

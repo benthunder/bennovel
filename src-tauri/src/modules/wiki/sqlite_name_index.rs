@@ -1,4 +1,5 @@
-use crate::library::{db, wiki};
+use crate::library::wiki;
+use crate::shared::{sqlite_err, with_library};
 use bennovel_core::modules::wiki::NameIndex;
 use bennovel_core::shared::AppError;
 use rusqlite::Connection;
@@ -17,18 +18,11 @@ impl SqliteNameIndex {
 }
 
 impl SqliteNameIndex {
-    /// Runs `f` on the library file on a blocking thread.
     async fn with_conn(
         &self,
         f: impl FnOnce(&Connection) -> Result<(), AppError> + Send + 'static,
     ) -> Result<(), AppError> {
-        let path = self.db_path.clone();
-        tokio::task::spawn_blocking(move || {
-            let conn = db::open(&path).map_err(|e| AppError::Db(e.to_string()))?;
-            f(&conn)
-        })
-        .await
-        .map_err(|e| AppError::Other(e.to_string()))?
+        with_library(self.db_path.clone(), f).await
     }
 }
 
@@ -49,7 +43,7 @@ impl NameIndex for SqliteNameIndex {
                 "update wiki_names set entry_uid = ?2 where entry_uid = ?1",
                 [from, into],
             )
-            .map_err(|e| AppError::Db(e.to_string()))?;
+            .map_err(sqlite_err)?;
             Ok(())
         })
         .await
@@ -59,6 +53,7 @@ impl NameIndex for SqliteNameIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::db;
 
     #[tokio::test]
     async fn reindexes_a_migrated_library() {

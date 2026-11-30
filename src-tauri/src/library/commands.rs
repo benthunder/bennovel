@@ -1070,23 +1070,6 @@ pub async fn ai_resume<R: Runtime>(
 
 use super::wiki;
 
-/// Writes the wiki's names into the book's translations; returns the paragraphs changed.
-#[tauri::command]
-pub async fn wiki_apply_to_text<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-) -> Result<usize, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        Ok(super::smart_merge_ai::apply_wiki(
-            &db::open(&path)?,
-            novel_id,
-        )?)
-    })
-    .await
-}
-
 /// More pairs for smart merge, found by the user's LLM from the names, aliases and
 /// descriptions (a title and the name of the one who holds it).
 #[tauri::command]
@@ -1235,51 +1218,6 @@ pub async fn wiki_merge_entry_ai<R: Runtime>(
             .map(llm::OpenAi::new)
             .ok_or(AiError::NotSet)?;
         super::smart_merge_ai::for_entry(&conn, &model, novel_id, &uid)
-    })
-    .await
-}
-
-/// Merges the pairs the user kept from `wiki_merge_suggest`; each merge also adds its
-/// line to the book's replace rules.
-#[tauri::command]
-pub async fn wiki_merge_apply<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    picks: Vec<super::smart_merge::Pick>,
-    groups: Option<Vec<super::smart_merge_ai::GroupPick>>,
-) -> Result<super::smart_merge::Applied, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        let conn = db::open(&path)?;
-        let mut moved = std::collections::HashMap::new();
-        let mut done = super::smart_merge::apply_with(&conn, novel_id, &picks, &mut moved)?;
-        let g = super::smart_merge_ai::apply_groups(
-            &conn,
-            novel_id,
-            groups.as_deref().unwrap_or_default(),
-            &mut moved,
-        )?;
-        done.merged += g.merged;
-        done.rules += g.rules;
-        done.renamed += g.renamed;
-        done.fixed += g.fixed;
-        // The groups merged leave the whole wiki's run: else what the AI first wrote
-        // for them (a name the user changed, an original name) brings them back.
-        let sets: Vec<Vec<String>> = groups
-            .iter()
-            .flatten()
-            .map(|g| {
-                std::iter::once(g.into_uid.clone())
-                    .chain(g.from_uids.iter().cloned())
-                    .collect()
-            })
-            .collect();
-        super::merge_queue::drop_applied(&conn, novel_id, &sets)?;
-        // The names table the translation reads follows the merged entries: the next
-        // chapters write the kept name for every name merged into it.
-        wiki::index_names(&conn, None, novel_id, wiki::WIKI_LANG)?;
-        Ok(done)
     })
     .await
 }
