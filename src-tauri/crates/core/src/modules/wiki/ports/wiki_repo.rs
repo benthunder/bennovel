@@ -1,5 +1,6 @@
 use crate::modules::wiki::{EntryFields, NewRelation, WikiEntry, WikiMeta, WikiNote, WikiRelation};
 use crate::shared::AppError;
+use std::collections::HashSet;
 use std::future::Future;
 
 /// Outbound port: where book wikis are stored. Removed rows stay, for sync.
@@ -133,6 +134,28 @@ pub trait WikiRepo: Send + Sync {
         name: &str,
     ) -> impl Future<Output = Result<bool, AppError>> + Send;
 
+    /// Moves `from`'s live relations onto `into`; those linking the two, or that `into`
+    /// already has, are removed instead.
+    fn move_relations(
+        &self,
+        from: &str,
+        into: &str,
+        at: i64,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// Moves `from`'s notes onto `into`, where `into` has none for that chapter.
+    fn move_notes(
+        &self,
+        from: &str,
+        into: &str,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    fn set_first_chapter(
+        &self,
+        uid: &str,
+        first_chapter: Option<i64>,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
     /// Whether translating the book updates its wiki.
     fn set_auto(
         &self,
@@ -159,6 +182,12 @@ pub trait WikiRepo: Send + Sync {
         meta: &WikiMeta,
         at: i64,
     ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// The keys (`skip_key`) of the book's merge suggestions set aside.
+    fn skips(
+        &self,
+        novel_id: i64,
+    ) -> impl Future<Output = Result<HashSet<String>, AppError>> + Send;
 
     /// Records a merge suggestion set aside (`skip_key`); once is enough.
     fn add_skip(

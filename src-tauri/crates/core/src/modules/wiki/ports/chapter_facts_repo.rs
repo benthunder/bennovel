@@ -11,6 +11,13 @@ pub trait ChapterFactsRepo: Send + Sync {
     /// A book's facts for chapters not read yet, in reading order (newest first per chapter).
     fn kept(&self, novel_id: i64) -> impl Future<Output = Result<Vec<KeptFacts>, AppError>> + Send;
 
+    /// Every chapter's facts in `lang`, as (chapter number, facts), in reading order.
+    fn facts_in(
+        &self,
+        novel_id: i64,
+        lang: &str,
+    ) -> impl Future<Output = Result<Vec<(i64, Vec<String>)>, AppError>> + Send;
+
     /// Whether the wiki has read chapter `chapter_id`.
     fn learnt(&self, chapter_id: i64) -> impl Future<Output = Result<bool, AppError>> + Send;
 

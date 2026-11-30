@@ -27,6 +27,7 @@
 //!   `convert` = Vietnamese convert text), several split by `|`.
 
 use aho_corasick::{AhoCorasick, MatchKind};
+pub use bennovel_core::shared::{cosine_distance, embed, fold};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -75,8 +76,6 @@ const SOURCE_COLS: &[(&str, &str)] = &[("zh", "zh"), ("ko", "ko"), ("ja", "ja"),
 const MAX_PER_PART: usize = 60;
 /// The file, under the app's data folder.
 const FILE: &str = "rag/genre-terms.sqlite";
-/// Numbers in a term's vector (`embed`).
-const DIMS: usize = 256;
 /// Phrases of a chapter looked up in the vector table at most.
 const NEAR_MAX: usize = 200;
 /// A phrase is a term when closer than this (cosine distance)…
@@ -763,21 +762,6 @@ impl Terms {
     }
 }
 
-/// Vietnamese letters without their marks, lower case ("Võ Đang" → "vo dang").
-pub(crate) fn fold(text: &str) -> String {
-    const FROM: &str = "àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ";
-    const TO: &str = "aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyyd";
-    text.to_lowercase()
-        .chars()
-        .map(|c| {
-            FROM.chars()
-                .position(|f| f == c)
-                .and_then(|i| TO.chars().nth(i))
-                .unwrap_or(c)
-        })
-        .collect()
-}
-
 /// Whether `phrase` and `name` share a word, ignoring case and Vietnamese marks.
 fn shares_word(phrase: &str, name: &str) -> bool {
     let name = fold(name);
@@ -793,50 +777,6 @@ fn from_blob(b: &[u8]) -> Vec<f32> {
     b.chunks_exact(4)
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
-}
-
-fn cosine_distance(a: &[f32], b: &[f32]) -> f32 {
-    if a.len() != b.len() {
-        return f32::MAX;
-    }
-    let (mut dot, mut na, mut nb) = (0.0f32, 0.0f32, 0.0f32);
-    for (x, y) in a.iter().zip(b) {
-        dot += x * y;
-        na += x * x;
-        nb += y * y;
-    }
-    if na == 0.0 || nb == 0.0 {
-        return f32::MAX;
-    }
-    1.0 - dot / (na.sqrt() * nb.sqrt())
-}
-
-/// A text's vector, made on the device: its letter trigrams, marks and case dropped
-/// ("Võ Đang" and "vo dang" are one), each word padded with spaces so the ends count,
-/// hashed into `DIMS` numbers and scaled to length 1. Spellings that share most of their
-/// letters in the same order land close together.
-pub fn embed(text: &str) -> Vec<f32> {
-    let mut v = vec![0.0f32; DIMS];
-    let folded: String = fold(text)
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect();
-    let joined = format!(
-        " {} ",
-        folded.split_whitespace().collect::<Vec<_>>().join(" ")
-    );
-    let chars: Vec<char> = joined.chars().collect();
-    for w in chars.windows(3) {
-        let h = w.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, c| {
-            (h ^ *c as u64).wrapping_mul(0x0100_0000_01b3)
-        });
-        v[(h % DIMS as u64) as usize] += 1.0;
-    }
-    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if n > 0.0 {
-        v.iter_mut().for_each(|x| *x /= n);
-    }
-    v
 }
 
 /// Whether the hit at `start..end` of `hay` is not part of a longer word. Only a term
@@ -1106,18 +1046,6 @@ mod tests {
             &terms.entries[terms.entries.len() - added..]
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn close_spellings_have_close_vectors() {
-        let d = |a: &str, b: &str| cosine_distance(&embed(a), &embed(b));
-        assert!(d("Võ Đang tông", "vo dang tong") < 0.001);
-        assert!(
-            d("Wudang Sect", "Wu-dang Sect") < 0.4,
-            "{}",
-            d("Wudang Sect", "Wu-dang Sect")
-        );
-        assert!(d("Wudang Sect", "Kunlun Sect") > 0.5);
     }
 
     /// How long finding terms takes with a big table:

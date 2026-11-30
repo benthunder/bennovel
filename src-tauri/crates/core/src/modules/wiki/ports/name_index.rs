@@ -9,6 +9,13 @@ pub trait NameIndex: Send + Sync {
         novel_id: i64,
         lang: &str,
     ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// Points the names of entry `from` at entry `into`, in every language.
+    fn move_entry(
+        &self,
+        from: &str,
+        into: &str,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
 }
 
 #[cfg(test)]

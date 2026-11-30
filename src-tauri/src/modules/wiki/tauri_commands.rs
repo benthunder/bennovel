@@ -2,9 +2,12 @@
 
 use super::{learn_service, SqliteNameIndex, SqliteTranslationRewriter};
 use crate::shared::{user_db, user_db_path};
-use bennovel_core::modules::wiki::{BookWiki, WikiEntry, WikiEntryInput, WikiService};
+use bennovel_core::modules::wiki::{
+    AllowedMerge, BookWiki, EntryMerge, MergeSuggestion, RawName, WikiEntry, WikiEntryInput,
+    WikiMergeService, WikiService,
+};
 use bennovel_core::shared::AppError;
-use bennovel_infra::modules::wiki::SeaOrmWikiRepo;
+use bennovel_infra::modules::wiki::{SeaOrmChapterFactsRepo, SeaOrmWikiRepo};
 use tauri::{AppHandle, Runtime};
 
 type AppWikiService = WikiService<SeaOrmWikiRepo, SqliteNameIndex, SqliteTranslationRewriter>;
@@ -184,4 +187,88 @@ pub async fn wiki_set_auto<R: Runtime>(
 ) -> Result<usize, AppError> {
     let db = user_db(&app, &user).await?;
     learn_service(db).set_auto(novel_id, auto).await
+}
+
+type AppMergeService = WikiMergeService<
+    SeaOrmWikiRepo,
+    SeaOrmChapterFactsRepo,
+    SqliteNameIndex,
+    SqliteTranslationRewriter,
+>;
+
+async fn merge_service<R: Runtime>(
+    app: &AppHandle<R>,
+    user: &str,
+) -> Result<AppMergeService, AppError> {
+    let path = user_db_path(app, user)?;
+    let db = user_db(app, user).await?;
+    Ok(WikiMergeService::new(
+        SeaOrmWikiRepo::new(db.clone()),
+        SeaOrmChapterFactsRepo::new(db),
+        SqliteNameIndex::new(path.clone()),
+        SqliteTranslationRewriter::new(path),
+    ))
+}
+
+/// Merges `from_uid` into `into_uid` as the user asked; the translations take the kept
+/// name. Returns the kept entry.
+#[tauri::command]
+pub async fn wiki_merge<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    from_uid: String,
+    into_uid: String,
+) -> Result<WikiEntry, AppError> {
+    merge_service(&app, &user)
+        .await?
+        .merge_by_user(novel_id, &from_uid, &into_uid)
+        .await
+}
+
+/// The book's entries that look like one written two ways, for the user to review.
+#[tauri::command]
+pub async fn wiki_merge_suggest<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+) -> Result<Vec<MergeSuggestion>, AppError> {
+    merge_service(&app, &user).await?.suggest(novel_id).await
+}
+
+/// Smart merge for one entry: the original names translated as its name, and the
+/// entries that look like it.
+#[tauri::command]
+pub async fn wiki_merge_entry<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    uid: String,
+) -> Result<EntryMerge, AppError> {
+    merge_service(&app, &user)
+        .await?
+        .for_entry(novel_id, &uid)
+        .await
+}
+
+/// The user allowed the merge found for one entry: `from_uids` go into `into_uid`, and
+/// the original names `raws` become its aliases.
+#[tauri::command]
+pub async fn wiki_merge_entry_allow<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    into_uid: String,
+    from_uids: Vec<String>,
+    raws: Option<Vec<RawName>>,
+) -> Result<AllowedMerge, AppError> {
+    merge_service(&app, &user)
+        .await?
+        .allow(
+            novel_id,
+            &into_uid,
+            &from_uids,
+            raws.as_deref().unwrap_or_default(),
+        )
+        .await
 }

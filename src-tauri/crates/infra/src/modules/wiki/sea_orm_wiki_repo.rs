@@ -17,7 +17,7 @@ use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
     Select,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// `WikiRepo` on the library file through SeaORM.
 pub struct SeaOrmWikiRepo {
@@ -494,6 +494,87 @@ impl WikiRepo for SeaOrmWikiRepo {
         Ok(false)
     }
 
+    async fn move_relations(&self, from: &str, into: &str, at: i64) -> Result<(), AppError> {
+        use wiki_relation::Column as C;
+        let tx = begin_write(&self.db).await?;
+        let pair = [from, into];
+        // Removed rows count too: a link `into` had stays unique.
+        let rows = wiki_relation::Entity::find()
+            .filter(
+                Condition::any()
+                    .add(C::FromUid.is_in(pair))
+                    .add(C::ToUid.is_in(pair)),
+            )
+            .all(&tx)
+            .await
+            .map_err(db_err)?;
+        let has = |f: &str, t: &str, k: &str| {
+            rows.iter()
+                .any(|r| r.from_uid == f && r.to_uid == t && r.kind == k)
+        };
+        for r in rows.iter().filter(|r| !r.deleted) {
+            let between = (r.from_uid == from && r.to_uid == into)
+                || (r.from_uid == into && r.to_uid == from);
+            let taken = (r.from_uid == from && has(into, &r.to_uid, &r.kind))
+                || (r.to_uid == from && has(&r.from_uid, into, &r.kind));
+            let mut row = wiki_relation::ActiveModel {
+                id: Set(r.id),
+                updated_at: Set(at),
+                ..Default::default()
+            };
+            if between || taken {
+                row.deleted = Set(true);
+            } else if r.from_uid == from {
+                row.from_uid = Set(into.into());
+            } else if r.to_uid == from {
+                row.to_uid = Set(into.into());
+            } else {
+                continue;
+            }
+            wiki_relation::Entity::update(row)
+                .exec(&tx)
+                .await
+                .map_err(db_err)?;
+        }
+        tx.commit().await.map_err(db_err)
+    }
+
+    async fn move_notes(&self, from: &str, into: &str) -> Result<(), AppError> {
+        use wiki_note::Column as C;
+        let tx = begin_write(&self.db).await?;
+        let notes = wiki_note::Entity::find()
+            .filter(C::EntryUid.is_in([from, into]))
+            .all(&tx)
+            .await
+            .map_err(db_err)?;
+        let taken = |n: &wiki_note::Model| {
+            notes
+                .iter()
+                .any(|o| o.entry_uid == into && o.lang == n.lang && o.chapter == n.chapter)
+        };
+        for n in notes.iter().filter(|n| n.entry_uid == from && !taken(n)) {
+            wiki_note::Entity::update_many()
+                .col_expr(C::EntryUid, Expr::value(into))
+                .filter(C::EntryUid.eq(from))
+                .filter(C::Lang.eq(n.lang.as_str()))
+                .filter(C::Chapter.eq(n.chapter))
+                .exec(&tx)
+                .await
+                .map_err(db_err)?;
+        }
+        tx.commit().await.map_err(db_err)
+    }
+
+    async fn set_first_chapter(&self, uid: &str, first: Option<i64>) -> Result<(), AppError> {
+        wiki_entry::Entity::update_many()
+            .col_expr(wiki_entry::Column::FirstChapter, Expr::value(first))
+            .filter(wiki_entry::Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
     async fn set_auto(&self, novel_id: i64, auto: bool) -> Result<(), AppError> {
         let row = wiki_book::ActiveModel {
             novel_id: Set(novel_id),
@@ -528,6 +609,18 @@ impl WikiRepo for SeaOrmWikiRepo {
             .await
             .map_err(db_err)?;
         Ok(())
+    }
+
+    async fn skips(&self, novel_id: i64) -> Result<HashSet<String>, AppError> {
+        let keys: Vec<String> = wiki_merge_skip::Entity::find()
+            .select_only()
+            .column(wiki_merge_skip::Column::Uids)
+            .filter(wiki_merge_skip::Column::NovelId.eq(novel_id))
+            .into_tuple()
+            .all(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(keys.into_iter().collect())
     }
 
     async fn add_skip(&self, novel_id: i64, key: &str, at: i64) -> Result<(), AppError> {
@@ -589,8 +682,8 @@ mod tests {
         seed_book, seed_chapters, seed_segment, seed_wiki_entry, seed_wiki_note,
         seed_wiki_relation, test_db, wiki_entry_row,
     };
-    use bennovel_core::modules::wiki::WikiService;
-    use bennovel_core::testing::{FakeNameIndex, FakeTranslationRewriter};
+    use bennovel_core::modules::wiki::{WikiMergeService, WikiService};
+    use bennovel_core::testing::{FakeChapterFactsRepo, FakeNameIndex, FakeTranslationRewriter};
     use sea_orm::ActiveValue::Set;
 
     /// Book 1: entries a (ch 1), b (ch 5), c; relations ab, ac; notes on a. Book 2: entry z.
@@ -883,6 +976,12 @@ mod tests {
         let skips = wiki_merge_skip::Entity::find().all(&db).await.unwrap();
         assert_eq!(skips.len(), 1);
         assert_eq!(skips[0].uids, "a+b");
+        let repo = SeaOrmWikiRepo::new(db);
+        assert_eq!(
+            repo.skips(1).await.unwrap(),
+            HashSet::from(["a+b".to_string()])
+        );
+        assert!(repo.skips(2).await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -966,5 +1065,42 @@ mod tests {
         let uid = repo.insert_entry(1, &fields, Some(7), 1).await.unwrap();
         let (_, e) = repo.entry(&uid).await.unwrap().unwrap();
         assert_eq!((e.first_chapter, e.source.as_str()), (Some(7), "ai"));
+    }
+
+    #[tokio::test]
+    async fn the_merge_service_moves_relations_and_notes_through_sea_orm() {
+        let db = seeded().await;
+        seed_wiki_relation(&db, 1, "cb", "c", "b", None).await;
+        seed_wiki_note(&db, "b", "vi", 4, "kept").await;
+        seed_wiki_note(&db, "b", "vi", 5, "moves").await;
+        let service = WikiMergeService::new(
+            SeaOrmWikiRepo::new(db.clone()),
+            FakeChapterFactsRepo::default(),
+            FakeNameIndex::default(),
+            FakeTranslationRewriter::default(),
+        );
+        let kept = service.merge("b", "a", true).await.unwrap();
+        assert_eq!(
+            (kept.first_chapter, kept.source.as_str()),
+            (Some(1), "user")
+        );
+        let repo = SeaOrmWikiRepo::new(db);
+        // a→b links the two and goes; c→b becomes c→a.
+        let rels = repo.relations(1).await.unwrap();
+        let links: Vec<_> = rels
+            .iter()
+            .map(|r| (r.from_uid.as_str(), r.to_uid.as_str()))
+            .collect();
+        assert!(links.contains(&("c", "a")) && links.contains(&("a", "c")));
+        assert_eq!(links.len(), 2);
+        let notes = repo.notes(1).await.unwrap();
+        let of_a: Vec<_> = notes
+            .iter()
+            .filter(|n| n.entry_uid == "a")
+            .map(|n| n.chapter)
+            .collect();
+        assert_eq!(of_a, vec![1, 4, 5]);
+        assert!(repo.entry("b").await.unwrap().is_some());
+        assert_eq!(repo.entries(1).await.unwrap().len(), 2);
     }
 }

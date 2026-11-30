@@ -1,9 +1,10 @@
-use super::name_rules::{is_blocked, kept_aliases};
+use super::name_rules::is_blocked;
 use super::relate::relate;
 use super::relation_kind::rel_type;
+use super::store_user_entry::store_user_entry;
 use super::{
-    skip_key, BookWiki, EntryFields, NameIndex, NewRelation, TranslationRewriter, WikiEntry,
-    WikiEntryInput, WikiRepo, RAW, WIKI_LANG,
+    skip_key, BookWiki, NameIndex, NewRelation, TranslationRewriter, WikiEntry, WikiEntryInput,
+    WikiRepo, RAW, WIKI_LANG,
 };
 use crate::modules::replace_rules::Rule;
 use crate::shared::{now_ms, AppError};
@@ -40,35 +41,7 @@ impl<R: WikiRepo, N: NameIndex, T: TranslationRewriter> WikiService<R, N, T> {
                 .find(|e| &e.uid == uid),
             None => None,
         };
-        let mut fields = EntryFields::from_user(input)?;
-        let own = match &uid {
-            Some(uid) => match self.repo.entry(uid).await? {
-                Some((book, e)) if book == novel_id => Some((uid.clone(), e)),
-                _ => return Err(invalid("wiki-entry-missing")),
-            },
-            None => match self.repo.entry_named(novel_id, &fields.name).await? {
-                Some(uid) => Some(self.existing(&uid).await.map(|(_, e)| (uid, e))?),
-                None => None,
-            },
-        };
-        let taken = self.repo.entry_named(novel_id, &fields.name).await?;
-        if taken.is_some() && taken.as_deref() != own.as_ref().map(|(u, _)| u.as_str()) {
-            return Err(invalid("wiki-name-taken"));
-        }
-        let now = now_ms();
-        let saved_uid = match &own {
-            Some((uid, e)) => {
-                fields.aliases =
-                    kept_aliases(&fields.aliases, &fields.name, &fields.names, &e.blocked);
-                self.repo.update_entry(uid, &fields, now).await?;
-                uid.clone()
-            }
-            None => {
-                fields.aliases = kept_aliases(&fields.aliases, &fields.name, &fields.names, &[]);
-                self.repo.insert_entry(novel_id, &fields, None, now).await?
-            }
-        };
-        let (_, saved) = self.existing(&saved_uid).await?;
+        let saved = store_user_entry(&self.repo, novel_id, input).await?;
         if let Some(rule) = before.and_then(|b| rename(&b, &saved)) {
             self.rewriter.rewrite(novel_id, &[rule]).await?;
         }
