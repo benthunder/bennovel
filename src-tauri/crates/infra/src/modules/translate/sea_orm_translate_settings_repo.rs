@@ -1,5 +1,5 @@
-use crate::db_err;
-use crate::entities::{ai_book_pref, sync_state};
+use crate::entities::ai_book_pref;
+use crate::{db_err, get_state, set_state};
 use bennovel_core::modules::translate::{Prefs, TranslateSettingsRepo};
 use bennovel_core::shared::AppError;
 use sea_orm::sea_query::OnConflict;
@@ -50,27 +50,11 @@ impl TranslateSettingsRepo for SeaOrmTranslateSettingsRepo {
     }
 
     async fn setting(&self, key: &str) -> Result<Option<String>, AppError> {
-        let row = sync_state::Entity::find_by_id(key)
-            .one(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(row.map(|r| r.value))
+        get_state(&self.db, key).await
     }
 
     async fn set_setting(&self, key: &str, value: &str) -> Result<(), AppError> {
-        let row = sync_state::ActiveModel {
-            key: Set(key.to_string()),
-            value: Set(value.to_string()),
-        };
-        let upsert = OnConflict::column(sync_state::Column::Key)
-            .update_column(sync_state::Column::Value)
-            .to_owned();
-        sync_state::Entity::insert(row)
-            .on_conflict(upsert)
-            .exec_without_returning(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(())
+        set_state(&self.db, key, value).await
     }
 }
 

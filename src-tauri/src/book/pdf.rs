@@ -1,6 +1,6 @@
 use super::image::{self, Image};
-use super::text::pdf_pages_to_paragraphs;
 use super::{BookError, BookSource, Section, SectionMeta};
+use bennovel_core::shared::pdf_pages_to_paragraphs;
 use pdfium_render::prelude::*;
 use std::path::PathBuf;
 use std::sync::OnceLock;

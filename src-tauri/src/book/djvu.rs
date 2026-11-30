@@ -3,8 +3,8 @@
 
 use super::extract::TempCopy;
 use super::image::{self, Image};
-use super::text::pdf_pages_to_paragraphs;
 use super::{BookError, BookSource, Section, SectionMeta};
+use bennovel_core::shared::pdf_pages_to_paragraphs;
 use djvu_rs::djvu_document::MmapDocument;
 use std::path::Path;
 
