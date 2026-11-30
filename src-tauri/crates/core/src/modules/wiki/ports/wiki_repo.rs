@@ -174,6 +174,10 @@ pub trait WikiRepo: Send + Sync {
     /// import's; blank for a missing book.
     fn book_lang(&self, novel_id: i64) -> impl Future<Output = Result<String, AppError>> + Send;
 
+    /// The language the book's original names are written in: the one the AI found
+    /// (not "auto"), else the import's; blank for a missing book.
+    fn names_lang(&self, novel_id: i64) -> impl Future<Output = Result<String, AppError>> + Send;
+
     /// Sets a level's place in its ladder and its meta; makes it the user's.
     fn set_level(
         &self,

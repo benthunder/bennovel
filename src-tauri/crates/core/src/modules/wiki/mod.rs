@@ -23,6 +23,7 @@ pub mod prompt_lines;
 mod recall_service;
 mod relate;
 pub mod relation_kind;
+mod rename_words;
 mod retranslate_service;
 mod retranslate_text;
 mod save_user_entry;
@@ -55,6 +56,7 @@ pub use ports::{
     ChapterFactsRepo, MergeQueueRepo, NameIndex, PassageRepo, TranslationRewriter, WikiRepo,
 };
 pub use recall_service::WikiRecallService;
+pub use rename_words::RenameWords;
 pub use retranslate_service::RetranslateService;
 pub use service::WikiService;
 pub use skip_key::skip_key;

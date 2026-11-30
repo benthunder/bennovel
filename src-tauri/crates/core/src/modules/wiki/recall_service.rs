@@ -32,6 +32,11 @@ impl<R: WikiRepo, N: NameIndex> WikiRecallService<R, N> {
         Ok(WikiRecall::find(&entries, &relations, text, lang))
     }
 
+    /// The language the book's original names are written in.
+    pub async fn names_lang(&self, novel_id: i64) -> Result<String, AppError> {
+        self.repo.names_lang(novel_id).await
+    }
+
     /// Brings the book's names table for `lang` in line with its wiki; returns the
     /// names given a vector.
     pub async fn reindex(&self, novel_id: i64, lang: &str) -> Result<usize, AppError> {

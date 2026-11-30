@@ -335,6 +335,10 @@ impl WikiRepo for FakeWikiRepo {
         Ok(self.lang.clone().unwrap_or_else(|| "vi".into()))
     }
 
+    async fn names_lang(&self, novel_id: i64) -> Result<String, AppError> {
+        self.book_lang(novel_id).await
+    }
+
     async fn set_level(
         &self,
         uid: &str,

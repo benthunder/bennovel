@@ -179,24 +179,15 @@ fn set_error(conn: &Connection, novel_id: i64, error: Option<&str>) -> rusqlite:
     Ok(())
 }
 
-/// The entry named `name` (or with it as an alias), removed ones too, with its row id
-/// and whether it was removed. A live entry wins over a removed one: a name merged into
-/// another entry (`merge`) is that entry's alias now.
 /// The language a book's original names are written in, as SQL on novel id `?1`-style
 /// parameter `{p}`: the one the LLM found, else the import's (`lang_source`).
+#[cfg(test)]
 fn book_src_sql(p: &str) -> String {
     format!(
         "coalesce((select case when a.source_lang is null or a.source_lang in ('', 'auto')
                    then n.original_lang else a.source_lang end
                    from novels n left join ai_books a on a.novel_id = n.id where n.id = {p}), '')"
     )
-}
-
-/// The language a book's original names are written in (`lang_source`).
-pub fn book_src(conn: &Connection, novel_id: i64) -> rusqlite::Result<String> {
-    conn.query_row(&format!("select {}", book_src_sql("?1")), [novel_id], |r| {
-        r.get(0)
-    })
 }
 
 #[cfg(test)]

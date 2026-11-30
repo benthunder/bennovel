@@ -384,6 +384,19 @@ impl WikiRepo for SeaOrmWikiRepo {
         self.original_lang(novel_id).await
     }
 
+    async fn names_lang(&self, novel_id: i64) -> Result<String, AppError> {
+        let found = ai_book::Entity::find_by_id(novel_id)
+            .one(&self.db)
+            .await
+            .map_err(db_err)?
+            .map(|a| a.source_lang)
+            .filter(|l| !l.is_empty() && l != "auto");
+        if let Some(lang) = found {
+            return Ok(lang);
+        }
+        self.original_lang(novel_id).await
+    }
+
     async fn set_level(
         &self,
         uid: &str,
@@ -726,21 +739,6 @@ impl WikiRepo for SeaOrmWikiRepo {
 }
 
 impl SeaOrmWikiRepo {
-    /// The language a book's original names are written in: the one the AI found,
-    /// else the import's; blank for a missing book.
-    async fn names_lang(&self, novel_id: i64) -> Result<String, AppError> {
-        let found = ai_book::Entity::find_by_id(novel_id)
-            .one(&self.db)
-            .await
-            .map_err(db_err)?
-            .map(|a| a.source_lang)
-            .filter(|l| !l.is_empty() && l != "auto");
-        if let Some(lang) = found {
-            return Ok(lang);
-        }
-        self.original_lang(novel_id).await
-    }
-
     /// The language a book was imported in; blank for a missing book.
     async fn original_lang(&self, novel_id: i64) -> Result<String, AppError> {
         let book = novel::Entity::find_by_id(novel_id)
@@ -1024,6 +1022,23 @@ mod tests {
             .unwrap();
         assert_eq!(repo.book_lang(1).await.unwrap(), "ko");
         assert_eq!(repo.book_lang(9).await.unwrap(), "");
+    }
+
+    #[tokio::test]
+    async fn names_lang_skips_an_ai_book_that_said_auto() {
+        let db = seeded().await;
+        let repo = SeaOrmWikiRepo::new(db.clone());
+        let ai = ai_book::ActiveModel {
+            novel_id: Set(1),
+            source_lang: Set("auto".into()),
+        };
+        ai_book::Entity::insert(ai)
+            .exec_without_returning(&db)
+            .await
+            .unwrap();
+        assert_eq!(repo.book_lang(1).await.unwrap(), "auto");
+        assert_eq!(repo.names_lang(1).await.unwrap(), "vi");
+        assert_eq!(repo.names_lang(9).await.unwrap(), "");
     }
 
     #[tokio::test]
