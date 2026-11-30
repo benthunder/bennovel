@@ -117,6 +117,23 @@ impl TranslationRepo for FakeTranslationRepo {
         }))
     }
 
+    async fn positions(
+        &self,
+        chapter_id: i64,
+        lang: &str,
+        style: &str,
+    ) -> Result<Vec<i64>, AppError> {
+        let key = at(chapter_id, lang, style);
+        if let Some((_, blocks)) = self.drafts.lock().unwrap().get(&key) {
+            return Ok(blocks.keys().copied().collect());
+        }
+        let published = self.published.lock().unwrap();
+        Ok(published
+            .get(&key)
+            .map(|t| (0..t.paragraphs.len() as i64).collect())
+            .unwrap_or_default())
+    }
+
     async fn versions(&self, _novel_id: i64) -> Result<Vec<Version>, AppError> {
         Ok(self.versions.clone())
     }

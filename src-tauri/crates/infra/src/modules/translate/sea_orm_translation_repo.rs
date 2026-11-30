@@ -224,6 +224,16 @@ impl TranslationRepo for SeaOrmTranslationRepo {
         )))
     }
 
+    async fn positions(
+        &self,
+        chapter_id: i64,
+        lang: &str,
+        style: &str,
+    ) -> Result<Vec<i64>, AppError> {
+        let placed = self.placed(chapter_id, lang, style).await?;
+        Ok(placed.into_iter().map(|(at, _)| at).collect())
+    }
+
     async fn versions(&self, novel_id: i64) -> Result<Vec<Version>, AppError> {
         let chapters = chapter_ids(&self.db, novel_id).await?;
         let rows: Vec<(String, Option<String>, i64)> = Self::published_of(chapters)
@@ -538,6 +548,7 @@ mod tests {
         let got: Vec<_> = blocks.iter().map(|(p, _)| *p).collect();
         // The seed's draft already had position 4.
         assert_eq!(got, vec![1, 2, 4]);
+        assert_eq!(repo.positions(2, "vi", "natural").await.unwrap(), got);
         let saved = SavedText {
             at: version(2),
             title: "Chương".into(),

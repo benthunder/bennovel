@@ -7,7 +7,7 @@ use bennovel_infra::DatabaseConnection;
 use std::path::Path;
 
 /// The chapter translation on the library file at `path` (`db` opened on it).
-pub type AppChapterService = ChapterService<
+pub(crate) type AppChapterService = ChapterService<
     SeaOrmTranslationRepo,
     SeaOrmPartCacheRepo,
     SeaOrmTranslateSettingsRepo,
