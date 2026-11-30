@@ -1237,7 +1237,7 @@ mod tests {
         seed_wiki_entry(&db, 1, "a", "林动", Some(1)).await;
         seed_wiki_entry(&db, 1, "b", "林琅天", Some(1)).await;
         seed_wiki_relation(&db, 1, "r", "b", "a", None).await;
-        let s = WikiRecallService::new(SeaOrmWikiRepo::new(db));
+        let s = WikiRecallService::new(SeaOrmWikiRepo::new(db), FakeNameIndex::default());
         let text = "林动 看着 林琅天。";
         let p = s.recall(1, text, "vi").await.unwrap().prompt(text);
         assert!(

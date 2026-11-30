@@ -6,7 +6,7 @@ use std::path::Path;
 pub fn wiki_prompt(conn: &Connection, novel_id: i64, text: &str) -> String {
     let path = Path::new(conn.path().unwrap());
     crate::shared::block_on_library(path, |db| async move {
-        recall_service(db).recall(novel_id, text, "vi").await
+        recall_service(db, path).recall(novel_id, text, "vi").await
     })
     .expect("recall")
     .prompt(text)

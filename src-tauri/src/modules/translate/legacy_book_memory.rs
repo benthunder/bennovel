@@ -4,7 +4,7 @@ use crate::modules::cast::cast_service;
 use crate::modules::genre_terms;
 use crate::modules::global_wiki::global_wiki_service;
 use crate::modules::translate::settings_service;
-use crate::modules::wiki::{learn_service, recall_service};
+use crate::modules::wiki::{learn_service, merge_service, recall_service};
 use crate::shared::block_on_library;
 use bennovel_core::ai_kit::{AiError, Chat};
 use bennovel_core::modules::global_wiki::GlobalHits;
@@ -46,7 +46,9 @@ impl LegacyBookMemory {
     /// What the book's wiki knows of the names `text` has.
     fn wiki_recall(&self, at: &MemoryAt, text: &str) -> Result<WikiRecall, AppError> {
         block_on_library(&self.db, |db| async move {
-            recall_service(db).recall(at.novel_id, text, &at.lang).await
+            recall_service(db, &self.db)
+                .recall(at.novel_id, text, &at.lang)
+                .await
         })
     }
 
@@ -78,7 +80,7 @@ impl BookMemory for LegacyBookMemory {
         let mut terms = genre_terms::load(genre, &at.lang).without(glossary);
         // Spellings the table has no exact match for, through its vector table.
         genre_terms::near(&mut terms, text);
-        wiki::index_names(&conn, None, at.novel_id, &at.lang)?;
+        self.reindex(at.novel_id, &at.lang)?;
         let recall = self.wiki_recall(at, text)?;
         let global = self.global(&conn, at, text)?;
         let notes = MemoryNotes {
@@ -108,9 +110,12 @@ impl BookMemory for LegacyBookMemory {
         extract_prompt(WIKI_LANG, WIKI_MARK, genre)
     }
 
-    fn lookup(&self, at: &MemoryAt, llm: &dyn Chat, name: &str) -> String {
-        let found = db::open(&self.db)
-            .and_then(|conn| wiki::lookup(&conn, Some(llm), at.novel_id, &at.lang, name));
+    fn lookup(&self, at: &MemoryAt, _llm: &dyn Chat, name: &str) -> String {
+        let found = block_on_library(&self.db, |db| async move {
+            recall_service(db, &self.db)
+                .lookup(at.novel_id, &at.lang, name)
+                .await
+        });
         match found {
             Ok(v) => v.to_string(),
             Err(e) => format!("{{\"error\": {}}}", Value::String(e.to_string())),
@@ -185,9 +190,12 @@ impl BookMemory for LegacyBookMemory {
                 .await
         })
         .and_then(|n| {
-            let conn = self.open()?;
-            if wiki::index_names(&conn, Some(llm.as_ref()), novel_id, WIKI_LANG)? > 0 {
-                wiki::merge_near(&conn, novel_id, WIKI_LANG).map_err(AiError::from)?;
+            if self.reindex(novel_id, WIKI_LANG)? > 0 {
+                block_on_library(&self.db, |db| async move {
+                    merge_service(db, &self.db)
+                        .merge_near(novel_id, WIKI_LANG)
+                        .await
+                })?;
             }
             Ok(n)
         });
@@ -210,13 +218,19 @@ impl LegacyBookMemory {
                 .await
         })?;
         if changes > 0 {
-            let conn = self.open()?;
-            wiki::index_names(&conn, None, at.novel_id, WIKI_LANG)?;
+            self.reindex(at.novel_id, WIKI_LANG)?;
             if at.lang != WIKI_LANG {
-                wiki::index_names(&conn, None, at.novel_id, &at.lang)?;
+                self.reindex(at.novel_id, &at.lang)?;
             }
         }
         Ok(changes)
+    }
+
+    /// Brings the book's names table for `lang` in line with its wiki.
+    fn reindex(&self, novel_id: i64, lang: &str) -> Result<usize, AppError> {
+        block_on_library(&self.db, |db| async move {
+            recall_service(db, &self.db).reindex(novel_id, lang).await
+        })
     }
 }
 

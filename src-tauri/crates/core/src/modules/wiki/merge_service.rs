@@ -7,15 +7,55 @@ use super::merge_sets;
 use super::name_rules::{clean_list, kept_aliases};
 use super::store_user_entry::store_user_entry;
 use super::{
-    AllowedMerge, ChapterFactsRepo, EntryFields, EntryMerge, MergeApplied, MergeGroup,
+    skip_key, AllowedMerge, ChapterFactsRepo, EntryFields, EntryMerge, MergeApplied, MergeGroup,
     MergeGroupPick, MergePick, MergeRecords, MergeSuggestion, NameIndex, RawName,
     TranslationRewriter, WikiEntry, WikiEntryInput, WikiRepo, WIKI_LANG,
 };
 use crate::ai_kit::Chat;
 use crate::modules::replace_rules::Rule;
 use crate::shared::{now_ms, AppError};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+
+/// Two names closer than this (cosine distance) are the same original, written another
+/// way (case, marks, hyphens).
+const SAME: f32 = 0.06;
+
+/// Entries linked many to one (union-find): each set is kept as one entry.
+#[derive(Default)]
+struct Sets {
+    parent: HashMap<String, String>,
+}
+
+impl Sets {
+    fn root(&mut self, u: &str) -> String {
+        let mut r = u.to_string();
+        while let Some(n) = self.parent.get(&r).filter(|n| **n != r) {
+            r = n.clone();
+        }
+        self.parent.insert(u.to_string(), r.clone());
+        r
+    }
+
+    fn link(&mut self, a: &str, b: &str) {
+        let (ra, rb) = (self.root(a), self.root(b));
+        if ra != rb {
+            let (hi, lo) = if ra > rb { (ra, rb) } else { (rb, ra) };
+            self.parent.insert(hi, lo);
+        }
+    }
+
+    /// The linked sets, each by its root.
+    fn all(mut self) -> Vec<Vec<String>> {
+        let mut sets: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let uids: Vec<String> = self.parent.keys().cloned().collect();
+        for u in uids {
+            let r = self.root(&u);
+            sets.entry(r).or_default().push(u);
+        }
+        sets.into_values().collect()
+    }
+}
 
 /// Merging wiki entries that are one person, place or thing written two ways.
 pub struct WikiMergeService<R, F, N, T>
@@ -361,6 +401,58 @@ where
                 Ok(true)
             }
         }
+    }
+
+    /// Merges the book's entries whose names in `lang` land together in the names table
+    /// (closer than `SAME`: the same original, folded), many into one: linked entries
+    /// make one set kept as a single entry (the user's, else the one met first). Two
+    /// entries of the user's are never merged, nor a pair set aside. Needs the names
+    /// given their vectors (`NameIndex::reindex`); returns the merges made.
+    pub async fn merge_near(&self, novel_id: i64, lang: &str) -> Result<usize, AppError> {
+        let pairs = self.names.close_pairs(novel_id, lang, SAME).await?;
+        if pairs.is_empty() {
+            return Ok(0);
+        }
+        let skips = self.repo.skips(novel_id).await?;
+        let live: HashMap<String, WikiEntry> = self
+            .repo
+            .entries(novel_id)
+            .await?
+            .into_iter()
+            .map(|e| (e.uid.clone(), e))
+            .collect();
+        let mut sets = Sets::default();
+        for (a, b, _) in &pairs {
+            let (Some(ea), Some(eb)) = (live.get(a), live.get(b)) else {
+                continue;
+            };
+            let user = ea.source == "user" && eb.source == "user";
+            if a == b || user || skips.contains(&skip_key([a.as_str(), b.as_str()])) {
+                continue;
+            }
+            sets.link(a, b);
+        }
+        let mut merges = 0;
+        for set in sets.all() {
+            let mut set: Vec<&WikiEntry> = set.iter().filter_map(|u| live.get(u)).collect();
+            set.sort_by_key(|e| {
+                (
+                    e.source != "user",
+                    e.first_chapter.unwrap_or(i64::MAX),
+                    e.uid.clone(),
+                )
+            });
+            let into = set[0];
+            for from in &set[1..] {
+                if from.source == "user" && into.source == "user" {
+                    continue;
+                }
+                if self.merge(&from.uid, &into.uid, false).await.is_ok() {
+                    merges += 1;
+                }
+            }
+        }
+        Ok(merges)
     }
 
     /// Makes entry `from` part of entry `into`: `into` takes `from`'s names as aliases,
@@ -746,5 +838,52 @@ mod tests {
         assert_eq!(groups[0].name, "Tuyết Huy Mới");
         s.repo.add_skip(1, &groups[0].key(), 1).await.unwrap();
         assert!(s.ai_for_entry(llm, 1, "a").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn names_written_two_ways_merge_into_the_one_met_first() {
+        let names = FakeNameIndex::default()
+            .with_pair("a", "b", 0.01)
+            .with_pair("b", "c", 0.2);
+        let s = WikiMergeService::new(
+            pair(),
+            FakeChapterFactsRepo::default(),
+            names,
+            FakeTranslationRewriter::default(),
+        );
+        assert_eq!(s.merge_near(1, "vi").await.unwrap(), 1);
+        let left: Vec<String> = s
+            .repo
+            .entries(1)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.uid)
+            .collect();
+        assert_eq!(left, vec!["a", "c"]);
+    }
+
+    #[tokio::test]
+    async fn a_pair_set_aside_or_two_of_the_user_s_stay_apart() {
+        let mut user = entry("b", "Seol Hwi", "Tuyết Huy", Some(5));
+        user.source = "user".into();
+        let mut mine = entry("a", "Seol-Hwi", "Tuyết Hui", Some(2));
+        mine.source = "user".into();
+        let names = || FakeNameIndex::default().with_pair("a", "b", 0.01);
+        let s = WikiMergeService::new(
+            FakeWikiRepo::default().with(mine).with(user),
+            FakeChapterFactsRepo::default(),
+            names(),
+            FakeTranslationRewriter::default(),
+        );
+        assert_eq!(s.merge_near(1, "vi").await.unwrap(), 0);
+        let s = WikiMergeService::new(
+            pair(),
+            FakeChapterFactsRepo::default(),
+            names(),
+            FakeTranslationRewriter::default(),
+        );
+        s.repo.add_skip(1, &skip_key(["a", "b"]), 1).await.unwrap();
+        assert_eq!(s.merge_near(1, "vi").await.unwrap(), 0);
     }
 }

@@ -13,8 +13,8 @@ use bennovel_core::modules::replace_rules::Rule;
 use bennovel_core::shared::replace_words;
 use rusqlite::Connection;
 
-/// The name an entry is written with in the translation.
-pub use bennovel_core::modules::wiki::skip_key;
+#[cfg(test)]
+use bennovel_core::modules::wiki::skip_key;
 
 /// The book's live entries that look like one, for the user to review.
 #[cfg(test)]
@@ -44,6 +44,7 @@ pub fn skip(conn: &Connection, novel_id: i64, uids: &[String]) -> rusqlite::Resu
     Ok(())
 }
 
+#[cfg(test)]
 /// The keys (`skip_key`) of the book's suggestions set aside.
 pub fn skipped(
     conn: &Connection,
