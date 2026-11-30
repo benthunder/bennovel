@@ -3,6 +3,7 @@
 mod dto;
 pub mod flows;
 pub mod langs;
+pub mod parts;
 mod ports;
 pub mod reply_text;
 mod settings_service;

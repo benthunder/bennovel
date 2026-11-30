@@ -1963,9 +1963,7 @@ impl Recall {
 
 /* ---------- Learning from a chapter ---------- */
 
-pub use bennovel_core::modules::wiki::flows::learn_prompts::{
-    json_shape, learn_rules, part_tools, tool_prompt, PART_FACTS, PART_LOOKUP, PART_TEXT,
-};
+pub use bennovel_core::modules::wiki::flows::learn_prompts::{json_shape, learn_rules};
 use bennovel_core::modules::wiki::CONTEXT_ENTRIES;
 
 /// The answer to `lookup_wiki`: the entries the wiki has under that name (by name, alias
