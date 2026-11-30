@@ -18,7 +18,7 @@ mod tests {
 
     #[test]
     fn the_shared_fake_round_trips() {
-        let archive = FakeLibraryArchive::default();
+        let archive = FakeLibraryArchive;
         let mut file = Vec::new();
         archive.pack(Some("{}"), &mut file).unwrap();
         assert_eq!(

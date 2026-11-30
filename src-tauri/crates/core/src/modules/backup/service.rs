@@ -31,7 +31,7 @@ mod tests {
 
     #[test]
     fn a_backup_restores_with_its_settings() {
-        let service = BackupService::new(FakeLibraryArchive::default());
+        let service = BackupService::new(FakeLibraryArchive);
         let mut file = Vec::new();
         service.backup(Some(r#"{"lang":"vi"}"#), &mut file).unwrap();
         let settings = service.restore(&mut file.as_slice()).unwrap();
@@ -40,7 +40,7 @@ mod tests {
 
     #[test]
     fn blank_settings_are_not_kept() {
-        let service = BackupService::new(FakeLibraryArchive::default());
+        let service = BackupService::new(FakeLibraryArchive);
         let mut file = Vec::new();
         service.backup(Some("  "), &mut file).unwrap();
         assert_eq!(service.restore(&mut file.as_slice()).unwrap(), None);
@@ -48,7 +48,7 @@ mod tests {
 
     #[test]
     fn a_broken_file_is_an_error() {
-        let service = BackupService::new(FakeLibraryArchive::default());
+        let service = BackupService::new(FakeLibraryArchive);
         assert!(service.restore(&mut "junk".as_bytes()).is_err());
     }
 }
