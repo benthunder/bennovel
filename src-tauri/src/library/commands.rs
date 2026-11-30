@@ -4,6 +4,8 @@ use crate::book::commands::{open_picked, pdfium_dirs, Books, Reopen};
 use crate::book::{
     detect, open_source, BookError, BookFormat, BookInfo, BookSource, OpenCtx, SectionMeta,
 };
+use crate::modules::books::tauri_commands::books_service;
+use bennovel_core::shared::AppError;
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
@@ -50,13 +52,19 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| BookError::Parse(e.to_string()))?
 }
 
-#[tauri::command]
-pub async fn library_list<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-) -> Result<Vec<LibraryBook>, BookError> {
-    let path = db_path(&app, &user)?;
-    blocking(move || Ok(super::list(&db::open(&path)?)?)).await
+/// A library book as listed, through the books service.
+async fn listed<R: Runtime>(
+    app: &AppHandle<R>,
+    user: &str,
+    novel_id: i64,
+) -> Result<LibraryBook, BookError> {
+    Ok(books_service(app, user).await?.find(novel_id).await?)
+}
+
+impl From<AppError> for BookError {
+    fn from(e: AppError) -> Self {
+        BookError::Parse(e.to_string())
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -76,7 +84,9 @@ pub async fn library_import<R: Runtime>(
 ) -> Result<LibraryBook, BookError> {
     let db_file = db_path(&app, &user)?;
     let (file, ctx) = open_picked(&app, path)?;
-    blocking(move || {
+    let app2 = app.clone();
+    let id = blocking(move || {
+        let app = app2;
         let (file, ctx, kept) = keep_original(file, ctx, &db_file)?;
         let result = (|| {
             let (format, mut source) = open_source(file, &ctx)?;
@@ -103,7 +113,8 @@ pub async fn library_import<R: Runtime>(
                         super::originals_dir(&db_file).join(format!("{id}.{ext}")),
                     )?;
                 }
-                super::get(&conn, id)?.ok_or(BookError::Parse("import failed".into()))
+                drop(conn);
+                Ok(id)
             }
             (Err(e), kept) => {
                 if let Some((tmp, _)) = kept {
@@ -113,7 +124,8 @@ pub async fn library_import<R: Runtime>(
             }
         }
     })
-    .await
+    .await?;
+    listed(&app, &user, id).await
 }
 
 /// Imports a folder of chapter files as one book, a file per chapter, ordered by the
@@ -127,12 +139,14 @@ pub async fn library_import_folder<R: Runtime>(
     paths: Vec<FilePath>,
 ) -> Result<LibraryBook, BookError> {
     let db_file = db_path(&app, &user)?;
-    blocking(move || {
+    let app2 = app.clone();
+    let id = blocking(move || {
         let (title, files) = folder_files(paths)?;
         let named = files.into_iter().map(|f| (f.to_string(), f)).collect();
-        import_files(&app, &db_file, title, named)
+        import_files(&app2, &db_file, title, named)
     })
-    .await
+    .await?;
+    listed(&app, &user, id).await
 }
 
 /// Android: picks a folder in the system picker, walks it and its subfolders (each
@@ -147,7 +161,9 @@ pub async fn library_import_android_folder<R: Runtime>(
     {
         use tauri_plugin_folder_picker::FolderPicker;
         let db_file = db_path(&app, &user)?;
-        blocking(move || {
+        let app2 = app.clone();
+        let id = blocking(move || {
+            let app = app2;
             let picker = app.state::<FolderPicker<R>>();
             let Some(root) = picker.pick().map_err(BookError::Parse)? else {
                 return Ok(None);
@@ -165,7 +181,11 @@ pub async fn library_import_android_folder<R: Runtime>(
             };
             import_files(&app, &db_file, title, files).map(Some)
         })
-        .await
+        .await?;
+        match id {
+            Some(id) => listed(&app, &user, id).await.map(Some),
+            None => Ok(None),
+        }
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -208,7 +228,7 @@ fn import_files<R: Runtime>(
     db_file: &std::path::Path,
     title: String,
     files: Vec<(String, FilePath)>,
-) -> Result<LibraryBook, BookError> {
+) -> Result<i64, BookError> {
     let (names, files): (Vec<String>, Vec<FilePath>) = files.into_iter().unzip();
     let app2 = app.clone();
     let open: Opener = Box::new(move |i| {
@@ -227,7 +247,7 @@ fn import_files<R: Runtime>(
             },
         );
     })?;
-    super::get(&conn, id)?.ok_or(BookError::Parse("import failed".into()))
+    Ok(id)
 }
 
 /// The book files to import and the book title (the folder's name). A folder is
@@ -335,15 +355,14 @@ pub async fn library_open<R: Runtime>(
         })
     };
     let app2 = app.clone();
-    let (format, source, lang, last) = blocking(move || {
+    let (format, source) = blocking(move || {
         let original = open_original(&app2, &path, novel_id);
-        let (format, source) = DbBook::open(&path, novel_id, original)?;
-        let saved = super::get(&db::open(&path)?, novel_id)?;
-        let lang = saved.as_ref().map_or_else(String::new, |b| b.lang.clone());
-        let last = saved.and_then(|b| b.last_read);
-        Ok((format, source, lang, last))
+        DbBook::open(&path, novel_id, original)
     })
     .await?;
+    let saved = books_service(&app, &user).await?.get(novel_id).await?;
+    let lang = saved.as_ref().map_or_else(String::new, |b| b.lang.clone());
+    let last = saved.and_then(|b| b.last_read);
     let book = books.add(format, Box::new(source), reopen);
     let (index, progress) = last
         .filter(|l| l.index < book.sections.len())
@@ -372,79 +391,16 @@ pub async fn library_detail<R: Runtime>(
     novel_id: i64,
 ) -> Result<LibraryDetail, BookError> {
     let path = db_path(&app, &user)?;
-    blocking(move || {
+    let app2 = app.clone();
+    let sections = blocking(move || {
         // The original gives PDF chapters their page ranges, as in the reader.
-        let original = open_original(&app, &path, novel_id);
+        let original = open_original(&app2, &path, novel_id);
         let (_, source) = DbBook::open(&path, novel_id, original)?;
-        let book = super::get(&db::open(&path)?, novel_id)?
-            .ok_or_else(|| BookError::Parse("book not found".into()))?;
-        Ok(LibraryDetail {
-            book,
-            sections: source.sections(),
-        })
+        Ok(source.sections())
     })
-    .await
-}
-
-#[tauri::command]
-pub async fn library_save_progress<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    index: usize,
-    progress: f64,
-) -> Result<(), BookError> {
-    let path = db_path(&app, &user)?;
-    blocking(move || {
-        Ok(super::save_progress(
-            &db::open(&path)?,
-            novel_id,
-            index,
-            progress,
-        )?)
-    })
-    .await
-}
-
-/// Saves a book's title, author and description; returns the book as listed.
-#[tauri::command]
-pub async fn library_update<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    title: String,
-    author: String,
-    description: String,
-) -> Result<super::LibraryBook, BookError> {
-    let path = db_path(&app, &user)?;
-    blocking(move || {
-        super::update_details(
-            &mut db::open(&path)?,
-            novel_id,
-            &title,
-            &author,
-            &description,
-        )?
-        .ok_or_else(|| BookError::Parse("book not found".into()))
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn library_delete<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-) -> Result<(), BookError> {
-    let path = db_path(&app, &user)?;
-    blocking(move || {
-        super::delete(&db::open(&path)?, novel_id)?;
-        if let Some(file) = super::original_file(&path, novel_id) {
-            let _ = std::fs::remove_file(file);
-        }
-        Ok(())
-    })
-    .await
+    .await?;
+    let book = listed(&app, &user, novel_id).await?;
+    Ok(LibraryDetail { book, sections })
 }
 
 impl From<super::sync::SyncError> for BookError {
