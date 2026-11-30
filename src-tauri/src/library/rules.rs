@@ -1,7 +1,7 @@
 //! Legacy rusqlite access to replace rules, kept for the legacy modules' tests until they
 //! move to `modules::replace_rules`.
 
-pub use crate::modules::replace_rules::Rule;
+pub use bennovel_core::modules::replace_rules::Rule;
 
 #[cfg(test)]
 use rusqlite::{params, Connection, OptionalExtension};

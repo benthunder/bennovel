@@ -288,6 +288,8 @@ name = "bennovel"
 version = "0.34.18"
 dependencies = [
  "aho-corasick",
+ "bennovel-core",
+ "bennovel-infra",
  "chardetng",
  "djvu-rs",
  "encoding_rs",
@@ -319,6 +321,26 @@ dependencies = [
  "tokio",
  "ureq",
  "zip",
+]
+
+[[package]]
+name = "bennovel-core"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "bennovel-infra"
+version = "0.1.0"
+dependencies = [
+ "bennovel-core",
+ "sea-orm",
+ "tokio",
 ]
 
 [[package]]

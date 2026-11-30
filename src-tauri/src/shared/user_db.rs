@@ -1,8 +1,9 @@
 //! Helpers for inbound Tauri adapters only: the core never sees an `AppHandle`.
 
-use super::{connect, library_file, AppError};
-use sea_orm::DatabaseConnection;
-use std::path::PathBuf;
+use crate::library::db;
+use bennovel_core::shared::{library_file, AppError};
+use bennovel_infra::{connect, DatabaseConnection};
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, Runtime};
 
 pub fn user_db_path<R: Runtime>(app: &AppHandle<R>, user: &str) -> Result<PathBuf, AppError> {
@@ -17,5 +18,39 @@ pub async fn user_db<R: Runtime>(
     app: &AppHandle<R>,
     user: &str,
 ) -> Result<DatabaseConnection, AppError> {
-    connect(&user_db_path(app, user)?).await
+    open_library(&user_db_path(app, user)?).await
+}
+
+/// Migrates a library file, then opens it with SeaORM.
+// why: the schema is still owned by the legacy rusqlite migrations (db::open).
+pub async fn open_library(path: &Path) -> Result<DatabaseConnection, AppError> {
+    let file = path.to_path_buf();
+    tokio::task::spawn_blocking(move || db::open(&file).map(drop))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?
+        .map_err(|e| AppError::Db(e.to_string()))?;
+    connect(path).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bennovel_infra::entities::{novel, rule_list};
+    use sea_orm::EntityTrait;
+
+    async fn migrated() -> DatabaseConnection {
+        let path =
+            crate::book::test_dir().join(format!("open-library-{}.sqlite3", std::process::id()));
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
+        open_library(&path).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_entity_reads_from_a_migrated_library() {
+        let db = migrated().await;
+        novel::Entity::find().one(&db).await.unwrap();
+        rule_list::Entity::find().one(&db).await.unwrap();
+    }
 }
