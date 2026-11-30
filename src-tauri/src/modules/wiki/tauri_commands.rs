@@ -121,3 +121,54 @@ pub async fn wiki_save<R: Runtime>(
 ) -> Result<WikiEntry, AppError> {
     service(&app, &user).await?.save(novel_id, entry).await
 }
+
+/// Entries whose names or notes match `query`.
+#[tauri::command]
+pub async fn wiki_search<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    query: String,
+) -> Result<Vec<WikiEntry>, AppError> {
+    service(&app, &user).await?.search(novel_id, &query).await
+}
+
+/// How much the wiki still lacks in `lang` (entries and free relations).
+#[tauri::command]
+pub async fn wiki_missing<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    lang: String,
+) -> Result<usize, AppError> {
+    service(&app, &user).await?.missing(novel_id, &lang).await
+}
+
+/// Makes `uids` (lowest first) the ladder `system`; returns the levels set.
+#[tauri::command]
+pub async fn wiki_levels_set<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    system: String,
+    uids: Vec<String>,
+) -> Result<usize, AppError> {
+    service(&app, &user)
+        .await?
+        .set_ladder(novel_id, &system, &uids)
+        .await
+}
+
+/// Sets a merge suggestion aside as already right.
+#[tauri::command]
+pub async fn wiki_merge_skip<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    uids: Vec<String>,
+) -> Result<(), AppError> {
+    service(&app, &user)
+        .await?
+        .skip_merge(novel_id, &uids)
+        .await
+}

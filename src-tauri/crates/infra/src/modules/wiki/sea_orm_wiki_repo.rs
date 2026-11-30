@@ -1,10 +1,12 @@
 use super::chapter_shown::chapter_shown;
 use super::wiki_entry_row::WikiEntryRow;
 use super::wiki_relation_row::WikiRelationRow;
-use crate::entities::{ai_book, novel, wiki_book, wiki_entry, wiki_note, wiki_relation};
+use crate::entities::{
+    ai_book, novel, wiki_book, wiki_entry, wiki_merge_skip, wiki_note, wiki_relation,
+};
 use crate::{begin_write, db_err, new_uid};
 use bennovel_core::modules::wiki::{
-    EntryFields, NewRelation, WikiEntry, WikiNote, WikiRelation, WikiRepo,
+    EntryFields, NewRelation, WikiEntry, WikiMeta, WikiNote, WikiRelation, WikiRepo,
 };
 use bennovel_core::shared::AppError;
 use sea_orm::sea_query::{Expr, Query, SelectStatement};
@@ -355,19 +357,64 @@ impl WikiRepo for SeaOrmWikiRepo {
         row.first_chapter = Set(None);
         row.deleted = Set(false);
         row.blocked = Set("[]".into());
-        row.lang_source = Set(self.book_lang(novel_id).await?);
+        row.lang_source = Set(self.names_lang(novel_id).await?);
         wiki_entry::Entity::insert(row)
             .exec_without_returning(&self.db)
             .await
             .map_err(db_err)?;
         Ok(uid)
     }
+
+    async fn book_lang(&self, novel_id: i64) -> Result<String, AppError> {
+        let found = ai_book::Entity::find_by_id(novel_id)
+            .one(&self.db)
+            .await
+            .map_err(db_err)?;
+        if let Some(a) = found {
+            return Ok(a.source_lang);
+        }
+        self.original_lang(novel_id).await
+    }
+
+    async fn set_level(
+        &self,
+        uid: &str,
+        rank: i64,
+        meta: &WikiMeta,
+        at: i64,
+    ) -> Result<(), AppError> {
+        let meta = serde_json::to_string(meta).unwrap_or_else(|_| "{}".into());
+        wiki_entry::Entity::update_many()
+            .col_expr(wiki_entry::Column::Rank, Expr::value(rank))
+            .col_expr(wiki_entry::Column::Meta, Expr::value(meta))
+            .col_expr(wiki_entry::Column::Source, Expr::value("user"))
+            .col_expr(wiki_entry::Column::UpdatedAt, Expr::value(at))
+            .filter(wiki_entry::Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn add_skip(&self, novel_id: i64, key: &str, at: i64) -> Result<(), AppError> {
+        let row = wiki_merge_skip::ActiveModel {
+            novel_id: Set(novel_id),
+            uids: Set(key.into()),
+            created_at: Set(at),
+        };
+        wiki_merge_skip::Entity::insert(row)
+            .on_conflict_do_nothing()
+            .exec_without_returning(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
 }
 
 impl SeaOrmWikiRepo {
     /// The language a book's original names are written in: the one the AI found,
     /// else the import's; blank for a missing book.
-    async fn book_lang(&self, novel_id: i64) -> Result<String, AppError> {
+    async fn names_lang(&self, novel_id: i64) -> Result<String, AppError> {
         let found = ai_book::Entity::find_by_id(novel_id)
             .one(&self.db)
             .await
@@ -377,6 +424,11 @@ impl SeaOrmWikiRepo {
         if let Some(lang) = found {
             return Ok(lang);
         }
+        self.original_lang(novel_id).await
+    }
+
+    /// The language a book was imported in; blank for a missing book.
+    async fn original_lang(&self, novel_id: i64) -> Result<String, AppError> {
         let book = novel::Entity::find_by_id(novel_id)
             .one(&self.db)
             .await
@@ -640,5 +692,61 @@ mod tests {
         // Editing the seeded entry "a" keeps its uid and makes it the user's.
         let a = service.save(1, input(Some("a"), "Lin")).await.unwrap();
         assert_eq!((a.uid.as_str(), a.kind.as_str()), ("a", "level"));
+    }
+
+    #[tokio::test]
+    async fn book_lang_prefers_what_the_ai_found() {
+        let db = seeded().await;
+        let repo = SeaOrmWikiRepo::new(db.clone());
+        assert_eq!(repo.book_lang(1).await.unwrap(), "vi");
+        let ai = ai_book::ActiveModel {
+            novel_id: Set(1),
+            source_lang: Set("ko".into()),
+        };
+        ai_book::Entity::insert(ai)
+            .exec_without_returning(&db)
+            .await
+            .unwrap();
+        assert_eq!(repo.book_lang(1).await.unwrap(), "ko");
+        assert_eq!(repo.book_lang(9).await.unwrap(), "");
+    }
+
+    #[tokio::test]
+    async fn the_service_sets_a_ladder_and_skips_through_sea_orm() {
+        let db = seeded().await;
+        let service = WikiService::new(
+            SeaOrmWikiRepo::new(db.clone()),
+            FakeNameIndex::default(),
+            FakeTranslationRewriter::default(),
+        );
+        wiki_entry::Entity::update_many()
+            .col_expr(wiki_entry::Column::Kind, Expr::value("level"))
+            .filter(wiki_entry::Column::Uid.eq("c"))
+            .exec(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            service
+                .set_ladder(1, "Tu tiên", &["c".into(), "a".into()])
+                .await
+                .unwrap(),
+            1
+        );
+        let c = service.search(1, "Ba").await.unwrap().remove(0);
+        assert_eq!(
+            (c.rank, c.meta.system.as_str(), c.source.as_str()),
+            (Some(1), "Tu tiên", "user")
+        );
+        service
+            .skip_merge(1, &["b".into(), "a".into()])
+            .await
+            .unwrap();
+        service
+            .skip_merge(1, &["a".into(), "b".into()])
+            .await
+            .unwrap();
+        let skips = wiki_merge_skip::Entity::find().all(&db).await.unwrap();
+        assert_eq!(skips.len(), 1);
+        assert_eq!(skips[0].uids, "a+b");
     }
 }

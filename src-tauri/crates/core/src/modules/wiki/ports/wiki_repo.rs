@@ -1,4 +1,4 @@
-use crate::modules::wiki::{EntryFields, NewRelation, WikiEntry, WikiNote, WikiRelation};
+use crate::modules::wiki::{EntryFields, NewRelation, WikiEntry, WikiMeta, WikiNote, WikiRelation};
 use crate::shared::AppError;
 use std::future::Future;
 
@@ -113,6 +113,27 @@ pub trait WikiRepo: Send + Sync {
         fields: &EntryFields,
         at: i64,
     ) -> impl Future<Output = Result<String, AppError>> + Send;
+
+    /// The book's language for its wiki: the one the AI found when it looked, else the
+    /// import's; blank for a missing book.
+    fn book_lang(&self, novel_id: i64) -> impl Future<Output = Result<String, AppError>> + Send;
+
+    /// Sets a level's place in its ladder and its meta; makes it the user's.
+    fn set_level(
+        &self,
+        uid: &str,
+        rank: i64,
+        meta: &WikiMeta,
+        at: i64,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// Records a merge suggestion set aside (`skip_key`); once is enough.
+    fn add_skip(
+        &self,
+        novel_id: i64,
+        key: &str,
+        at: i64,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
 }
 
 #[cfg(test)]

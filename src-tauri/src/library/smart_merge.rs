@@ -68,6 +68,8 @@ pub struct Applied {
 }
 
 /// The name an entry is written with in the translation.
+pub use bennovel_core::modules::wiki::skip_key;
+
 pub(crate) fn shown(e: &Entry) -> &str {
     e.shown()
 }
@@ -306,15 +308,7 @@ pub fn suggest(conn: &Connection, novel_id: i64) -> rusqlite::Result<Vec<Suggest
     Ok(out)
 }
 
-/// The key of a set of entries a suggestion would merge (or rename): their uids,
-/// sorted, joined by '+'.
-pub fn skip_key<'a>(uids: impl IntoIterator<Item = &'a str>) -> String {
-    let mut v: Vec<&str> = uids.into_iter().collect();
-    v.sort_unstable();
-    v.dedup();
-    v.join("+")
-}
-
+#[cfg(test)]
 /// Sets a suggestion aside as already right: the same entries are never suggested
 /// together again (nor, for one entry alone, with another name).
 pub fn skip(conn: &Connection, novel_id: i64, uids: &[String]) -> rusqlite::Result<()> {

@@ -1070,18 +1070,6 @@ pub async fn ai_resume<R: Runtime>(
 
 use super::wiki;
 
-/// Entries whose names or notes match `query`.
-#[tauri::command]
-pub async fn wiki_search<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    query: String,
-) -> Result<Vec<wiki::Entry>, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || wiki::search(&db::open(&path)?, novel_id, &query, 50)).await
-}
-
 /// Writes the wiki's names into the book's translations; returns the paragraphs changed.
 #[tauri::command]
 pub async fn wiki_apply_to_text<R: Runtime>(
@@ -1213,26 +1201,6 @@ pub async fn wiki_merge_ai_control<R: Runtime>(
     Ok(status)
 }
 
-/// Sets a smart merge suggestion aside as already right (`uids`: the entries it holds);
-/// it is not suggested again.
-#[tauri::command]
-pub async fn wiki_merge_skip<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    uids: Vec<String>,
-) -> Result<(), AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        Ok(super::smart_merge::skip(
-            &db::open(&path)?,
-            novel_id,
-            &uids,
-        )?)
-    })
-    .await
-}
-
 /// Smart merge for one entry: the original names translated as its name, and the
 /// entries that look like it.
 #[tauri::command]
@@ -1307,27 +1275,6 @@ pub async fn wiki_retranslate_apply<R: Runtime>(
 ) -> Result<super::retranslate::Kept, AiError> {
     let path = db_path(&app, &user)?;
     ai_blocking(move || super::retranslate::apply(&db::open(&path)?, novel_id, keep)).await
-}
-
-/// Makes `uids` (lowest first) the levels of ladder `system`, ranked from 1.
-#[tauri::command]
-pub async fn wiki_levels_set<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    system: String,
-    uids: Vec<String>,
-) -> Result<usize, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        Ok(super::levels::set_ladder(
-            &db::open(&path)?,
-            novel_id,
-            &system,
-            &uids,
-        )?)
-    })
-    .await
 }
 
 /// Asks the user's LLM to order every level of the book into ladders, and sets them.
@@ -1432,22 +1379,6 @@ pub async fn ai_prefs_set<R: Runtime>(
 ) -> Result<(), AiError> {
     let path = db_path(&app, &user)?;
     ai_blocking(move || Ok(translate::set_prefs(&db::open(&path)?, novel_id, &prefs)?)).await
-}
-
-/// What the wiki is missing in `lang`: entries and free relations without its words.
-#[tauri::command]
-pub async fn wiki_missing<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    lang: String,
-) -> Result<usize, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || {
-        let (entries, relations) = wiki::missing(&db::open(&path)?, novel_id, &lang)?;
-        Ok(entries.len() + relations.len())
-    })
-    .await
 }
 
 /// Translates what the wiki is missing in `lang` with the user's LLM; returns how many
