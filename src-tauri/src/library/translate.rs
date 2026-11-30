@@ -41,13 +41,14 @@ pub use bennovel_core::modules::translate::flows::prompts::{
     book_rules, context_prompt, rewrite_prompt, title_prompt, translate_prompt,
 };
 pub use bennovel_core::modules::translate::langs::{
-    check_rewrite, check_target, AUTO, GENRES, LANGS, STYLES,
+    check_rewrite, check_target, AUTO, LANGS, STYLES,
 };
 use bennovel_core::modules::translate::reply_text::{
     chatter, clean, context_of, fit, fnv1a, half_by_size, join_replies, paragraph_blocks,
     reply_paragraphs, split_paragraphs, split_reply, split_sentences_half, CHATTER_ERROR,
     IMAGE_MARK, NO_CHATTER, WIKI_MARK,
 };
+use bennovel_core::modules::translate::{Prefs, PARALLEL_DEFAULT};
 use bennovel_core::shared::AppError;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -56,15 +57,6 @@ use std::sync::{Arc, Mutex};
 
 /// Text sent to the LLM in one go, in characters.
 const CHUNK_CHARS: usize = 3500;
-/// Parts of a chapter sent to the LLM at the same time, when the user has not set it.
-pub const PARALLEL_DEFAULT: usize = 3;
-/// The range the user can set it in (Profile → advanced settings): at least one
-/// request, and not so many that the provider's rate limit turns them down.
-pub const PARALLEL_MIN: usize = 1;
-pub const PARALLEL_MAX: usize = 10;
-/// Where the setting is kept in the library file (`sync_state`, so it goes into
-/// backups with the rest of the library).
-const PARALLEL_KEY: &str = "translate_parallel";
 /// Called with (parts done, parts in all) as a chapter's parts come back.
 pub type OnProgress = Arc<dyn Fn(usize, usize) + Send + Sync>;
 
@@ -188,10 +180,13 @@ pub fn run_with(
     } else {
         Vec::new()
     };
-    let Prefs {
-        genre,
-        instructions,
-    } = prefs(conn, req.novel_id)?;
+    let (
+        Prefs {
+            genre,
+            instructions,
+        },
+        parallel,
+    ) = book_settings(conn, req.novel_id)?;
     let mut genre_terms = super::genre_terms::load(&genre, &req.lang).without(&terms);
     // Spellings of the shared terms the table has no exact match for, found through its
     // vector table on the device.
@@ -213,7 +208,7 @@ pub fn run_with(
         out_title: String::new(),
         out: Vec::new(),
         found: Vec::new(),
-        parallel: parallel(conn)?,
+        parallel,
     };
     let model = llm.model().to_string();
     let out = run_state(chapter_flow(llm, hooks), flow)?;
@@ -244,7 +239,9 @@ fn run_state<S: Serialize + serde::de::DeserializeOwned>(
         .enable_all()
         .build()
         .map_err(|e| AiError::Other(e.to_string()))?;
-    runtime.block_on(flow.run(&mut ctx)).map_err(AiError::from)?;
+    runtime
+        .block_on(flow.run(&mut ctx))
+        .map_err(AiError::from)?;
     let value = ctx.get(STATE).cloned().unwrap_or_default();
     serde_json::from_value(value).map_err(|e| AiError::Other(e.to_string()))
 }
@@ -578,53 +575,16 @@ fn lookup_in(db: &str, novel_id: i64, lang: &str, llm: &dyn Chat, name: &str) ->
     }
 }
 
-/// How a book is translated besides language and style (`ai_book_prefs`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Prefs {
-    pub genre: String,
-    pub instructions: String,
-}
-
-/// Instructions the user may write for a book, in characters.
-const MAX_INSTRUCTIONS: usize = 2000;
-
-pub fn prefs(conn: &Connection, novel_id: i64) -> rusqlite::Result<Prefs> {
-    Ok(conn
-        .query_row(
-            "select genre, instructions from ai_book_prefs where novel_id = ?1",
-            [novel_id],
-            |r| {
-                Ok(Prefs {
-                    genre: r.get(0)?,
-                    instructions: r.get(1)?,
-                })
-            },
-        )
-        .optional()?
-        .unwrap_or_default())
-}
-
-/// Keeps a book's genre (an unknown one is none) and instructions (cut to
-/// `MAX_INSTRUCTIONS`).
-pub fn set_prefs(conn: &Connection, novel_id: i64, p: &Prefs) -> rusqlite::Result<()> {
-    let genre = if GENRES.contains(&p.genre.as_str()) {
-        p.genre.as_str()
-    } else {
-        ""
-    };
-    let instructions: String = p
-        .instructions
-        .trim()
-        .chars()
-        .take(MAX_INSTRUCTIONS)
-        .collect();
-    conn.execute(
-        "insert into ai_book_prefs (novel_id, genre, instructions) values (?1, ?2, ?3)
-         on conflict (novel_id) do update set genre = excluded.genre, instructions = excluded.instructions",
-        params![novel_id, genre, instructions],
-    )?;
-    Ok(())
+/// The book's prefs and the "translation threads" setting (core settings service).
+pub(crate) fn book_settings(conn: &Connection, novel_id: i64) -> Result<(Prefs, usize), AiError> {
+    let path = std::path::Path::new(conn.path().unwrap_or_default());
+    Ok(crate::shared::block_on_library(path, |db| async move {
+        let settings = crate::modules::translate::settings_service(db);
+        Ok((
+            settings.prefs(novel_id).await?,
+            settings.parallel().await?.value,
+        ))
+    })?)
 }
 
 /// The book's glossary for `lang`: (term, name to use).
@@ -1374,22 +1334,6 @@ pub fn marks(conn: &Connection, novel_id: i64) -> rusqlite::Result<Vec<Mark>> {
     rows.collect()
 }
 
-/// How many parts of a chapter go to the LLM at the same time, as the user set it.
-pub fn parallel(conn: &Connection) -> rusqlite::Result<usize> {
-    Ok(super::db::get_state(conn, PARALLEL_KEY)?
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .map(|n| n.clamp(PARALLEL_MIN, PARALLEL_MAX))
-        .unwrap_or(PARALLEL_DEFAULT))
-}
-
-/// Saves how many parts go to the LLM at the same time, brought into
-/// `PARALLEL_MIN..=PARALLEL_MAX`; returns what was saved.
-pub fn set_parallel(conn: &Connection, n: usize) -> rusqlite::Result<usize> {
-    let n = n.clamp(PARALLEL_MIN, PARALLEL_MAX);
-    super::db::set_state(conn, PARALLEL_KEY, &n.to_string())?;
-    Ok(n)
-}
-
 fn parallel_default() -> usize {
     PARALLEL_DEFAULT
 }
@@ -1522,10 +1466,13 @@ pub fn passage(
     } else {
         Vec::new()
     };
-    let Prefs {
-        genre,
-        instructions,
-    } = prefs(conn, req.novel_id)?;
+    let (
+        Prefs {
+            genre,
+            instructions,
+        },
+        _,
+    ) = book_settings(conn, req.novel_id)?;
     let mut genre_terms = super::genre_terms::load(&genre, &req.lang).without(&terms);
     genre_terms.near(&text);
     let cast = super::cast::load(conn, req.novel_id, &text, &req.lang)?;
@@ -1776,19 +1723,6 @@ pub(crate) mod tests {
         fn model(&self) -> &str {
             "fake-1"
         }
-    }
-
-    #[test]
-    fn the_translation_threads_setting_is_kept_in_its_range() {
-        let (conn, _) = book("parallel");
-        assert_eq!(parallel(&conn).unwrap(), PARALLEL_DEFAULT);
-        assert_eq!(set_parallel(&conn, 6).unwrap(), 6);
-        assert_eq!(parallel(&conn).unwrap(), 6);
-        assert_eq!(set_parallel(&conn, 0).unwrap(), PARALLEL_MIN);
-        assert_eq!(set_parallel(&conn, 99).unwrap(), PARALLEL_MAX);
-        assert_eq!(parallel(&conn).unwrap(), PARALLEL_MAX);
-        super::super::db::set_state(&conn, PARALLEL_KEY, "abc").unwrap();
-        assert_eq!(parallel(&conn).unwrap(), PARALLEL_DEFAULT);
     }
 
     /// `Fake`, counting the requests in flight at the same time.
@@ -2049,32 +1983,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_books_genre_and_instructions_go_in_its_prompts() {
-        let (conn, novel) = book("prefs");
-        assert_eq!(prefs(&conn, novel).unwrap(), Prefs::default());
-        set_prefs(
-            &conn,
-            novel,
-            &Prefs {
-                genre: "xianxia".into(),
-                instructions: "  Gọi nhân vật chính là \"Lâm thiếu\".  ".into(),
-            },
-        )
-        .unwrap();
-        let p = prefs(&conn, novel).unwrap();
-        assert_eq!(p.instructions, "Gọi nhân vật chính là \"Lâm thiếu\".");
-        let rules = book_rules(&p.genre, "vi", &p.instructions);
+        let rules = book_rules("xianxia", "vi", "Gọi nhân vật chính là \"Lâm thiếu\".");
         assert!(rules.contains("đạo hữu") && rules.contains("Lâm thiếu"));
-        // An unknown genre is none.
-        set_prefs(
-            &conn,
-            novel,
-            &Prefs {
-                genre: "space opera".into(),
-                instructions: String::new(),
-            },
-        )
-        .unwrap();
-        assert_eq!(prefs(&conn, novel).unwrap().genre, "");
         assert_eq!(book_rules("", "vi", ""), "");
         // Non-fiction keeps the English names, in the wiki's rules too.
         assert!(book_rules("nonfiction", "vi", "").contains("tên gốc tiếng Anh"));
@@ -2082,7 +1992,7 @@ pub(crate) mod tests {
             super::super::wiki::extract_prompt("vi", WIKI_MARK, "nonfiction")
                 .contains("tên gốc tiếng Anh")
         );
-        for g in GENRES {
+        for g in bennovel_core::modules::translate::langs::GENRES {
             assert!(!genre_rules(g, "vi").is_empty() && !genre_rules(g, "en").is_empty());
         }
     }

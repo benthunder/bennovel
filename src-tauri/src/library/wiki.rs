@@ -2287,7 +2287,7 @@ pub fn learn_quietly(
     if !auto(&conn, novel_id)? {
         return Ok(());
     }
-    let genre = super::translate::prefs(&conn, novel_id)?.genre;
+    let genre = super::translate::book_settings(&conn, novel_id)?.0.genre;
     let model = llm.clone();
     let learnt = block_on_library(db, |d| async move {
         let text = (original, translated);

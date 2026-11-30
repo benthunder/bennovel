@@ -1,6 +1,7 @@
 //! SeaORM entities, one file per table.
 
 pub mod ai_book;
+pub mod ai_book_pref;
 pub mod author;
 pub mod chapter;
 pub mod chapter_image;
@@ -11,6 +12,7 @@ pub mod novel_translation;
 pub mod reading_history;
 pub mod rule_list;
 pub mod segment;
+pub mod sync_state;
 pub mod tombstone;
 pub mod wiki_book;
 pub mod wiki_chapter;
