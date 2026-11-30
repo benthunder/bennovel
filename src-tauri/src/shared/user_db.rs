@@ -37,7 +37,7 @@ mod tests {
     use super::*;
     use bennovel_infra::entities::{
         author, chapter, chapter_image, global_wiki, novel, novel_translation, reading_history,
-        rule_list, tombstone,
+        rule_list, tombstone, wiki_book, wiki_entry, wiki_note, wiki_relation,
     };
     use sea_orm::EntityTrait;
 
@@ -62,5 +62,9 @@ mod tests {
         reading_history::Entity::find().one(&db).await.unwrap();
         rule_list::Entity::find().one(&db).await.unwrap();
         tombstone::Entity::find().one(&db).await.unwrap();
+        wiki_book::Entity::find().one(&db).await.unwrap();
+        wiki_entry::Entity::find().one(&db).await.unwrap();
+        wiki_note::Entity::find().one(&db).await.unwrap();
+        wiki_relation::Entity::find().one(&db).await.unwrap();
     }
 }

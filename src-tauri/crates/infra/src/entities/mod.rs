@@ -9,3 +9,7 @@ pub mod novel_translation;
 pub mod reading_history;
 pub mod rule_list;
 pub mod tombstone;
+pub mod wiki_book;
+pub mod wiki_entry;
+pub mod wiki_note;
+pub mod wiki_relation;

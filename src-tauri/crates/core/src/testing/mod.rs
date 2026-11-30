@@ -8,6 +8,7 @@ mod fake_library_archive;
 mod fake_original_files;
 mod fake_replace_rules_repo;
 mod fake_tool;
+mod fake_wiki_repo;
 
 pub use fake_books_repo::FakeBooksRepo;
 pub use fake_chat::FakeChat;
@@ -16,3 +17,4 @@ pub use fake_library_archive::FakeLibraryArchive;
 pub use fake_original_files::FakeOriginalFiles;
 pub use fake_replace_rules_repo::FakeReplaceRulesRepo;
 pub use fake_tool::FakeTool;
+pub use fake_wiki_repo::FakeWikiRepo;
