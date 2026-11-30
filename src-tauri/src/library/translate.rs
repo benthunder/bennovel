@@ -48,9 +48,14 @@ use bennovel_core::modules::translate::reply_text::{
     reply_paragraphs, split_paragraphs, split_reply, split_sentences_half, CHATTER_ERROR,
     IMAGE_MARK, NO_CHATTER, WIKI_MARK,
 };
+use bennovel_core::modules::translate::{
+    ChapterVersion, DraftPart, PartCacheRepo, Prefs, SavedText, SourceText, TranslationRepo,
+    PARALLEL_DEFAULT,
+};
 pub use bennovel_core::modules::translate::{Mode, Translated};
-use bennovel_core::modules::translate::{Prefs, PARALLEL_DEFAULT};
+use bennovel_core::shared::now_ms;
 use bennovel_core::shared::AppError;
+use bennovel_infra::modules::translate::{SeaOrmPartCacheRepo, SeaOrmTranslationRepo};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -415,22 +420,34 @@ fn check_request(req: &Request) -> Result<(), AiError> {
     check_target(&req.lang, &req.style)
 }
 
-/// The chapter's own text: the original (or a human one), never an AI result.
+/// Runs `work` on the core translation repo of the library file `db`.
+fn with_texts<T: Send, Fut: std::future::Future<Output = Result<T, AppError>>>(
+    db: &std::path::Path,
+    work: impl FnOnce(SeaOrmTranslationRepo) -> Fut + Send,
+) -> Result<T, AiError> {
+    Ok(crate::shared::block_on_library(db, |d| {
+        work(SeaOrmTranslationRepo::new(d))
+    })?)
+}
+
+/// The library file a connection is on.
+fn file_of(conn: &Connection) -> &std::path::Path {
+    std::path::Path::new(conn.path().unwrap_or_default())
+}
+
+/// The chapter's own text (the original, or a human one; never an AI result): its
+/// title and blocks with their positions.
+fn source_blocks(conn: &Connection, chapter_id: i64) -> Result<SourceText, AiError> {
+    with_texts(file_of(conn), |r| async move { r.source(chapter_id).await })?
+        .ok_or_else(|| AiError::Other("chapter has no text".into()))
+}
+
+/// `source_blocks` as one text: the raw blocks in order, a part's place in this list
+/// being its position.
 fn source_text(conn: &Connection, chapter_id: i64) -> Result<(String, String), AiError> {
-    let (title, lang, content): (String, String, String) = conn
-        .query_row(
-            "select t.title, t.lang, t.content from chapter_translations t
-             join chapters c on c.id = t.chapter_id join novels n on n.id = c.novel_id
-             where t.chapter_id = ?1 and t.source <> 'ai'
-             order by t.lang = n.original_lang desc, t.source = 'original' desc limit 1",
-            [chapter_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?
-        .ok_or_else(|| AiError::Other("chapter has no text".into()))?;
-    // The raw segments, in order: a part's place in this list is its position.
-    let paragraphs = super::segments::paragraphs_or(conn, chapter_id, &lang, None, &content)?;
-    Ok((title, paragraphs.join("\n\n")))
+    let source = source_blocks(conn, chapter_id)?;
+    let paragraphs: Vec<String> = source.blocks.into_iter().map(|(_, p)| p).collect();
+    Ok((source.title, paragraphs.join("\n\n")))
 }
 
 /// The book's source language as the app passes it on: always `AUTO`. The app does
@@ -576,12 +593,10 @@ fn glossary(
     conn: &Connection,
     novel_id: i64,
     lang: &str,
-) -> rusqlite::Result<Vec<(String, String)>> {
-    let mut stmt = conn.prepare(
-        "select term_key, value from glossary_entries where novel_id = ?1 and lang = ?2 order by term_key limit 200",
-    )?;
-    let rows = stmt.query_map(params![novel_id, lang], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    rows.collect()
+) -> Result<Vec<(String, String)>, AiError> {
+    with_texts(file_of(conn), |r| async move {
+        r.glossary(novel_id, lang).await
+    })
 }
 
 /// A chapter back from the LLM: its paragraphs, the title's reply, the wiki facts.
@@ -1021,14 +1036,12 @@ fn ask_part(
     }
 }
 
-/// The replies kept for one chapter's parts (`ai_parts`), in the library file.
+/// The replies kept for one chapter's parts (`ai_parts`), and its draft as the parts
+/// come back, in the library file (core repos).
 struct PartCache {
-    conn: Mutex<Connection>,
-    chapter_id: i64,
-    lang: String,
-    style: String,
-    /// The translation as it stands, one place per block of the original (`None`:
-    /// not translated yet), written to `content` as a draft after each part.
+    db: std::path::PathBuf,
+    at: ChapterVersion,
+    /// The draft's title and the original's pictures still to put in.
     draft: Mutex<Option<Draft>>,
 }
 
@@ -1045,10 +1058,8 @@ impl PartCache {
             return Ok(None);
         }
         Ok(Some(Self {
-            conn: Mutex::new(super::db::open(std::path::Path::new(db))?),
-            chapter_id: req.chapter_id,
-            lang: req.lang.clone(),
-            style: req.style.clone(),
+            db: std::path::PathBuf::from(db),
+            at: version_of(req),
             draft: Mutex::new(None),
         }))
     }
@@ -1073,112 +1084,76 @@ impl PartCache {
     /// positions of the raw segments they translate. The row is a draft until the
     /// save node publishes it; one already published (a chapter translated again) is
     /// left as it is, with its segments, until the save node replaces them.
-    fn place(&self, start: usize, blocks: &[String]) -> rusqlite::Result<()> {
+    fn place(&self, start: usize, blocks: &[String]) -> Result<(), AiError> {
         let mut draft = self.draft.lock().unwrap();
         let Some(draft) = draft.as_mut() else {
             return Ok(());
         };
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "insert into chapter_translations (chapter_id, lang, style, source, state, title, content)
-             values (?1, ?2, ?3, 'ai', 'draft', ?4, '')
-             on conflict (chapter_id, lang, style) do update set
-               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-             where chapter_translations.state = 'draft'",
-            params![self.chapter_id, self.lang, self.style, draft.title],
-        )?;
-        let state: String = conn.query_row(
-            "select state from chapter_translations
-             where chapter_id = ?1 and lang = ?2 and style = ?3",
-            params![self.chapter_id, self.lang, self.style],
-            |r| r.get(0),
-        )?;
-        if state != "draft" {
-            return Ok(());
+        let part = DraftPart {
+            at: self.at.clone(),
+            title: draft.title.clone(),
+            start,
+            blocks: blocks.to_vec(),
+            pictures: draft.pictures.clone(),
+        };
+        if with_texts(&self.db, |r| async move { r.place_draft(&part).await })? {
+            draft.pictures.clear();
         }
-        let style = Some(self.style.as_str());
-        for (position, picture) in draft.pictures.drain(..) {
-            super::segments::put(
-                &conn,
-                self.chapter_id,
-                &self.lang,
-                style,
-                position,
-                &[picture],
-            )?;
-        }
-        super::segments::put(&conn, self.chapter_id, &self.lang, style, start, blocks)
-    }
-
-    fn get(&self, part: &str) -> rusqlite::Result<Option<String>> {
-        self.conn
-            .lock()
-            .unwrap()
-            .query_row(
-                "select reply from ai_parts
-                 where chapter_id = ?1 and lang = ?2 and style = ?3 and part = ?4",
-                params![self.chapter_id, self.lang, self.style, part],
-                |r| r.get(0),
-            )
-            .optional()
-    }
-
-    fn put(&self, part: &str, reply: &str) -> rusqlite::Result<()> {
-        self.conn.lock().unwrap().execute(
-            "insert into ai_parts (chapter_id, lang, style, part, reply, created_at)
-             values (?1, ?2, ?3, ?4, ?5, ?6)
-             on conflict (chapter_id, lang, style, part) do update set reply = excluded.reply",
-            params![
-                self.chapter_id,
-                self.lang,
-                self.style,
-                part,
-                reply,
-                super::db::now_ms()
-            ],
-        )?;
         Ok(())
+    }
+
+    fn get(&self, part: &str) -> Result<Option<String>, AiError> {
+        Ok(crate::shared::block_on_library(
+            &self.db,
+            |db| async move { SeaOrmPartCacheRepo::new(db).part(&self.at, part).await },
+        )?)
+    }
+
+    fn put(&self, part: &str, reply: &str) -> Result<(), AiError> {
+        Ok(crate::shared::block_on_library(
+            &self.db,
+            |db| async move {
+                SeaOrmPartCacheRepo::new(db)
+                    .put_part(&self.at, part, reply, now_ms())
+                    .await
+            },
+        )?)
     }
 
     /// The chapter is saved: its parts are not needed any more.
-    fn clear(conn: &Connection, req: &Request) -> rusqlite::Result<()> {
-        conn.execute(
-            "delete from ai_parts where chapter_id = ?1 and lang = ?2 and style = ?3",
-            params![req.chapter_id, req.lang, req.style],
-        )?;
-        Ok(())
+    fn clear(conn: &Connection, req: &Request) -> Result<(), AiError> {
+        let at = version_of(req);
+        Ok(crate::shared::block_on_library(
+            file_of(conn),
+            |db| async move { SeaOrmPartCacheRepo::new(db).clear_parts(&at).await },
+        )?)
     }
 }
 
+/// Publishes the chapter: `paragraphs` has one entry per block of the original.
 fn save(
     conn: &Connection,
     req: &Request,
     title: &str,
     paragraphs: &[String],
     model: &str,
-) -> rusqlite::Result<()> {
-    // The row and its segments change together. `paragraphs` has one entry per block
-    // of the original, so an entry's index is the position of its segment.
-    let tx = conn.unchecked_transaction()?;
-    let content = "";
-    tx.execute(
-        "insert into chapter_translations (chapter_id, lang, style, source, state, title, content, word_count, model)
-         values (?1, ?2, ?3, 'ai', 'published', ?4, ?5, ?6, ?7)
-         on conflict (chapter_id, lang, style) do update set title = excluded.title,
-           content = excluded.content, word_count = excluded.word_count, model = excluded.model,
-           source = 'ai', state = 'published', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-        params![
-            req.chapter_id,
-            req.lang,
-            req.style,
-            title,
-            content,
-            super::word_count(&paragraphs.join("\n\n")),
-            model
-        ],
-    )?;
-    super::segments::write(&tx, req.chapter_id, &req.lang, Some(&req.style), paragraphs)?;
-    tx.commit()
+) -> Result<(), AiError> {
+    let text = SavedText {
+        at: version_of(req),
+        title: title.to_string(),
+        paragraphs: paragraphs.to_vec(),
+        word_count: super::word_count(&paragraphs.join("\n\n")),
+        model: model.to_string(),
+    };
+    with_texts(file_of(conn), |r| async move { r.save(&text).await })
+}
+
+fn version_of(req: &Request) -> ChapterVersion {
+    ChapterVersion {
+        chapter_id: req.chapter_id,
+        lang: req.lang.clone(),
+        style: req.style.clone(),
+    }
 }
 
 /// The AI text of a chapter in `lang` and `style`, if it was made.
@@ -1187,40 +1162,15 @@ pub fn get(
     chapter_id: i64,
     lang: &str,
     style: &str,
-) -> rusqlite::Result<Option<Translated>> {
-    let found = conn
-        .query_row(
-            "select t.title, t.content, t.model, coalesce(b.source_lang, n.original_lang)
-         from chapter_translations t join chapters c on c.id = t.chapter_id
-         join novels n on n.id = c.novel_id left join ai_books b on b.novel_id = n.id
-         where t.chapter_id = ?1 and t.lang = ?2 and t.style = ?3 and t.source = 'ai'
-           and t.state = 'published'",
-            params![chapter_id, lang, style],
-            |r| {
-                let content: String = r.get(1)?;
-                let source: String = r.get(3)?;
-                Ok((
-                    content,
-                    Translated {
-                        title: r.get(0)?,
-                        paragraphs: Vec::new(),
-                        mode: if source == lang {
-                            Mode::Rewrite
-                        } else {
-                            Mode::Translate
-                        },
-                        model: r.get(2)?,
-                    },
-                ))
-            },
-        )
-        .optional()?;
-    let Some((content, mut translated)) = found else {
-        return Ok(None);
-    };
-    translated.paragraphs =
-        super::segments::paragraphs_or(conn, chapter_id, lang, Some(style), &content)?;
-    Ok(Some(translated))
+) -> Result<Option<Translated>, AiError> {
+    Ok(crate::shared::block_on_library(
+        file_of(conn),
+        |db| async move {
+            crate::modules::translate::translation_service(db)
+                .get(chapter_id, lang, style)
+                .await
+        },
+    )?)
 }
 
 /// The id of a book's chapter at `index` (0-based reading order).
@@ -1266,26 +1216,7 @@ pub struct Passage {
 /// The chapter's original blocks with their positions (the same text `source_text`
 /// gives the translation, so a block's position is the place its translation goes).
 fn raw_blocks(conn: &Connection, chapter_id: i64) -> Result<Vec<(i64, String)>, AiError> {
-    let (lang, content): (String, String) = conn
-        .query_row(
-            "select t.lang, t.content from chapter_translations t
-             join chapters c on c.id = t.chapter_id join novels n on n.id = c.novel_id
-             where t.chapter_id = ?1 and t.source <> 'ai'
-             order by t.lang = n.original_lang desc, t.source = 'original' desc limit 1",
-            [chapter_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?
-        .ok_or_else(|| AiError::Other("chapter has no text".into()))?;
-    let placed = super::segments::placed(conn, chapter_id, &lang, None)?;
-    if !placed.is_empty() {
-        return Ok(placed);
-    }
-    Ok(super::blocks::paragraphs(&content)
-        .into_iter()
-        .enumerate()
-        .map(|(i, p)| (i as i64, p))
-        .collect())
+    Ok(source_blocks(conn, chapter_id)?.blocks)
 }
 
 /// Translates the whole paragraphs the reader selected, at once, with the same prompt
@@ -1518,35 +1449,15 @@ fn save_passage(
     positions: &[i64],
     out: &[String],
 ) -> Result<bool, AiError> {
-    let published: bool = conn.query_row(
-        "select count(*) > 0 from chapter_translations where chapter_id = ?1 and lang = ?2
-               and style = ?3 and source = 'ai' and state = 'published'",
-        params![req.chapter_id, req.lang, req.style],
-        |r| r.get(0),
-    )?;
-    if published {
-        let tx = conn.unchecked_transaction()?;
-        for (at, p) in positions.iter().zip(out) {
-            if !p.trim().is_empty() {
-                super::segments::put(
-                    &tx,
-                    req.chapter_id,
-                    &req.lang,
-                    Some(&req.style),
-                    *at as usize,
-                    &[p],
-                )?;
-            }
-        }
-        tx.execute(
-            // Synced like any change to the chapter's text.
-            "update chapter_translations set updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-             where chapter_id = ?1 and lang = ?2 and style = ?3 and source = 'ai'",
-            params![req.chapter_id, req.lang, req.style],
-        )?;
-        tx.commit()?;
-    }
-    Ok(published)
+    let at = ChapterVersion {
+        chapter_id: req.chapter_id,
+        lang: req.lang.clone(),
+        style: req.style.clone(),
+    };
+    let blocks: Vec<(i64, String)> = positions.iter().copied().zip(out.iter().cloned()).collect();
+    with_texts(file_of(conn), |r| async move {
+        r.patch_published(&at, &blocks).await
+    })
 }
 
 /// Takes the LLM settings and the AI queue out of a copy about to be synced.

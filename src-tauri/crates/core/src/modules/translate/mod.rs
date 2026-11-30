@@ -9,9 +9,10 @@ mod settings_service;
 mod translation_service;
 
 pub use dto::{
-    AiDraft, AiParallel, DraftText, Mark, Mode, Prefs, PublishedText, Translated, Version,
+    AiDraft, AiParallel, ChapterVersion, DraftPart, DraftText, Mark, Mode, Prefs, PublishedText,
+    SavedText, SourceText, Translated, Version,
 };
-pub use ports::{TranslateSettingsRepo, TranslationRepo};
+pub use ports::{PartCacheRepo, TranslateSettingsRepo, TranslationRepo};
 pub use settings_service::{
     TranslateSettingsService, PARALLEL_DEFAULT, PARALLEL_MAX, PARALLEL_MIN,
 };

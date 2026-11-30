@@ -18,6 +18,7 @@ mod parse_object;
 mod replace_words;
 pub mod sentences;
 mod unique_slug;
+mod word_count;
 
 pub use app_error::AppError;
 pub use cosine_distance::cosine_distance;
@@ -35,3 +36,4 @@ pub use now_ms::now_ms;
 pub use parse_object::parse_object;
 pub use replace_words::replace_words;
 pub use unique_slug::unique_slug;
+pub use word_count::word_count;

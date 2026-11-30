@@ -32,21 +32,8 @@ pub use bennovel_core::modules::books::LibraryBook;
 
 pub use bennovel_core::shared::detect_lang;
 
-/// Words for `word_count`: whitespace-separated words, with each Han/kana/Hangul
-/// character counted as one (those scripts don't put spaces between words).
-pub(super) fn word_count(text: &str) -> i64 {
-    let mut n = 0i64;
-    for word in text.split_whitespace() {
-        let cjk = word
-            .chars()
-            .filter(|&c| matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3040..=0x30FF))
-            .count();
-        n += if cjk > 0 { cjk as i64 } else { 1 };
-    }
-    n
-}
-
 use bennovel_core::shared::unique_slug as slug;
+pub(super) use bennovel_core::shared::word_count;
 
 /// Copies a book into the library. `on_progress(done, total)` is called after each
 /// chapter. Returns the new novel id.

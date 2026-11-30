@@ -81,6 +81,46 @@ pub struct Mark {
     pub model: Option<String>,
 }
 
+/// One AI version of a chapter: its language and style.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ChapterVersion {
+    pub chapter_id: i64,
+    pub lang: String,
+    pub style: String,
+}
+
+/// A chapter's own text (the original, or a human one; never an AI result): its title
+/// and blocks, each with its position.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SourceText {
+    pub title: String,
+    pub blocks: Vec<(i64, String)>,
+}
+
+/// A whole AI text to publish: one paragraph per block of the original, an entry's
+/// index being its position.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SavedText {
+    pub at: ChapterVersion,
+    pub title: String,
+    pub paragraphs: Vec<String>,
+    pub word_count: i64,
+    pub model: String,
+}
+
+/// Paragraphs back from one part of a chapter being translated, kept as its draft.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DraftPart {
+    pub at: ChapterVersion,
+    /// Stands in until the chapter is published with its own.
+    pub title: String,
+    /// The position of the first block.
+    pub start: usize,
+    pub blocks: Vec<String>,
+    /// The original's pictures with their positions, put in with the first part.
+    pub pictures: Vec<(usize, String)>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

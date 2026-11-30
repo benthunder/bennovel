@@ -2,12 +2,14 @@
 
 pub mod ai_book;
 pub mod ai_book_pref;
+pub mod ai_part;
 pub mod author;
 pub mod chapter;
 pub mod chapter_image;
 pub mod chapter_translation;
 pub mod chapter_wiki_fact;
 pub mod global_wiki;
+pub mod glossary_entry;
 pub mod novel;
 pub mod novel_translation;
 pub mod reading_history;
