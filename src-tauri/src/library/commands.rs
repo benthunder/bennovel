@@ -1678,6 +1678,18 @@ pub async fn wiki_merge_apply<R: Runtime>(
         done.rules += g.rules;
         done.renamed += g.renamed;
         done.fixed += g.fixed;
+        // The groups merged leave the whole wiki's run: else what the AI first wrote
+        // for them (a name the user changed, an original name) brings them back.
+        let sets: Vec<Vec<String>> = groups
+            .iter()
+            .flatten()
+            .map(|g| {
+                std::iter::once(g.into_uid.clone())
+                    .chain(g.from_uids.iter().cloned())
+                    .collect()
+            })
+            .collect();
+        super::merge_queue::drop_applied(&conn, novel_id, &sets)?;
         // The names table the translation reads follows the merged entries: the next
         // chapters write the kept name for every name merged into it.
         wiki::index_names(&conn, None, novel_id, wiki::WIKI_LANG)?;

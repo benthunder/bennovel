@@ -412,9 +412,15 @@ pub fn build(rec: &Records, a: &Answered) -> Option<Group> {
     // A right original name is not the Vietnamese one, unless the book is Vietnamese;
     // nor one a member or the kept entry already has as its name.
     let raw = a.raw.trim();
+    // Nor one another entry outside the group goes by: it could never be taken, and
+    // the group would come back after each merge.
     let raw = if raw.is_empty()
         || raw == into.name.trim()
         || (rec.book != "Vietnamese" && smart_merge::key(raw) == smart_merge::key(&name))
+        || rec
+            .all
+            .iter()
+            .any(|e| e.name.trim() == raw && !a.uids.contains(&e.uid))
     {
         String::new()
     } else {
@@ -760,16 +766,19 @@ pub fn apply_groups(
             done.merged += 1;
         }
         let kept = wiki::by_uid(conn, &into_uid)?.unwrap_or(into);
-        // The right original name, unless another row (a removed entry too) has it.
+        // The right original name, unless another live entry has it. A removed or
+        // merged entry's row (names are unique per book, removed rows too) lets it go:
+        // else the fix never happens and the group is suggested again each time.
         let fix = !raw.is_empty()
             && raw != kept.name.trim()
-            && !conn
-                .query_row(
-                    "select 1 from wiki_entries where novel_id = ?1 and name = ?2 and uid <> ?3",
-                    rusqlite::params![novel_id, raw, into_uid],
-                    |_| Ok(()),
-                )
-                .is_ok();
+            && match held_by(conn, novel_id, raw, &into_uid)? {
+                None => true,
+                Some((_, false)) => false,
+                Some((uid, true)) => {
+                    free_name(conn, &uid)?;
+                    true
+                }
+            };
         if shown(&kept) != name || fix {
             let mut names = kept.names.clone();
             names.insert(WIKI_LANG.to_string(), name.to_string());
@@ -807,6 +816,33 @@ pub fn apply_groups(
         done.rules += smart_merge::rewrite(conn, novel_id, &rules)?;
     }
     Ok(done)
+}
+
+/// The row other than `uid` named `name` in the book, and whether it is removed.
+fn held_by(
+    conn: &Connection,
+    novel_id: i64,
+    name: &str,
+    uid: &str,
+) -> rusqlite::Result<Option<(String, bool)>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "select uid, deleted <> 0 from wiki_entries where novel_id = ?1 and name = ?2 and uid <> ?3",
+        rusqlite::params![novel_id, name, uid],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+/// Gives a removed row's name up, so a live entry can take it: the row keeps it with
+/// its uid after it. The change is synced like the removal.
+fn free_name(conn: &Connection, uid: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "update wiki_entries set name = name || ' #' || uid, updated_at = ?2
+         where uid = ?1 and deleted <> 0",
+        rusqlite::params![uid, super::db::now_ms()],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1119,5 +1155,68 @@ mod tests {
         );
         assert_eq!(apply_wiki(&conn, novel).unwrap(), 0);
         assert_eq!(super::super::rules::get(&conn, novel, "vi").unwrap(), None);
+    }
+
+    #[test]
+    fn a_right_original_name_held_by_a_merged_entry_is_still_taken() {
+        let (conn, novel) = book("smart-ai-tombstone");
+        let into = add(&conn, novel, "character", "Lu Fang", "Lục Phường", "");
+        let gone = add(&conn, novel, "character", "Lu Pang", "Lục Phảng", "");
+        // Merged before: its row is removed but keeps the name.
+        wiki::merge(&conn, novel, &gone, &into, true).unwrap();
+        let rec = Records::load(&conn, novel).unwrap();
+        let g = build(
+            &rec,
+            &Answered {
+                uids: vec![into.clone()],
+                keep: None,
+                name: "Lục Phảng".into(),
+                raw: "Lu Pang".into(),
+                why: String::new(),
+            },
+        )
+        .unwrap();
+        let done = apply_groups(
+            &conn,
+            novel,
+            &[GroupPick {
+                into_uid: into.clone(),
+                from_uids: vec![],
+                name: g.name.clone(),
+                raw: g.raw.clone(),
+            }],
+            &mut HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!((done.fixed, done.renamed), (1, 1));
+        let e = wiki::by_uid(&conn, &into).unwrap().unwrap();
+        assert_eq!(e.name, "Lu Pang");
+        // Built again against the wiki now, the group is done with.
+        let rec = Records::load(&conn, novel).unwrap();
+        let a = Answered {
+            uids: vec![into.clone()],
+            keep: None,
+            name: "Lục Phảng".into(),
+            raw: "Lu Pang".into(),
+            why: String::new(),
+        };
+        assert!(build(&rec, &a).is_none());
+    }
+
+    #[test]
+    fn a_right_original_name_another_live_entry_has_is_not_offered() {
+        let (conn, novel) = book("smart-ai-taken-raw");
+        let a = add(&conn, novel, "character", "Seol Hwi", "Tuyết Huy", "");
+        add(&conn, novel, "character", "Seol-Hwi", "Tiết Huy", "");
+        let rec = Records::load(&conn, novel).unwrap();
+        // Only the fix was asked, and it can't be made: nothing to show.
+        let ans = Answered {
+            uids: vec![a.clone()],
+            keep: None,
+            name: "Tuyết Huy".into(),
+            raw: "Seol-Hwi".into(),
+            why: String::new(),
+        };
+        assert!(build(&rec, &ans).is_none());
     }
 }
