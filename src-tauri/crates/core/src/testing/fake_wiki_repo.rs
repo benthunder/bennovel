@@ -13,6 +13,7 @@ pub struct FakeWikiRepo {
     /// (relation, removed).
     relations: Mutex<Vec<(WikiRelation, bool)>>,
     notes: Vec<WikiNote>,
+    skips: Mutex<Vec<String>>,
 }
 
 impl FakeWikiRepo {
@@ -60,6 +61,11 @@ impl FakeWikiRepo {
             summary: summary.into(),
         });
         self
+    }
+
+    /// Keys recorded by `add_skip`.
+    pub fn skips(&self) -> Vec<String> {
+        self.skips.lock().unwrap().clone()
     }
 
     fn live_uids(&self) -> Vec<String> {
@@ -272,6 +278,35 @@ impl WikiRepo for FakeWikiRepo {
         fill(&mut e, f, at);
         entries.push((e, false));
         Ok(uid)
+    }
+
+    /// Book 1 is in Vietnamese.
+    async fn book_lang(&self, _novel_id: i64) -> Result<String, AppError> {
+        Ok("vi".into())
+    }
+
+    async fn set_level(
+        &self,
+        uid: &str,
+        rank: i64,
+        meta: &WikiMeta,
+        at: i64,
+    ) -> Result<(), AppError> {
+        self.edit_entry(uid, |e| {
+            e.rank = Some(rank);
+            e.meta = meta.clone();
+            e.source = "user".into();
+            e.updated_at = at;
+        });
+        Ok(())
+    }
+
+    async fn add_skip(&self, _novel_id: i64, key: &str, _at: i64) -> Result<(), AppError> {
+        let mut skips = self.skips.lock().unwrap();
+        if !skips.iter().any(|k| k == key) {
+            skips.push(key.into());
+        }
+        Ok(())
     }
 }
 

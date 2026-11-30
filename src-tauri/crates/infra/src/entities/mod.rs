@@ -12,5 +12,6 @@ pub mod rule_list;
 pub mod tombstone;
 pub mod wiki_book;
 pub mod wiki_entry;
+pub mod wiki_merge_skip;
 pub mod wiki_note;
 pub mod wiki_relation;

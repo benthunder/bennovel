@@ -1,8 +1,8 @@
 use super::name_rules::{is_blocked, kept_aliases};
 use super::relation_kind::{rel_kind_in, rel_type};
 use super::{
-    BookWiki, EntryFields, NameIndex, NewRelation, TranslationRewriter, WikiEntry, WikiEntryInput,
-    WikiRepo, WIKI_LANG,
+    skip_key, BookWiki, EntryFields, NameIndex, NewRelation, TranslationRewriter, WikiEntry,
+    WikiEntryInput, WikiRepo, RAW, WIKI_LANG,
 };
 use crate::modules::replace_rules::Rule;
 use crate::shared::{now_ms, AppError};
@@ -216,6 +216,77 @@ impl<R: WikiRepo, N: NameIndex, T: TranslationRewriter> WikiService<R, N, T> {
         self.repo.insert_relation(&relation, now).await
     }
 
+    /// Entries matching `query`: the exact name first, then names containing it.
+    pub async fn search(&self, novel_id: i64, query: &str) -> Result<Vec<WikiEntry>, AppError> {
+        let q = query.trim().to_lowercase();
+        let all = self.repo.entries(novel_id).await?;
+        if q.is_empty() {
+            return Ok(all.into_iter().take(SEARCH_MAX).collect());
+        }
+        let mut found: Vec<WikiEntry> = all.into_iter().filter(|e| mentions(e, &q)).collect();
+        found.sort_by_key(|e| {
+            let name = e.name.to_lowercase();
+            (name != q, !name.contains(&q), e.name.clone())
+        });
+        found.truncate(SEARCH_MAX);
+        Ok(found)
+    }
+
+    /// How many entries lack a name or description in `lang`, and free relations words
+    /// in it. `RAW` (or the book's own language) asks only for descriptions.
+    pub async fn missing(&self, novel_id: i64, lang: &str) -> Result<usize, AppError> {
+        let raw = lang == RAW || lang == self.repo.book_lang(novel_id).await?;
+        let entries = self.repo.entries(novel_id).await?;
+        let mut n = entries
+            .iter()
+            .filter(|e| {
+                let no_name = !raw && !e.names.contains_key(lang);
+                let no_summary = !e.summaries.is_empty() && !e.summaries.contains_key(lang);
+                no_name || no_summary
+            })
+            .count();
+        if !raw {
+            n += self
+                .repo
+                .relations(novel_id)
+                .await?
+                .iter()
+                .filter(|r| rel_type(&r.kind).is_none() && !r.labels.contains_key(lang))
+                .count();
+        }
+        Ok(n)
+    }
+
+    /// Makes `uids` (lowest first) the ladder `system`: each live level takes its place
+    /// as its rank (from 1) and the ladder's name. Returns the levels set.
+    pub async fn set_ladder(
+        &self,
+        novel_id: i64,
+        system: &str,
+        uids: &[String],
+    ) -> Result<usize, AppError> {
+        let system = system.trim();
+        let levels = self.repo.entries(novel_id).await?;
+        let now = now_ms();
+        let mut done = 0;
+        for (i, uid) in uids.iter().enumerate() {
+            let Some(e) = levels.iter().find(|e| &e.uid == uid && e.kind == "level") else {
+                continue;
+            };
+            let mut meta = e.meta.clone();
+            meta.system = system.to_string();
+            self.repo.set_level(uid, i as i64 + 1, &meta, now).await?;
+            done += 1;
+        }
+        Ok(done)
+    }
+
+    /// Sets a merge suggestion aside: the same entries are never suggested together again.
+    pub async fn skip_merge(&self, novel_id: i64, uids: &[String]) -> Result<(), AppError> {
+        let key = skip_key(uids.iter().map(String::as_str));
+        self.repo.add_skip(novel_id, &key, now_ms()).await
+    }
+
     async fn existing(&self, uid: &str) -> Result<(i64, WikiEntry), AppError> {
         self.repo
             .entry(uid)
@@ -233,6 +304,18 @@ fn rename(before: &WikiEntry, after: &WikiEntry) -> Option<Rule> {
         find: from.into(),
         replace: to.into(),
     })
+}
+
+/// Entries a search shows at most.
+const SEARCH_MAX: usize = 50;
+
+/// Whether `e` mentions `q` (lower case) in its names, aliases or descriptions.
+fn mentions(e: &WikiEntry, q: &str) -> bool {
+    let has = |s: &str| s.to_lowercase().contains(q);
+    has(&e.name)
+        || e.aliases.iter().any(|a| has(a))
+        || e.names.values().any(|n| has(n))
+        || e.summaries.values().any(|s| has(s))
 }
 
 fn invalid(code: &str) -> AppError {
@@ -484,5 +567,62 @@ mod tests {
         let e = s.save(1, input(None, "c", "Ba")).await.unwrap();
         assert_eq!(e.uid, "c");
         assert_eq!(s.load(1).await.unwrap().entries.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn search_puts_the_exact_name_first() {
+        let s = service();
+        s.save(1, input(None, "Lin Dong", "Lâm Động"))
+            .await
+            .unwrap();
+        let found = s.search(1, " LIN ").await.unwrap();
+        let names: Vec<&str> = found.iter().map(|e| e.name.as_str()).collect();
+        // "a", "b", "c" match by their alias "Lin Er".
+        assert_eq!(names, vec!["Lin Dong", "a", "b", "c"]);
+        assert_eq!(s.search(1, "lâm động").await.unwrap().len(), 1);
+        assert_eq!(s.search(1, "").await.unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn missing_counts_names_descriptions_and_free_relations() {
+        let s = service();
+        // 3 entries without an English name or description, 0 free relations.
+        assert_eq!(s.missing(1, "en").await.unwrap(), 3);
+        s.add_relation(1, "b", "c", "cứu mạng", "vi", "")
+            .await
+            .unwrap();
+        assert_eq!(s.missing(1, "en").await.unwrap(), 4);
+        // The book's own language only asks for descriptions, which are there.
+        assert_eq!(s.missing(1, "vi").await.unwrap(), 0);
+        assert_eq!(s.missing(1, "raw").await.unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn set_ladder_ranks_only_live_levels() {
+        let s = service();
+        let lv = |name: &str| {
+            serde_json::from_value(serde_json::json!({"kind": "level", "name": name})).unwrap()
+        };
+        let low = s.save(1, lv("Luyện Khí")).await.unwrap();
+        let high = s.save(1, lv("Trúc Cơ")).await.unwrap();
+        let n = s
+            .set_ladder(
+                1,
+                " Tu tiên ",
+                &[low.uid.clone(), "a".into(), high.uid.clone()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(n, 2);
+        let all = s.load(1).await.unwrap().entries;
+        let high = all.iter().find(|e| e.uid == high.uid).unwrap();
+        assert_eq!((high.rank, high.meta.system.as_str()), (Some(3), "Tu tiên"));
+    }
+
+    #[tokio::test]
+    async fn skip_merge_records_the_sorted_key() {
+        let s = service();
+        s.skip_merge(1, &["b".into(), "a".into()]).await.unwrap();
+        assert_eq!(s.repo.skips(), vec!["a+b"]);
     }
 }
