@@ -129,14 +129,20 @@ impl Cache {
 }
 
 fn read(r: &Running) -> Option<(String, Option<Progress>)> {
-    let conn = super::db::open(&r.db).ok()?;
     let l = &r.live;
-    let title = queue::book_title(&conn, l.novel_id).ok()??;
-    let progress = queue::progress(&conn, l.novel_id)
-        .ok()?
-        .into_iter()
-        .find(|p| p.lang == l.lang && p.style == l.style);
-    Some((title, progress))
+    let read = crate::shared::block_on_library(&r.db, |db| async move {
+        let q = crate::modules::translate::queue_service(db);
+        let Some(title) = q.book_title(l.novel_id).await? else {
+            return Ok(None);
+        };
+        let progress = q
+            .progress(l.novel_id)
+            .await?
+            .into_iter()
+            .find(|p| p.lang == l.lang && p.style == l.style);
+        Ok(Some((title, progress)))
+    });
+    read.ok()?
 }
 
 fn stage_name(stage: Stage, vi: bool) -> &'static str {

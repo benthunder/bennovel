@@ -1,4 +1,6 @@
+use super::langs::{check_rewrite, check_target};
 use super::{AiDraft, Mark, Mode, Translated, TranslationRepo, Version};
+use crate::ai_kit::AiError;
 use crate::shared::AppError;
 
 /// Reading the AI texts saved for a book: a chapter, its draft, the versions and marks.
@@ -72,6 +74,27 @@ impl<R: TranslationRepo> TranslationService<R> {
         }))
     }
 
+    /// Checks a request for the book from `from_index` on before it is queued: the
+    /// target, and no rewrite of its first chapter into a language but Vietnamese.
+    pub async fn check_request(
+        &self,
+        novel_id: i64,
+        from_index: usize,
+        lang: &str,
+        style: &str,
+    ) -> Result<(), AppError> {
+        check_target(lang, style)?;
+        let Some(first) = self.repo.chapter_at(novel_id, from_index).await? else {
+            return Ok(());
+        };
+        let source = self
+            .repo
+            .source(first)
+            .await?
+            .ok_or_else(|| AiError::Other("chapter has no text".into()))?;
+        Ok(check_rewrite(lang, &source.content())?)
+    }
+
     pub async fn versions(&self, novel_id: i64) -> Result<Vec<Version>, AppError> {
         self.repo.versions(novel_id).await
     }
@@ -127,5 +150,20 @@ mod tests {
             (vec![0, 3], vec!["a".into(), "b".into()])
         );
         assert!(s.draft(1, 0, "vi", "literal").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_request_is_checked_on_its_first_chapter() {
+        let english = "He said that the man was in the house and she was not at home.";
+        let repo = FakeTranslationRepo::default()
+            .with_chapters(&[10, 11])
+            .with_source(10, "One", &[english]);
+        let s = TranslationService::new(repo);
+        s.check_request(1, 0, "vi", "natural").await.unwrap();
+        s.check_request(1, 9, "en", "natural").await.unwrap();
+        let err = s.check_request(1, 0, "en", "natural").await.unwrap_err();
+        assert!(matches!(err, AppError::Ai(AiError::RewriteViOnly)));
+        assert!(s.check_request(1, 0, "fr", "natural").await.is_err());
+        assert!(s.check_request(1, 1, "vi", "natural").await.is_err());
     }
 }

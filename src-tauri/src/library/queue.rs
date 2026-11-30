@@ -22,14 +22,12 @@
 //! goes on to the next chapter, while a second task reads the kept facts into the wiki
 //! (`WikiLearnService::learn_pending`, no LLM request), then sends `wiki-updated`.
 
-use super::db;
-use super::llm::{self, AiError};
+use super::llm::AiError;
 use super::translate;
-use crate::modules::translate::{queue_service, queue_worker, AppQueueService};
+use crate::modules::translate::queue_worker;
 use bennovel_core::ai_kit::Chat;
 use bennovel_core::modules::translate::{ChapterHooks, OnStarted, QueueEvents, QueueTurn};
 use bennovel_core::shared::AppError;
-use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -38,76 +36,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Runtime};
 use tokio::sync::mpsc;
 
-pub use bennovel_core::modules::translate::{BookProgress, QueueProgress as Progress};
-
-/// Runs `work` on the queue service of the library file `conn` is on.
-fn with_queue<T: Send, Fut: std::future::Future<Output = Result<T, AppError>>>(
-    conn: &Connection,
-    work: impl FnOnce(AppQueueService) -> Fut + Send,
-) -> Result<T, AiError> {
-    let path = std::path::Path::new(conn.path().unwrap_or_default());
-    Ok(crate::shared::block_on_library(path, |db| async move {
-        work(queue_service(db)).await
-    })?)
-}
-
-/// Queues the chapters from `from_index` (0-based) to the end that have no AI text in
-/// `lang` and `style` yet; returns how many were added. Chapters that failed before
-/// are tried again, and paused ones of the same request carry on.
-pub fn enqueue(
-    conn: &Connection,
-    novel_id: i64,
-    from_index: usize,
-    lang: &str,
-    style: &str,
-    glossary: bool,
-) -> Result<usize, AiError> {
-    let (lang, style) = (lang.to_string(), style.to_string());
-    with_queue(conn, |q| async move {
-        q.enqueue(novel_id, from_index, &lang, &style, glossary)
-            .await
-    })
-}
-
-/// Chapters left running when the app closed go back in the queue, and so do the ones
-/// the LLM could not be used for; the ones the user paused wait.
-pub fn recover(conn: &Connection) -> Result<usize, AiError> {
-    with_queue(conn, |q| async move { q.recover().await })
-}
-
-/// Pauses a book's queue; the chapter being translated stops through `Queue::stop`.
-pub fn pause(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
-    with_queue(conn, |q| async move { q.pause(novel_id).await })
-}
-
-/// Carries on a book's paused chapters.
-pub fn resume(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
-    with_queue(conn, |q| async move { q.resume(novel_id).await })
-}
-
-/// Tries a book's failed chapters again; each starts from the parts it has.
-pub fn retry(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
-    with_queue(conn, |q| async move { q.retry(novel_id).await })
-}
-
-/// Stops a book's queue; chapters done so far stay, and so do the unfinished ones' parts.
-pub fn cancel(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
-    with_queue(conn, |q| async move { q.cancel(novel_id).await })
-}
-
-pub fn progress(conn: &Connection, novel_id: i64) -> Result<Vec<Progress>, AiError> {
-    with_queue(conn, |q| async move { q.progress(novel_id).await })
-}
-
-/// Every request with chapters left, with its book's title (the pipeline panel).
-pub fn progress_all(conn: &Connection) -> Result<Vec<BookProgress>, AiError> {
-    with_queue(conn, |q| async move { q.progress_all().await })
-}
-
-/// Takes a book's request out of the queue altogether; its translations stay.
-pub fn clear(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
-    with_queue(conn, |q| async move { q.clear(novel_id).await })
-}
+pub use bennovel_core::modules::translate::QueueProgress as Progress;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -498,9 +427,19 @@ async fn work<R: Runtime>(app: &AppHandle<R>, wake: &Wake) {
                     .insert(wake.db.clone(), stop.clone());
             }
         }
-        let step = tauri::async_runtime::spawn_blocking(move || step(&db_file, r, s, stop))
-            .await
-            .unwrap_or_else(|e| Err(AiError::Other(e.to_string())));
+        let llm = match crate::shared::user_llm(wake.db.clone()).await {
+            Ok(llm) => Ok(Some(llm)),
+            Err(AppError::Ai(AiError::NotSet)) => Ok(None),
+            Err(e) => Err(AiError::from(e)),
+        };
+        let step = match llm {
+            Ok(llm) => {
+                tauri::async_runtime::spawn_blocking(move || step(&db_file, r, s, stop, llm))
+                    .await
+                    .unwrap_or_else(|e| Err(AiError::Other(e.to_string())))
+            }
+            Err(e) => Err(e),
+        };
         if !matches!(step, Ok(QueueTurn::Did(..))) {
             report(None);
         }
@@ -593,9 +532,8 @@ fn step(
     report: Report,
     started: OnStarted,
     stop: Arc<AtomicBool>,
+    llm: Option<Arc<dyn Chat>>,
 ) -> Result<QueueTurn, AiError> {
-    let llm = llm::load(&db::open(db_file)?)?
-        .map(|config| Arc::new(llm::OpenAi::new(config)) as Arc<dyn Chat>);
     let events = QueueEvents {
         started,
         begin: Arc::new(move |job, index| {
@@ -636,11 +574,6 @@ fn live_hooks(live: Arc<Mutex<Live>>, report: Report, stop: Arc<AtomicBool>) -> 
         stop: Some(stop),
         ..Default::default()
     }
-}
-
-/// The book's title in its own language, for the notifications.
-pub fn book_title(conn: &Connection, novel_id: i64) -> Result<Option<String>, AiError> {
-    with_queue(conn, |q| async move { q.book_title(novel_id).await })
 }
 
 /// Which notification to show.
@@ -705,7 +638,80 @@ mod tests {
     use super::translate::Request;
     use super::*;
     use crate::library::translate::tests::{book, Fake};
+    use crate::modules::translate::{queue_service, AppQueueService};
     use bennovel_core::modules::translate::AiJob as Job;
+    use bennovel_core::modules::translate::BookProgress;
+    use bennovel_core::shared::AppError;
+    use rusqlite::Connection;
+
+    /// Runs `work` on the queue service of the library file `conn` is on.
+    fn with_queue<T: Send, Fut: std::future::Future<Output = Result<T, AppError>>>(
+        conn: &Connection,
+        work: impl FnOnce(AppQueueService) -> Fut + Send,
+    ) -> Result<T, AiError> {
+        let path = std::path::Path::new(conn.path().unwrap_or_default());
+        Ok(crate::shared::block_on_library(path, |db| async move {
+            work(queue_service(db)).await
+        })?)
+    }
+
+    /// Queues the chapters from `from_index` (0-based) to the end that have no AI text in
+    /// `lang` and `style` yet; returns how many were added. Chapters that failed before
+    /// are tried again, and paused ones of the same request carry on.
+    pub fn enqueue(
+        conn: &Connection,
+        novel_id: i64,
+        from_index: usize,
+        lang: &str,
+        style: &str,
+        glossary: bool,
+    ) -> Result<usize, AiError> {
+        let (lang, style) = (lang.to_string(), style.to_string());
+        with_queue(conn, |q| async move {
+            q.enqueue(novel_id, from_index, &lang, &style, glossary)
+                .await
+        })
+    }
+
+    /// Chapters left running when the app closed go back in the queue, and so do the ones
+    /// the LLM could not be used for; the ones the user paused wait.
+    pub fn recover(conn: &Connection) -> Result<usize, AiError> {
+        with_queue(conn, |q| async move { q.recover().await })
+    }
+
+    /// Pauses a book's queue; the chapter being translated stops through `Queue::stop`.
+    pub fn pause(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
+        with_queue(conn, |q| async move { q.pause(novel_id).await })
+    }
+
+    /// Carries on a book's paused chapters.
+    pub fn resume(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
+        with_queue(conn, |q| async move { q.resume(novel_id).await })
+    }
+
+    /// Tries a book's failed chapters again; each starts from the parts it has.
+    pub fn retry(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
+        with_queue(conn, |q| async move { q.retry(novel_id).await })
+    }
+
+    /// Stops a book's queue; chapters done so far stay, and so do the unfinished ones' parts.
+    pub fn cancel(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
+        with_queue(conn, |q| async move { q.cancel(novel_id).await })
+    }
+
+    pub fn progress(conn: &Connection, novel_id: i64) -> Result<Vec<Progress>, AiError> {
+        with_queue(conn, |q| async move { q.progress(novel_id).await })
+    }
+
+    /// Every request with chapters left, with its book's title (the pipeline panel).
+    pub fn progress_all(conn: &Connection) -> Result<Vec<BookProgress>, AiError> {
+        with_queue(conn, |q| async move { q.progress_all().await })
+    }
+
+    /// Takes a book's request out of the queue altogether; its translations stay.
+    pub fn clear(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
+        with_queue(conn, |q| async move { q.clear(novel_id).await })
+    }
 
     fn claim(conn: &Connection) -> Option<Job> {
         with_queue(conn, |q| async move { q.claim().await }).unwrap()

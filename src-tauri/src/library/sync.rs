@@ -675,15 +675,18 @@ mod tests {
 
     #[test]
     fn segments_travel_with_the_book_and_its_translations() {
-        use super::super::{segments, translate};
+        use super::super::segments;
         let (mut a, pa) = device("seg-a");
         let (mut b, pb) = device("seg-b");
         let id =
             super::super::import(&mut a, BookFormat::Txt, &mut Book, "thu.txt", |_, _| {}).unwrap();
         let chapter = |conn: &Connection| {
-            translate::chapter_at(conn, id_of(conn), 0)
-                .unwrap()
-                .unwrap()
+            conn.query_row(
+                "select id from chapters where novel_id = ?1 order by number limit 1",
+                [id_of(conn)],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
         };
         fn id_of(conn: &Connection) -> i64 {
             conn.query_row("select id from novels", [], |r| r.get(0))

@@ -10,7 +10,9 @@ mod translation_service;
 
 pub use chapter_service::chapter_service;
 pub use passage_service::passage_service;
-pub use queue_service::{queue_service, AppQueueService};
+pub use queue_service::queue_service;
+#[cfg(test)]
+pub use queue_service::AppQueueService;
 pub use queue_worker::queue_worker;
 pub use settings_service::settings_service;
 pub use translation_service::translation_service;

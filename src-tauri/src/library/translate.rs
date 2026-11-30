@@ -1,22 +1,24 @@
 //! AI translation of an imported book's chapter with the user's own LLM (llm.rs).
 //!
-//! A thin shim over the core: a chapter goes through `ChapterService`, a selected
-//! passage through `PassageService`, both with the book's memory from
-//! `LegacyBookMemory`. Its callers (queue, commands) move to core next.
+//! What is left of the legacy translation: a few helpers, and the tests that run the
+//! core services through the app's adapters (moved next).
 
-use super::llm::{AiError, Chat};
-pub use bennovel_core::modules::translate::langs::{check_rewrite, AUTO, LANGS, STYLES};
-pub use bennovel_core::modules::translate::{Mode, Translated};
-use bennovel_core::modules::translate::{Prefs, SourceText, TranslationRepo};
-use bennovel_core::shared::AppError;
-use bennovel_infra::modules::translate::SeaOrmTranslationRepo;
-use rusqlite::{params, Connection, OptionalExtension};
-use std::sync::Arc;
+use super::llm::AiError;
+use bennovel_core::modules::translate::Prefs;
+use rusqlite::Connection;
 
-pub use bennovel_core::modules::translate::parts::Progress as OnProgress;
-pub use bennovel_core::modules::translate::{
-    ChapterHooks as Hooks, ChapterRequest as Request, OnStage, Stage,
+#[cfg(test)]
+use super::llm::Chat;
+pub use bennovel_core::modules::translate::Stage;
+#[cfg(test)]
+pub(crate) use bennovel_core::modules::translate::{
+    langs::AUTO, ChapterHooks as Hooks, ChapterRequest as Request, Mode, Passage, PassageRequest,
+    Translated,
 };
+#[cfg(test)]
+use bennovel_core::shared::AppError;
+#[cfg(test)]
+use std::sync::Arc;
 
 /// Runs the flow for one chapter and saves the result. `conn` must be a library
 /// file on disk (the save step opens it again).
@@ -25,6 +27,7 @@ pub fn run(conn: &Connection, llm: Arc<dyn Chat>, req: Request) -> Result<Transl
     run_with(conn, llm, req, Hooks::default())
 }
 
+#[cfg(test)]
 /// `run`, reporting progress and learning the wiki as `hooks` say.
 pub fn run_with(
     conn: &Connection,
@@ -40,54 +43,13 @@ pub fn run_with(
     })?)
 }
 
-/// Runs `work` on the core translation repo of the library file `db`.
-fn with_texts<T: Send, Fut: std::future::Future<Output = Result<T, AppError>>>(
-    db: &std::path::Path,
-    work: impl FnOnce(SeaOrmTranslationRepo) -> Fut + Send,
-) -> Result<T, AiError> {
-    Ok(crate::shared::block_on_library(db, |d| {
-        work(SeaOrmTranslationRepo::new(d))
-    })?)
-}
-
+#[cfg(test)]
 /// The library file a connection is on.
 fn file_of(conn: &Connection) -> &std::path::Path {
     std::path::Path::new(conn.path().unwrap_or_default())
 }
 
-/// The chapter's own text (the original, or a human one; never an AI result): its
-/// title and blocks with their positions.
-fn source_blocks(conn: &Connection, chapter_id: i64) -> Result<SourceText, AiError> {
-    with_texts(file_of(conn), |r| async move { r.source(chapter_id).await })?
-        .ok_or_else(|| AiError::Other("chapter has no text".into()))
-}
-
-/// `source_blocks` as one text: the raw blocks in order, a part's place in this list
-/// being its position.
-fn source_text(conn: &Connection, chapter_id: i64) -> Result<(String, String), AiError> {
-    let source = source_blocks(conn, chapter_id)?;
-    let paragraphs: Vec<String> = source.blocks.into_iter().map(|(_, p)| p).collect();
-    Ok((source.title, paragraphs.join("\n\n")))
-}
-
-/// The book's source language as the app passes it on: always `AUTO`. The app does
-/// not guess it (a title or author name in another script misled it); the model finds
-/// it from the text in the same request that translates or rewrites.
-pub fn detect(_conn: &Connection, _llm: &dyn Chat, _novel_id: i64) -> Result<String, AiError> {
-    Ok(AUTO.to_string())
-}
-
 pub(crate) use bennovel_core::shared::lang_name;
-
-/// `check_rewrite` for a chapter before it is queued (commands.rs): its own text.
-pub fn check_rewrite_chapter(
-    conn: &Connection,
-    chapter_id: i64,
-    lang: &str,
-) -> Result<(), AiError> {
-    let (_, content) = source_text(conn, chapter_id)?;
-    check_rewrite(lang, &content)
-}
 
 /// The book's prefs and the "translation threads" setting (core settings service).
 pub(crate) fn book_settings(conn: &Connection, novel_id: i64) -> Result<(Prefs, usize), AiError> {
@@ -101,6 +63,7 @@ pub(crate) fn book_settings(conn: &Connection, novel_id: i64) -> Result<(Prefs, 
     })?)
 }
 
+#[cfg(test)]
 /// The AI text of a chapter in `lang` and `style`, if it was made.
 pub fn get(
     conn: &Connection,
@@ -118,18 +81,7 @@ pub fn get(
     )?)
 }
 
-/// The id of a book's chapter at `index` (0-based reading order).
-pub fn chapter_at(conn: &Connection, novel_id: i64, index: usize) -> rusqlite::Result<Option<i64>> {
-    conn.query_row(
-        "select id from chapters where novel_id = ?1 order by number limit 1 offset ?2",
-        params![novel_id, index as i64],
-        |r| r.get(0),
-    )
-    .optional()
-}
-
-pub use bennovel_core::modules::translate::{Passage, PassageRequest};
-
+#[cfg(test)]
 /// Translates the paragraphs the reader selected right away (core `PassageService`).
 pub fn passage(
     conn: &Connection,
@@ -1167,10 +1119,13 @@ pub(crate) mod tests {
             passage(&conn, llm.clone(), &en),
             Err(AiError::RewriteViOnly)
         ));
-        assert!(matches!(
-            check_rewrite_chapter(&conn, 10, "en"),
-            Err(AiError::RewriteViOnly)
-        ));
+        let path = std::path::Path::new(conn.path().unwrap());
+        let queued = crate::shared::block_on_library(path, |db| async move {
+            crate::modules::translate::translation_service(db)
+                .check_request(1, 0, "en", "natural")
+                .await
+        });
+        assert!(matches!(queued, Err(AppError::Ai(AiError::RewriteViOnly))));
         assert!(llm.calls.lock().unwrap().is_empty());
         // Into Vietnamese it goes on.
         assert!(passage(&conn, llm.clone(), &passage_req(vec![2], false)).is_ok());
