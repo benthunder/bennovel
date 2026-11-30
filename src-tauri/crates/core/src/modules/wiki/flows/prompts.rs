@@ -1,0 +1,48 @@
+//! The wiki's AI prompts (Vietnamese: the wiki is written in Vietnamese).
+
+/// The prompt: what a record says and the JSON to answer.
+pub fn merge_prompt(one: bool, book: &str) -> String {
+    let mut s = String::from(
+        "Bạn là biên tập viên wiki của một bộ truyện dịch sang tiếng Việt. Người dùng gửi các mục wiki, mỗi dòng một mục: [số] tên dịch đang dùng | gốc: tên trong nguyên tác | tên khác | các chương đã dịch thành: những cách bản dịch đã viết tên gốc này và ở chương nào | tên gốc các chương ghi cho tên dịch này: những tên gốc mà lúc dịch các chương đã ghi cho cùng tên dịch | mô tả | quan hệ.\n\
+Nhiệm vụ:\n\
+1. Tìm các mục thực chất là MỘT nhân vật / một nơi / một vật / một kỹ năng bị tách thành nhiều mục: cùng một tên viết khác (phiên âm Latin và Hán Việt, có hay không gạch nối, sai một chữ hay một dấu), hoặc tên thật và danh hiệu, biệt danh của cùng một người khi mô tả và quan hệ cho thấy rõ là một.\n\
+2. Với mỗi nhóm, chọn mục giữ lại (\"keep\") và TÊN CUỐI CÙNG bản dịch phải dùng (\"name\"): tên tiếng Việt đúng và đầy đủ nhất; truyện bối cảnh Trung Hoa (kể cả võ hiệp Hàn Quốc) dùng tên Hán Việt thay cho phiên âm Latin; chọn cách viết được nhiều chương dùng nhất nếu đều đúng.\n\
+3. Một mục đứng một mình mà tên dịch đang dùng sai hoặc còn để phiên âm Latin thì cũng trả về một nhóm chỉ có mục đó, với tên đúng.\n\
+4. TÊN GỐC: {RAW}\n\
+KHÔNG gộp: người thân cùng họ, thầy trò, hai người khác nhau có tên gần giống, một môn phái và chưởng môn của nó, một nơi và nơi nằm trong nó, hai mục khác loại. Không chắc thì bỏ qua.\n\
+Chỉ trả về đúng một JSON, không giải thích thêm: {\"groups\":[{\"ids\":[số,...],\"keep\":số,\"name\":\"tên cuối cùng\",\"raw\":\"tên gốc đúng, để trống nếu gốc đã đúng\",\"why\":\"lý do ngắn bằng tiếng Việt\"}]}. Không có gì thì trả {\"groups\":[]}.",
+    );
+    let raw = if book == "Vietnamese" {
+        "nguyên tác là tiếng Việt (bản convert), \"gốc\" viết tiếng Việt là đúng; để \"raw\" trống."
+            .to_string()
+    } else {
+        format!(
+            "\"gốc\" phải là tên đúng như nguyên tác ({book}) viết, không phải tiếng Việt. Lúc dịch, máy đôi khi ghi nhầm tên tiếng Việt vào \"gốc\" (ví dụ gốc: Chích Minh thay cho Cheok Myeong). Khi \"gốc\" của mục giữ lại là tiếng Việt hoặc chỉ là tên dịch, hãy chọn tên gốc đúng từ \"tên gốc các chương ghi cho tên dịch này\", tên khác, hoặc gốc của các mục trong nhóm, và trả vào \"raw\". Mục chỉ sai tên gốc cũng trả về một nhóm chỉ có mục đó. Không tìm được tên gốc đúng trong dữ liệu thì để trống, đừng tự bịa."
+        )
+    };
+    s = s.replace("{RAW}", &raw);
+    if one {
+        s.push_str("\nChỉ trả về nhóm có mục số [1]; bỏ qua mọi nhóm khác.");
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_vietnamese_book_keeps_its_original_names() {
+        let p = merge_prompt(false, "Vietnamese");
+        assert!(p.contains("bản convert"));
+        assert!(!p.contains("{RAW}"));
+        assert!(!p.contains("Chỉ trả về nhóm có mục số [1]"));
+    }
+
+    #[test]
+    fn one_entry_asks_only_for_its_group_and_names_the_book_language() {
+        let p = merge_prompt(true, "English");
+        assert!(p.contains("nguyên tác (English)"));
+        assert!(p.ends_with("Chỉ trả về nhóm có mục số [1]; bỏ qua mọi nhóm khác."));
+    }
+}

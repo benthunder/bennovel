@@ -3,9 +3,9 @@ use super::merge_sets;
 use super::name_rules::{clean_list, kept_aliases};
 use super::store_user_entry::store_user_entry;
 use super::{
-    found_names, AllowedMerge, ChapterFactsRepo, EntryFields, EntryMerge, MergeApplied, MergePick,
-    MergeSuggestion, NameIndex, RawName, TranslationRewriter, WikiEntry, WikiEntryInput, WikiRepo,
-    WIKI_LANG,
+    found_names, AllowedMerge, ChapterFactsRepo, EntryFields, EntryMerge, MergeApplied,
+    MergeGroupPick, MergePick, MergeRecords, MergeSuggestion, NameIndex, RawName,
+    TranslationRewriter, WikiEntry, WikiEntryInput, WikiRepo, WIKI_LANG,
 };
 use crate::modules::replace_rules::Rule;
 use crate::shared::{now_ms, AppError};
@@ -196,6 +196,154 @@ where
         let kept = self.merge(from_uid, into_uid, true).await?;
         let changed = self.rewriter.rewrite(novel_id, &rules).await?;
         Ok((kept, changed))
+    }
+
+    /// Applies what the user kept from smart merge: the pairs, then the AI groups, sharing
+    /// where each merged entry went; the names table follows.
+    pub async fn apply_kept(
+        &self,
+        novel_id: i64,
+        picks: &[MergePick],
+        groups: &[MergeGroupPick],
+    ) -> Result<MergeApplied, AppError> {
+        let mut moved = HashMap::new();
+        let mut done = self.apply(novel_id, picks, &mut moved).await?;
+        done.add(&self.apply_groups(novel_id, groups, &mut moved).await?);
+        self.names.reindex(novel_id, WIKI_LANG).await?;
+        Ok(done)
+    }
+
+    /// What the book knows about its entries, for the smart merge AI.
+    pub async fn records(&self, novel_id: i64) -> Result<MergeRecords, AppError> {
+        let found = found_names(&self.facts.facts_in(novel_id, WIKI_LANG).await?);
+        Ok(MergeRecords::new(
+            self.repo.entries(novel_id).await?,
+            &found,
+            &self.repo.relations(novel_id).await?,
+            &self.repo.book_lang(novel_id).await?,
+        ))
+    }
+
+    /// Writes the wiki into the book's translations: for each entry, the other ways the
+    /// chapters wrote it become its Vietnamese name. A spelling two entries claim is left
+    /// as it is. Returns the paragraphs and titles changed.
+    pub async fn apply_wiki(&self, novel_id: i64) -> Result<usize, AppError> {
+        let rec = self.records(novel_id).await?;
+        let mut to: HashMap<String, Option<String>> = HashMap::new();
+        for e in &rec.all {
+            let name = e.shown().trim();
+            if name.is_empty() || name == e.name.trim() {
+                continue;
+            }
+            for r in rec.rules(&[], e, name) {
+                to.entry(r.find)
+                    .and_modify(|t| {
+                        if t.as_deref() != Some(r.replace.as_str()) {
+                            *t = None;
+                        }
+                    })
+                    .or_insert(Some(r.replace));
+            }
+        }
+        let rules: Vec<Rule> = to
+            .into_iter()
+            .filter_map(|(find, replace)| replace.map(|replace| Rule { find, replace }))
+            .collect();
+        self.rewriter.rewrite(novel_id, &rules).await
+    }
+
+    /// Applies the AI groups the user kept, after the pairs (`apply`) already merged:
+    /// each group's entries go into the kept one (following earlier merges), it takes
+    /// the final name and the right original name, and its old names are written over
+    /// in the translations.
+    pub async fn apply_groups(
+        &self,
+        novel_id: i64,
+        picks: &[MergeGroupPick],
+        moved: &mut HashMap<String, String>,
+    ) -> Result<MergeApplied, AppError> {
+        let mut done = MergeApplied::default();
+        for g in picks {
+            let (name, raw) = (g.name.trim(), g.raw.trim());
+            let rec = self.records(novel_id).await?;
+            let mut into_uid = follow(moved, &g.into_uid);
+            if name.is_empty() || rec.get(&into_uid).is_none() {
+                continue;
+            }
+            let mut from: Vec<String> = Vec::new();
+            for f in &g.from_uids {
+                let f = follow(moved, f);
+                if f != into_uid && rec.get(&f).is_some() && !from.contains(&f) {
+                    from.push(f);
+                }
+            }
+            // The member already named with the right original name is the one kept: a
+            // merged entry's row keeps its name, so no other could take it after.
+            let named_right =
+                |f: &String| !raw.is_empty() && rec.get(f).is_some_and(|e| e.name.trim() == raw);
+            if let Some(at) = from.iter().position(named_right) {
+                let old = std::mem::replace(&mut into_uid, from.remove(at));
+                from.push(old);
+            }
+            let Some(into) = rec.get(&into_uid) else {
+                continue;
+            };
+            let members: Vec<&WikiEntry> = from.iter().filter_map(|f| rec.get(f)).collect();
+            let rules = rec.rules(&members, into, name);
+            let mut kept = into.clone();
+            for f in &from {
+                kept = self.merge(f, &into_uid, true).await?;
+                moved.insert(f.clone(), into_uid.clone());
+                done.merged += 1;
+            }
+            let fix = !raw.is_empty()
+                && raw != kept.name.trim()
+                && self.take_name(novel_id, raw, &into_uid).await?;
+            let renamed = kept.shown() != name;
+            if renamed || fix {
+                let mut names = kept.names.clone();
+                names.insert(WIKI_LANG.to_string(), name.to_string());
+                let mut aliases = kept.aliases.clone();
+                // The wrong name stays as an alias: a chapter that writes it again finds
+                // this entry instead of making a new one.
+                if fix {
+                    aliases.push(kept.name.clone());
+                }
+                let input = WikiEntryInput {
+                    uid: Some(kept.uid.clone()),
+                    kind: kept.kind.clone(),
+                    name: if fix {
+                        raw.to_string()
+                    } else {
+                        kept.name.clone()
+                    },
+                    names,
+                    aliases,
+                    summaries: kept.summaries.clone(),
+                    rank: kept.rank,
+                    meta: kept.meta.clone(),
+                };
+                store_user_entry(&self.repo, novel_id, input).await?;
+                done.renamed += usize::from(renamed);
+                done.fixed += usize::from(fix);
+            }
+            done.rules += self.rewriter.rewrite(novel_id, &rules).await?;
+        }
+        Ok(done)
+    }
+
+    /// Whether entry `uid` can take original name `raw`: no other live entry has it. A
+    /// removed or merged row holding it lets it go, else the fix never happens and the
+    /// group is suggested again each time.
+    async fn take_name(&self, novel_id: i64, raw: &str, uid: &str) -> Result<bool, AppError> {
+        match self.repo.name_holder(novel_id, raw, uid).await? {
+            None => Ok(true),
+            Some((_, false)) => Ok(false),
+            Some((holder, true)) => {
+                self.repo.free_name(&holder, now_ms()).await?;
+                Ok(true)
+            }
+        }
     }
 
     /// Makes entry `from` part of entry `into`: `into` takes `from`'s names as aliases,
@@ -424,5 +572,146 @@ mod tests {
         let raw = m.raws.iter().find(|r| r.chapters == vec![2]).unwrap();
         assert_eq!((raw.raw.as_str(), raw.exact), ("Seol Hwi", true));
         assert!(!s.suggest(1).await.unwrap().is_empty());
+    }
+
+    fn group(into: &str, from: &[&str], name: &str, raw: &str) -> MergeGroupPick {
+        MergeGroupPick {
+            into_uid: into.into(),
+            from_uids: from.iter().map(|f| f.to_string()).collect(),
+            name: name.into(),
+            raw: raw.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_group_merges_takes_the_final_name_and_rewrites_old_names() {
+        let s = service(pair());
+        let done = s
+            .apply_groups(
+                1,
+                &[group("b", &["a"], "Tuyết Huy Mới", "")],
+                &mut HashMap::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!((done.merged, done.renamed, done.fixed), (1, 1, 0));
+        let (_, kept) = s.repo.entry("b").await.unwrap().unwrap();
+        assert_eq!(kept.shown(), "Tuyết Huy Mới");
+        assert_eq!(kept.source, "user");
+        let finds: Vec<String> = s.rewriter.calls()[0]
+            .1
+            .iter()
+            .map(|r| r.find.clone())
+            .collect();
+        assert!(finds.contains(&"Tuyết Hui".to_string()), "{finds:?}");
+    }
+
+    #[tokio::test]
+    async fn the_member_with_the_right_original_name_is_kept() {
+        let s = service(
+            FakeWikiRepo::default()
+                .with(entry("a", "Chích Minh", "Chích Minh", None))
+                .with(entry("b", "Cheok Myeong", "Chích Minh", None)),
+        );
+        let done = s
+            .apply_groups(
+                1,
+                &[group("a", &["b"], "Chích Minh", "Cheok Myeong")],
+                &mut HashMap::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(done.merged, 1);
+        let live = s.repo.entries(1).await.unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(
+            (live[0].uid.as_str(), live[0].name.as_str()),
+            ("b", "Cheok Myeong")
+        );
+        assert!(live[0].aliases.contains(&"Chích Minh".to_string()));
+    }
+
+    #[tokio::test]
+    async fn an_entry_alone_takes_its_right_original_name() {
+        let s = service(pair());
+        let done = s
+            .apply_groups(1, &[group("c", &[], "Mặc", "Muk")], &mut HashMap::new())
+            .await
+            .unwrap();
+        assert_eq!((done.fixed, done.renamed), (1, 0));
+        let (_, e) = s.repo.entry("c").await.unwrap().unwrap();
+        assert_eq!(
+            (e.name.as_str(), e.aliases.clone()),
+            ("Muk", vec!["Mo".to_string()])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_removed_rows_name_is_freed_and_a_live_ones_is_not_taken() {
+        let s = service(pair());
+        s.merge("a", "b", true).await.unwrap();
+        let done = s
+            .apply_groups(
+                1,
+                &[group("c", &[], "Mặc", "Seol-Hwi")],
+                &mut HashMap::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(done.fixed, 1);
+        let (_, a) = s.repo.entry("a").await.unwrap().unwrap();
+        assert_eq!(a.name, "Seol-Hwi #a");
+        let done = s
+            .apply_groups(
+                1,
+                &[group("c", &[], "Mặc", "Seol Hwi")],
+                &mut HashMap::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!((done.fixed, done.renamed), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn applying_the_wiki_rewrites_each_entrys_other_spellings() {
+        let facts = FakeChapterFactsRepo::default().with_facts(
+            2,
+            "vi",
+            &[r#"{"entries":[{"name":"Seol-Hwi","translated":"Tuyết Hy"},{"name":"Seol Hwi","translated":"Tuyết Hy"}]}"#],
+        );
+        let s = WikiMergeService::new(
+            pair(),
+            facts,
+            FakeNameIndex::default(),
+            FakeTranslationRewriter::default(),
+        );
+        s.apply_wiki(1).await.unwrap();
+        let rules = s.rewriter.calls().remove(0).1;
+        let to = |find: &str| {
+            rules
+                .iter()
+                .find(|r| r.find == find)
+                .map(|r| r.replace.clone())
+        };
+        assert_eq!(to("Seol-Hwi"), Some("Tuyết Hui".into()));
+        assert_eq!(to("Seol Hwi"), Some("Tuyết Huy".into()));
+        // Two entries claim "Tuyết Hy": it is left as it is.
+        assert_eq!(to("Tuyết Hy"), None);
+    }
+
+    #[tokio::test]
+    async fn kept_pairs_and_groups_share_the_moves_and_reindex() {
+        let s = service(pair());
+        let pick = MergePick {
+            from_uid: "a".into(),
+            into_uid: "b".into(),
+        };
+        let done = s
+            .apply_kept(1, &[pick], &[group("a", &["c"], "Tuyết Huy", "")])
+            .await
+            .unwrap();
+        assert_eq!(done.merged, 2);
+        assert_eq!(s.repo.entries(1).await.unwrap()[0].uid, "b");
+        assert_eq!(s.names.calls(), vec![(1, "vi".to_string())]);
     }
 }

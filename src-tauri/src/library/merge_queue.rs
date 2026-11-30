@@ -194,7 +194,7 @@ pub fn status(conn: &Connection, novel_id: i64) -> rusqlite::Result<Status> {
     if s.done == 0 {
         return Ok(s);
     }
-    let rec = Records::load(conn, novel_id)?;
+    let rec = smart_merge_ai::records(conn, novel_id)?;
     let mut stmt = conn.prepare(
         "select groups from wiki_merge_blocks where novel_id = ?1 and status = 'done' order by idx",
     )?;
@@ -301,7 +301,7 @@ pub fn run(db_file: &Path, llm: &(dyn Chat + Sync), told: &(dyn Fn(Status) + Syn
                 while let Ok(Some((novel_id, idx, uids))) = claim(&conn) {
                     let rec = match books.get(&novel_id) {
                         Some(r) => r,
-                        None => match Records::load(&conn, novel_id) {
+                        None => match smart_merge_ai::records(&conn, novel_id) {
                             Ok(r) => books.entry(novel_id).or_insert(r),
                             Err(e) => {
                                 let _ = finish(&conn, novel_id, idx, Err(&e.to_string()));
@@ -541,13 +541,12 @@ mod tests {
         .unwrap();
         assert_eq!(status(&conn, novel).unwrap().groups.len(), 2);
         // The user keeps another final name for the first group: the AI's still differs.
-        let picks = vec![smart_merge_ai::GroupPick {
-            into_uid: b.clone(),
-            from_uids: vec![a.clone()],
-            name: "Ngụy Diễn Chân".into(),
-            raw: String::new(),
-        }];
-        smart_merge_ai::apply_groups(&conn, novel, &picks, &mut HashMap::new()).unwrap();
+        wiki::merge(&conn, novel, &a, &b, true).unwrap();
+        conn.execute(
+            "update wiki_entries set names = json_set(names, '$.vi', 'Ngụy Diễn Chân') where uid = ?1",
+            [&b],
+        )
+        .unwrap();
         let left = status(&conn, novel).unwrap().groups;
         assert_eq!(
             left.len(),

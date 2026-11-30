@@ -309,6 +309,28 @@ impl WikiRepo for FakeWikiRepo {
         Ok(uid)
     }
 
+    async fn name_holder(
+        &self,
+        _novel_id: i64,
+        name: &str,
+        uid: &str,
+    ) -> Result<Option<(String, bool)>, AppError> {
+        let entries = self.entries.lock().unwrap();
+        Ok(entries
+            .iter()
+            .find(|(e, _)| e.name == name && e.uid != uid)
+            .map(|(e, removed)| (e.uid.clone(), *removed)))
+    }
+
+    async fn free_name(&self, uid: &str, at: i64) -> Result<(), AppError> {
+        let mut entries = self.entries.lock().unwrap();
+        if let Some((e, true)) = entries.iter_mut().find(|(e, _)| e.uid == uid) {
+            e.name = format!("{} #{}", e.name, e.uid);
+            e.updated_at = at;
+        }
+        Ok(())
+    }
+
     async fn book_lang(&self, _novel_id: i64) -> Result<String, AppError> {
         Ok(self.lang.clone().unwrap_or_else(|| "vi".into()))
     }

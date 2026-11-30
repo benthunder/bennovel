@@ -3,7 +3,7 @@
 //! names, mostly the Vietnamese ones the translation used, and lists them for the user
 //! to review (`suggest`). Nothing is merged until the user picks pairs (`apply`).
 //!
-//! Every merge, smart or by hand (`merge_with_rules`), also writes the kept entry's name
+//! Every merge, smart or by hand (`WikiMergeService`), also writes the kept entry's name
 //! into the chapters translated before (`rewrite`) where they wrote the merged one, so
 //! they show it without being translated again. The user's own replace list
 //! (`rules.rs`) is theirs alone: merging never adds to it.
@@ -11,14 +11,10 @@
 use super::llm::AiError;
 use super::rules::Rule;
 use super::wiki::{self, Entry, WIKI_LANG};
-pub(crate) use bennovel_core::modules::wiki::merge_rules::{key, rule_ok, rules_for, safe_find};
-pub use bennovel_core::modules::wiki::{
-    merge_sets, EntryMerge, MergeApplied as Applied, MergePick as Pick, MergeReason as Reason,
-    MergeSuggestion as Suggestion,
-};
+pub(crate) use bennovel_core::modules::wiki::merge_rules::{key, rule_ok, safe_find};
+pub use bennovel_core::modules::wiki::{merge_sets, EntryMerge, MergeSuggestion as Suggestion};
 use bennovel_core::shared::replace_words;
 use rusqlite::Connection;
-use std::collections::HashMap;
 
 /// The name an entry is written with in the translation.
 pub use bennovel_core::modules::wiki::skip_key;
@@ -203,68 +199,6 @@ pub fn save_entry(
     Ok((saved, changed))
 }
 
-/// Merges `from_uid` into `into_uid` as the user asked and writes the kept name over
-/// the name that went away in the translations. Returns the kept entry and the
-/// paragraphs changed.
-pub fn merge_with_rules(
-    conn: &Connection,
-    novel_id: i64,
-    from_uid: &str,
-    into_uid: &str,
-) -> Result<(Entry, usize), AiError> {
-    let all = wiki::entries(conn, novel_id)?;
-    let (Some(from), Some(into)) = (
-        all.iter().find(|e| e.uid == from_uid),
-        all.iter().find(|e| e.uid == into_uid),
-    ) else {
-        return Err(AiError::Other("wiki-entry-missing".into()));
-    };
-    let new = rules_for(from, into, &all);
-    let kept = wiki::merge(conn, novel_id, from_uid, into_uid, true)?;
-    let added = rewrite(conn, novel_id, &new)?;
-    Ok((kept, added))
-}
-
-/// Merges the pairs the user picked from `suggest`, in order. A pair whose entry was
-/// already merged in this run follows it to where it went.
-#[cfg(test)]
-pub fn apply(conn: &Connection, novel_id: i64, picks: &[Pick]) -> Result<Applied, AiError> {
-    apply_with(conn, novel_id, picks, &mut HashMap::new())
-}
-
-/// `apply` that records in `moved` where each merged entry went.
-pub fn apply_with(
-    conn: &Connection,
-    novel_id: i64,
-    picks: &[Pick],
-    moved: &mut HashMap<String, String>,
-) -> Result<Applied, AiError> {
-    let follow = |moved: &HashMap<String, String>, uid: &str| {
-        let mut u = uid.to_string();
-        let mut hops = 0;
-        while let Some(n) = moved.get(&u) {
-            u = n.clone();
-            hops += 1;
-            if hops > 64 {
-                break;
-            }
-        }
-        u
-    };
-    let mut done = Applied::default();
-    for p in picks {
-        let (from, into) = (follow(moved, &p.from_uid), follow(moved, &p.into_uid));
-        if from == into || !wiki::by_uid_live(conn, &from) || !wiki::by_uid_live(conn, &into) {
-            continue;
-        }
-        let (_, added) = merge_with_rules(conn, novel_id, &from, &into)?;
-        moved.insert(from, into);
-        done.merged += 1;
-        done.rules += added;
-    }
-    Ok(done)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,69 +231,6 @@ mod tests {
         )
         .unwrap();
         e.uid
-    }
-
-    #[test]
-    fn merging_writes_the_kept_name_into_the_translations_and_not_the_replace_list() {
-        let (conn, novel) = book("smart-merge-rules");
-        conn.execute_batch(
-            r#"insert into chapter_translations (chapter_id, lang, style, source, state, title, content, updated_at)
-                 values (10, 'vi', 'natural', 'ai', 'published', 'Chương 1: Tuyết Hui', '', '2020-01-01T00:00:00.000Z');
-               insert into segments (chapter_id, lang, style, position, type, content) values
-                 (10, 'vi', 'natural', 0, 'text', '["Tuyết Hui cười.","Seol Hwi đi, Tuyết Huiên ở lại."]'),
-                 (10, 'en', '', 0, 'text', '["Seol Hwi smiled."]');"#,
-        )
-        .unwrap();
-        let a = add(&conn, novel, "character", "Seol-Hwi", "Tuyết Huy");
-        let b = add(&conn, novel, "character", "Seolhwi", "Tuyết Hui");
-        let c = add(&conn, novel, "character", "Seol Hwi", "Seol Hwi");
-        let done = apply(
-            &conn,
-            novel,
-            &[
-                Pick {
-                    from_uid: b.clone(),
-                    into_uid: c.clone(),
-                },
-                Pick {
-                    from_uid: c.clone(),
-                    into_uid: a.clone(),
-                },
-                // Already gone into `a` through `c`.
-                Pick {
-                    from_uid: b.clone(),
-                    into_uid: a.clone(),
-                },
-            ],
-        )
-        .unwrap();
-        assert_eq!(done.merged, 2);
-        // "Tuyết Hui" first became "Seol Hwi", then followed it to "Tuyết Huy"; a longer
-        // word holding the name and the original text stay as they were.
-        let text = |lang: &str| -> String {
-            conn.query_row(
-                "select content from segments where chapter_id = 10 and lang = ?1",
-                [lang],
-                |r| r.get(0),
-            )
-            .unwrap()
-        };
-        assert_eq!(
-            text("vi"),
-            r#"["Tuyết Huy cười.","Tuyết Huy đi, Tuyết Huiên ở lại."]"#
-        );
-        assert_eq!(text("en"), r#"["Seol Hwi smiled."]"#);
-        let (title, at): (String, String) = conn
-            .query_row("select title, updated_at from chapter_translations where chapter_id = 10 and lang = 'vi'", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .unwrap();
-        assert_eq!(title, "Chương 1: Tuyết Huy");
-        assert!(at.as_str() > "2020-01-01T00:00:00.000Z");
-        assert!(done.rules > 0);
-        assert_eq!(super::super::rules::get(&conn, novel, "vi").unwrap(), None);
-        let w = wiki::load(&conn, novel).unwrap();
-        assert_eq!(w.entries.len(), 1);
     }
 
     #[test]
