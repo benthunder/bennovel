@@ -1,6 +1,10 @@
+mod ai_kit;
 mod book;
+mod entities;
 mod library;
+mod modules;
 mod opened;
+mod shared;
 
 /// Full-screen reading: on Android the status and navigation bars hide (a swipe from the
 /// edge shows them for a moment); elsewhere the window goes full screen. Async, so the
@@ -150,8 +154,8 @@ pub fn run() {
             library::commands::library_save_progress,
             library::commands::library_update,
             library::commands::library_delete,
-            library::commands::replace_rules_get,
-            library::commands::replace_rules_set,
+            modules::replace_rules::adapters::tauri_commands::replace_rules_get,
+            modules::replace_rules::adapters::tauri_commands::replace_rules_set,
             library::commands::library_backup,
             library::commands::library_restore,
             library::commands::llm_config_get,

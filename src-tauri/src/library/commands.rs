@@ -9,28 +9,9 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_fs::FilePath;
 
-/// The user's library file: `<app data>/library/<user>.sqlite3`. `user` is the signed-in
-/// email, or empty for a guest.
+/// The user's library file (see `shared::library_file`).
 fn db_path<R: Runtime>(app: &AppHandle<R>, user: &str) -> Result<PathBuf, BookError> {
-    let name: String = user
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'a'..='z' | '0'..='9' | '.' | '-' | '_' | '@' => c,
-            _ => '_',
-        })
-        .collect();
-    let name = if name.trim_matches(['.', '_']).is_empty() {
-        "guest".to_string()
-    } else {
-        name
-    };
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| BookError::Parse(e.to_string()))?;
-    Ok(dir.join("library").join(format!("{name}.sqlite3")))
+    crate::shared::user_db_path(app, user).map_err(|e| BookError::Parse(e.to_string()))
 }
 
 /// Serves a library book's cover through the `bookimg:` scheme, at
@@ -528,31 +509,7 @@ pub async fn library_ocr_save<R: Runtime>(
 
 /// The reader's replace rules for a book (library id) in one language; null when none
 /// were ever saved on this device.
-#[tauri::command]
-pub async fn replace_rules_get<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    id: i64,
-    lang: String,
-) -> Result<Option<Vec<super::rules::Rule>>, BookError> {
-    let path = db_path(&app, &user)?;
-    blocking(move || Ok(super::rules::get(&db::open(&path)?, id, &lang)?)).await
-}
-
-#[tauri::command]
-pub async fn replace_rules_set<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    id: i64,
-    lang: String,
-    rules: Vec<super::rules::Rule>,
-) -> Result<(), BookError> {
-    let path = db_path(&app, &user)?;
-    blocking(move || Ok(super::rules::set(&db::open(&path)?, id, &lang, &rules)?)).await
-}
-
 /* ---------- AI translation with the user's own LLM (llm.rs, translate.rs, queue.rs) ---------- */
-
 use super::llm::{self, AiError};
 use super::queue::{self, Queue};
 use super::translate;
