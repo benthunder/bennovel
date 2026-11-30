@@ -1,5 +1,6 @@
-use crate::modules::global_wiki::{GlobalEntry, GlobalFields, GlobalWikiRepo};
+use crate::modules::global_wiki::{GlobalEntry, GlobalFields, GlobalVector, GlobalWikiRepo};
 use crate::shared::AppError;
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// In-memory `GlobalWikiRepo`; uids are "g1", "g2", ...
@@ -7,6 +8,8 @@ use std::sync::Mutex;
 pub struct FakeGlobalWikiRepo {
     /// (row, removed).
     rows: Mutex<Vec<(GlobalEntry, bool)>>,
+    /// uid → (vector, model).
+    vectors: Mutex<HashMap<String, (Vec<f32>, String)>>,
 }
 
 fn entry(uid: &str, f: &GlobalFields, at: i64) -> GlobalEntry {
@@ -67,6 +70,7 @@ impl GlobalWikiRepo for FakeGlobalWikiRepo {
             return Ok(false);
         };
         *row = (entry(uid, fields, at), false);
+        self.vectors.lock().unwrap().remove(uid);
         Ok(true)
     }
 
@@ -84,6 +88,56 @@ impl GlobalWikiRepo for FakeGlobalWikiRepo {
             *removed = true;
         }
         Ok(())
+    }
+
+    async fn unvectored(&self, model: &str) -> Result<Vec<(String, String)>, AppError> {
+        let vectors = self.vectors.lock().unwrap();
+        Ok(self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(e, removed)| !removed && vectors.get(&e.uid).is_none_or(|(_, m)| m != model))
+            .map(|(e, _)| (e.uid.clone(), e.source.clone()))
+            .collect())
+    }
+
+    async fn set_vector(&self, uid: &str, vector: &[f32], model: &str) -> Result<(), AppError> {
+        self.vectors
+            .lock()
+            .unwrap()
+            .insert(uid.into(), (vector.to_vec(), model.into()));
+        Ok(())
+    }
+
+    async fn vectored(
+        &self,
+        lang_source: Option<&str>,
+        lang_dest: &str,
+        model: &str,
+    ) -> Result<Vec<GlobalVector>, AppError> {
+        let vectors = self.vectors.lock().unwrap();
+        Ok(self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(e, removed)| {
+                !removed
+                    && e.lang_dest == lang_dest
+                    && lang_source.is_none_or(|l| e.lang_source == l)
+            })
+            .filter_map(|(e, _)| {
+                let (v, m) = vectors.get(&e.uid)?;
+                (m == model).then(|| GlobalVector {
+                    source: e.source.clone(),
+                    dest: e.dest.clone(),
+                    kind: e.kind.clone(),
+                    extra_info: e.extra_info.clone(),
+                    vector: v.clone(),
+                })
+            })
+            .collect())
     }
 }
 

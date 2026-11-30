@@ -1,10 +1,14 @@
 use crate::entities::global_wiki::{self, ActiveModel, Column, Entity};
 use crate::{db_err, new_uid};
-use bennovel_core::modules::global_wiki::{GlobalEntry, GlobalFields, GlobalWikiRepo};
+use bennovel_core::modules::global_wiki::{
+    GlobalEntry, GlobalFields, GlobalVector, GlobalWikiRepo,
+};
 use bennovel_core::shared::AppError;
 use sea_orm::sea_query::{Expr, Func};
 use sea_orm::ActiveValue::Set;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, Order, QueryFilter, QueryOrder};
+use sea_orm::{
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, Order, QueryFilter, QueryOrder,
+};
 
 /// `GlobalWikiRepo` on the library file through SeaORM.
 pub struct SeaOrmGlobalWikiRepo {
@@ -45,6 +49,17 @@ fn active(f: &GlobalFields, at: i64) -> ActiveModel {
         updated_at: Set(at),
         ..Default::default()
     }
+}
+
+/// A vector as stored: its numbers as little-endian f32 bytes.
+fn to_blob(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+fn from_blob(b: &[u8]) -> Vec<f32> {
+    b.chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
 }
 
 impl GlobalWikiRepo for SeaOrmGlobalWikiRepo {
@@ -115,6 +130,60 @@ impl GlobalWikiRepo for SeaOrmGlobalWikiRepo {
             .await
             .map_err(db_err)?;
         Ok(())
+    }
+
+    async fn unvectored(&self, model: &str) -> Result<Vec<(String, String)>, AppError> {
+        let rows = Entity::find()
+            .filter(Column::Deleted.eq(false))
+            .filter(
+                Condition::any()
+                    .add(Column::Embedding.is_null())
+                    .add(Column::Model.is_null())
+                    .add(Column::Model.ne(model)),
+            )
+            .all(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(rows.into_iter().map(|r| (r.uid, r.source)).collect())
+    }
+
+    async fn set_vector(&self, uid: &str, vector: &[f32], model: &str) -> Result<(), AppError> {
+        Entity::update_many()
+            .col_expr(Column::Embedding, Expr::value(to_blob(vector)))
+            .col_expr(Column::Model, Expr::value(model))
+            .filter(Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn vectored(
+        &self,
+        lang_source: Option<&str>,
+        lang_dest: &str,
+        model: &str,
+    ) -> Result<Vec<GlobalVector>, AppError> {
+        let mut q = Entity::find()
+            .filter(Column::Deleted.eq(false))
+            .filter(Column::LangDest.eq(lang_dest))
+            .filter(Column::Model.eq(model));
+        if let Some(src) = lang_source {
+            q = q.filter(Column::LangSource.eq(src));
+        }
+        let rows = q.all(&self.db).await.map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                Some(GlobalVector {
+                    vector: from_blob(&r.embedding?),
+                    source: r.source,
+                    dest: r.dest,
+                    kind: r.kind,
+                    extra_info: r.extra_info,
+                })
+            })
+            .collect())
     }
 }
 
@@ -204,5 +273,49 @@ mod tests {
         assert_eq!(a.uid, b.uid);
         assert_eq!(b.kind, "term");
         assert_eq!(s.list().await.unwrap(), vec![b]);
+    }
+
+    #[tokio::test]
+    async fn vectors_are_kept_and_read_back_by_language() {
+        let repo = SeaOrmGlobalWikiRepo::new(test_db().await);
+        let uid = repo.insert(&fields("Wudang", "vi"), 1).await.unwrap();
+        let gone = repo.insert(&fields("Emei", "vi"), 1).await.unwrap();
+        repo.remove(&gone, 2).await.unwrap();
+        assert_eq!(
+            repo.unvectored("m").await.unwrap(),
+            vec![(uid.clone(), "Wudang".into())]
+        );
+        repo.set_vector(&uid, &[0.5, -1.0], "m").await.unwrap();
+        assert!(repo.unvectored("m").await.unwrap().is_empty());
+        assert_eq!(repo.unvectored("other").await.unwrap().len(), 1);
+        let rows = repo.vectored(Some("en"), "vi", "m").await.unwrap();
+        assert_eq!(rows[0].vector, vec![0.5, -1.0]);
+        assert_eq!(repo.vectored(None, "vi", "m").await.unwrap().len(), 1);
+        assert!(repo
+            .vectored(Some("ko"), "vi", "m")
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(repo.vectored(None, "en", "m").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_service_finds_a_text_s_rows_through_sea_orm() {
+        let s = GlobalWikiService::new(SeaOrmGlobalWikiRepo::new(test_db().await));
+        s.save(GlobalInput {
+            source: "Wudang Sect".into(),
+            dest: "Phái Võ Đang".into(),
+            lang_source: "en".into(),
+            lang_dest: "vi".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let text = "He left for the Wudang Sect.";
+        let h = s.hits(text, "en", "vi").await.unwrap();
+        assert_eq!(
+            h.pairs(),
+            vec![("Wudang Sect".into(), "Phái Võ Đang".into())]
+        );
     }
 }

@@ -670,7 +670,7 @@ impl Terms {
             .map(|(t, _)| t.to_lowercase())
             .collect();
         let values: Vec<String> = self.entries.iter().map(|(_, v)| fold(v)).collect();
-        let mut phrases: Vec<String> = super::wiki::name_phrases(text)
+        let mut phrases: Vec<String> = bennovel_core::shared::name_phrases(text)
             .into_iter()
             .filter(|p| p.split_whitespace().count() >= 2)
             .filter(|p| self.found(p).is_empty())

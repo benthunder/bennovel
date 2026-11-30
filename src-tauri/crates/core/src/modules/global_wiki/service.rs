@@ -1,5 +1,8 @@
-use super::{GlobalEntry, GlobalFields, GlobalInput, GlobalWikiRepo};
-use crate::shared::{now_ms, AppError};
+use super::{GlobalEntry, GlobalFields, GlobalHits, GlobalInput, GlobalWikiRepo};
+use crate::shared::{embed, now_ms, AppError};
+
+/// What the vectors are made with (`embed`); rows made another way are made again.
+const VEC_MODEL: &str = "trigram-256-source";
 
 /// Use cases of the global wiki.
 pub struct GlobalWikiService<R: GlobalWikiRepo> {
@@ -42,6 +45,30 @@ impl<R: GlobalWikiRepo> GlobalWikiService<R> {
 
     pub async fn remove(&self, uid: &str) -> Result<(), AppError> {
         self.repo.remove(uid, now_ms()).await
+    }
+
+    /// The rows `text` names, into `lang_dest`, for a text in `lang_source` (a row of
+    /// another source language is another word; "" or "auto" matches any).
+    pub async fn hits(
+        &self,
+        text: &str,
+        lang_source: &str,
+        lang_dest: &str,
+    ) -> Result<GlobalHits, AppError> {
+        self.index().await?;
+        let src = Some(lang_source).filter(|s| !s.is_empty() && *s != "auto");
+        let rows = self.repo.vectored(src, lang_dest, VEC_MODEL).await?;
+        Ok(GlobalHits::find(&rows, text, lang_dest == "vi"))
+    }
+
+    /// Gives the rows without a vector one, made from the source on the device.
+    async fn index(&self) -> Result<(), AppError> {
+        for (uid, source) in self.repo.unvectored(VEC_MODEL).await? {
+            self.repo
+                .set_vector(&uid, &embed(&source), VEC_MODEL)
+                .await?;
+        }
+        Ok(())
     }
 }
 
@@ -109,5 +136,27 @@ mod tests {
             s.save(edit).await.unwrap_err().to_string(),
             "global-wiki-missing"
         );
+    }
+
+    #[tokio::test]
+    async fn hits_find_rows_of_the_text_languages() {
+        let s = GlobalWikiService::new(FakeGlobalWikiRepo::default());
+        s.save(input("Wudang Sect", "Phái Võ Đang", "vi"))
+            .await
+            .unwrap();
+        let text = "He left for the WUDANG Sect.";
+        let p = s.hits(text, "en", "vi").await.unwrap().prompt(text);
+        assert!(
+            p.contains("Wudang Sect / WUDANG Sect → Phái Võ Đang"),
+            "{p}"
+        );
+        assert!(!s
+            .hits(text, "auto", "vi")
+            .await
+            .unwrap()
+            .prompt(text)
+            .is_empty());
+        // Another source language is another word.
+        assert_eq!(s.hits(text, "ko", "vi").await.unwrap().prompt(text), "");
     }
 }

@@ -9,7 +9,6 @@ pub mod commands;
 pub mod db;
 pub mod folder;
 pub mod genre_terms;
-pub mod global_wiki;
 pub mod ocr;
 pub mod queue;
 pub mod segments;
