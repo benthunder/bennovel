@@ -13,7 +13,7 @@ pub struct Agent {
 
 impl Agent {
     /// The model's final text reply.
-    pub fn run(&self, ctx: &mut FlowCtx) -> Result<String, AppError> {
+    pub async fn run(&self, ctx: &mut FlowCtx) -> Result<String, AppError> {
         let (system, user) = self.prompt.render(&ctx.vars)?;
         if self.tools.is_empty() {
             return Ok(self.llm.chat(&system, &user)?);
@@ -43,7 +43,7 @@ impl Agent {
                 "tool_calls": calls,
             }));
             for call in &calls {
-                let answer = self.call(call, ctx)?;
+                let answer = self.call(call, ctx).await?;
                 messages.push(json!({
                     "role": "tool",
                     "tool_call_id": call.get("id").cloned().unwrap_or(Value::Null),
@@ -65,7 +65,7 @@ impl Agent {
             .collect()
     }
 
-    fn call(&self, call: &Value, ctx: &mut FlowCtx) -> Result<Value, AppError> {
+    async fn call(&self, call: &Value, ctx: &mut FlowCtx) -> Result<Value, AppError> {
         let function = &call["function"];
         let name = function["name"].as_str().unwrap_or_default();
         let args = function["arguments"]
@@ -73,7 +73,7 @@ impl Agent {
             .and_then(|a| serde_json::from_str(a).ok())
             .unwrap_or_else(|| json!({}));
         match self.tools.iter().find(|t| t.name() == name) {
-            Some(tool) => tool.run(args, ctx),
+            Some(tool) => tool.run(args, ctx).await,
             // why: tell the model instead of failing, so it can correct itself.
             None => Ok(json!({ "error": format!("unknown tool `{name}`") })),
         }
@@ -98,18 +98,18 @@ mod tests {
         FlowCtx::new().with("lang", "vi").with("question", "Who?")
     }
 
-    #[test]
-    fn without_tools_sends_the_rendered_prompt() {
+    #[tokio::test]
+    async fn without_tools_sends_the_rendered_prompt() {
         let llm = Arc::new(FakeChat::new(vec![json!("Lâm")]));
-        let reply = agent(llm.clone(), vec![], 1).run(&mut ctx()).unwrap();
+        let reply = agent(llm.clone(), vec![], 1).run(&mut ctx()).await.unwrap();
         assert_eq!(reply, "Lâm");
         let sent = &llm.calls()[0];
         assert_eq!(sent[0]["content"], "You answer in vi.");
         assert_eq!(sent[1]["content"], "Who?");
     }
 
-    #[test]
-    fn runs_tool_calls_then_returns_the_text_reply() {
+    #[tokio::test]
+    async fn runs_tool_calls_then_returns_the_text_reply() {
         let llm = Arc::new(FakeChat::new(vec![
             FakeChat::tool_call("lookup_term", json!({ "term": "Lin" })),
             json!("Lâm"),
@@ -117,6 +117,7 @@ mod tests {
         let tool = Arc::new(FakeTool::new("lookup_term", json!({ "vi": "Lâm" })));
         let reply = agent(llm.clone(), vec![tool.clone()], 3)
             .run(&mut ctx())
+            .await
             .unwrap();
         assert_eq!(reply, "Lâm");
         assert_eq!(tool.calls(), vec![json!({ "term": "Lin" })]);
@@ -125,35 +126,41 @@ mod tests {
         assert_eq!(second[3]["content"], json!({ "vi": "Lâm" }).to_string());
     }
 
-    #[test]
-    fn sends_tool_schemas_with_their_names() {
+    #[tokio::test]
+    async fn sends_tool_schemas_with_their_names() {
         let llm = Arc::new(FakeChat::new(vec![json!("ok")]));
         let tool = Arc::new(FakeTool::new("lookup_term", json!(null)));
-        agent(llm.clone(), vec![tool], 1).run(&mut ctx()).unwrap();
+        agent(llm.clone(), vec![tool], 1)
+            .run(&mut ctx())
+            .await
+            .unwrap();
         assert_eq!(llm.tools()[0][0]["function"]["name"], "lookup_term");
     }
 
-    #[test]
-    fn an_unknown_tool_is_reported_back_to_the_model() {
+    #[tokio::test]
+    async fn an_unknown_tool_is_reported_back_to_the_model() {
         let llm = Arc::new(FakeChat::new(vec![
             FakeChat::tool_call("nope", json!({})),
             json!("done"),
         ]));
         let tool = Arc::new(FakeTool::new("lookup_term", json!(null)));
-        agent(llm.clone(), vec![tool], 2).run(&mut ctx()).unwrap();
+        agent(llm.clone(), vec![tool], 2)
+            .run(&mut ctx())
+            .await
+            .unwrap();
         assert!(llm.calls()[1][3]["content"]
             .as_str()
             .unwrap()
             .contains("unknown tool"));
     }
 
-    #[test]
-    fn stops_after_max_turns() {
+    #[tokio::test]
+    async fn stops_after_max_turns() {
         let llm = Arc::new(FakeChat::new(vec![
             FakeChat::tool_call("lookup_term", json!({})),
             FakeChat::tool_call("lookup_term", json!({})),
         ]));
         let tool = Arc::new(FakeTool::new("lookup_term", json!(null)));
-        assert!(agent(llm, vec![tool], 2).run(&mut ctx()).is_err());
+        assert!(agent(llm, vec![tool], 2).run(&mut ctx()).await.is_err());
     }
 }

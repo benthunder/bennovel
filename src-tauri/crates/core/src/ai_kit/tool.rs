@@ -1,4 +1,4 @@
-use super::FlowCtx;
+use super::{BoxFuture, FlowCtx};
 use crate::shared::AppError;
 use serde_json::Value;
 
@@ -8,7 +8,11 @@ pub trait Tool: Send + Sync {
     fn name(&self) -> &'static str;
     /// OpenAI function schema without the name: `{ "description", "parameters" }`.
     fn schema(&self) -> Value;
-    fn run(&self, args: Value, ctx: &mut FlowCtx) -> Result<Value, AppError>;
+    fn run<'a>(
+        &'a self,
+        args: Value,
+        ctx: &'a mut FlowCtx,
+    ) -> BoxFuture<'a, Result<Value, AppError>>;
 }
 
 #[cfg(test)]
@@ -17,13 +21,13 @@ mod tests {
     use crate::testing::FakeTool;
     use serde_json::json;
 
-    #[test]
-    fn a_tool_is_usable_as_a_trait_object() {
+    #[tokio::test]
+    async fn a_tool_is_usable_as_a_trait_object() {
         let tool: Box<dyn Tool> = Box::new(FakeTool::new("lookup_term", json!({ "ok": true })));
         let mut ctx = FlowCtx::new();
         assert_eq!(tool.name(), "lookup_term");
         assert_eq!(
-            tool.run(json!({}), &mut ctx).unwrap(),
+            tool.run(json!({}), &mut ctx).await.unwrap(),
             json!({ "ok": true })
         );
     }

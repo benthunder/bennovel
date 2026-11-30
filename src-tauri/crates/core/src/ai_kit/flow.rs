@@ -13,7 +13,7 @@ pub struct Flow {
 }
 
 impl Flow {
-    pub fn run(&self, ctx: &mut FlowCtx) -> Result<(), AppError> {
+    pub async fn run(&self, ctx: &mut FlowCtx) -> Result<(), AppError> {
         let mut at = 0;
         for _ in 0..MAX_HOPS {
             let Some(step) = self.steps.get(at) else {
@@ -21,7 +21,7 @@ impl Flow {
             };
             let before = ctx.vars.clone();
             let start = Instant::now();
-            let result = step.run(ctx);
+            let result = step.run(ctx).await;
             let output = match &result {
                 Ok(_) => changed(&before, &ctx.vars),
                 Err(e) => json!({ "error": e.to_string() }),
@@ -78,14 +78,14 @@ mod tests {
         }))
     }
 
-    #[test]
-    fn runs_steps_in_order_and_traces_each() {
+    #[tokio::test]
+    async fn runs_steps_in_order_and_traces_each() {
         let flow = Flow {
             name: "count",
             steps: vec![counter("a"), counter("b")],
         };
         let mut ctx = FlowCtx::new();
-        flow.run(&mut ctx).unwrap();
+        flow.run(&mut ctx).await.unwrap();
         assert_eq!(ctx.get("n"), Some(&json!(2)));
         let steps: Vec<_> = ctx.trace.iter().map(|t| t.step).collect();
         assert_eq!(steps, vec!["a", "b"]);
@@ -93,8 +93,8 @@ mod tests {
         assert_eq!(ctx.trace[1].output, json!({ "n": 2 }));
     }
 
-    #[test]
-    fn goto_jumps_and_done_stops() {
+    #[tokio::test]
+    async fn goto_jumps_and_done_stops() {
         let flow = Flow {
             name: "loop",
             steps: vec![
@@ -109,13 +109,13 @@ mod tests {
             ],
         };
         let mut ctx = FlowCtx::new();
-        flow.run(&mut ctx).unwrap();
+        flow.run(&mut ctx).await.unwrap();
         assert_eq!(ctx.get("n"), Some(&json!(3)));
         assert!(ctx.trace.iter().all(|t| t.step != "never"));
     }
 
-    #[test]
-    fn a_failing_step_is_traced_with_its_error() {
+    #[tokio::test]
+    async fn a_failing_step_is_traced_with_its_error() {
         let flow = Flow {
             name: "fail",
             steps: vec![Box::new(FnStep::new("boom", |_| {
@@ -123,34 +123,34 @@ mod tests {
             }))],
         };
         let mut ctx = FlowCtx::new();
-        assert!(flow.run(&mut ctx).is_err());
+        assert!(flow.run(&mut ctx).await.is_err());
         assert_eq!(ctx.trace[0].output, json!({ "error": "bad" }));
     }
 
-    #[test]
-    fn goto_to_an_unknown_step_is_an_error() {
+    #[tokio::test]
+    async fn goto_to_an_unknown_step_is_an_error() {
         let flow = Flow {
             name: "lost",
             steps: vec![Box::new(FnStep::new("go", |_| {
                 Ok(StepOutcome::Goto("nowhere"))
             }))],
         };
-        assert!(flow.run(&mut FlowCtx::new()).is_err());
+        assert!(flow.run(&mut FlowCtx::new()).await.is_err());
     }
 
-    #[test]
-    fn an_endless_loop_is_stopped() {
+    #[tokio::test]
+    async fn an_endless_loop_is_stopped() {
         let flow = Flow {
             name: "forever",
             steps: vec![Box::new(FnStep::new("again", |_| {
                 Ok(StepOutcome::Goto("again"))
             }))],
         };
-        assert!(flow.run(&mut FlowCtx::new()).is_err());
+        assert!(flow.run(&mut FlowCtx::new()).await.is_err());
     }
 
-    #[test]
-    fn runs_an_agent_flow_end_to_end() {
+    #[tokio::test]
+    async fn runs_an_agent_flow_end_to_end() {
         let llm = Arc::new(FakeChat::new(vec![
             FakeChat::tool_call("lookup_term", json!({ "term": "Lin" })),
             json!("Lâm đi."),
@@ -174,7 +174,7 @@ mod tests {
             ],
         };
         let mut ctx = FlowCtx::new().with("lang", "vi");
-        flow.run(&mut ctx).unwrap();
+        flow.run(&mut ctx).await.unwrap();
         assert_eq!(ctx.str("translate").unwrap(), "Lâm đi.");
         assert_eq!(ctx.trace.len(), 2);
     }
