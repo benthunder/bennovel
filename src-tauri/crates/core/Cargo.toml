@@ -9,6 +9,7 @@ description = "BenNovel domain: services, ports and the ai_kit engine; no Tauri,
 testing = []
 
 [dependencies]
+aho-corasick = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

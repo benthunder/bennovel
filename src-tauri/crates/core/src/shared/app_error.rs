@@ -21,6 +21,17 @@ impl Serialize for AppError {
     }
 }
 
+/// Back to the AI error for legacy callers: an AI failure as it was, anything else as
+/// its message.
+impl From<AppError> for AiError {
+    fn from(e: AppError) -> Self {
+        match e {
+            AppError::Ai(e) => e,
+            e => AiError::Other(e.to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -38,5 +49,15 @@ mod tests {
     fn ai_errors_keep_their_codes() {
         let e: AppError = AiError::NotSet.into();
         assert_eq!(e.to_string(), "llm-not-set");
+    }
+
+    #[test]
+    fn an_app_error_turns_back_into_its_ai_error() {
+        assert!(matches!(
+            AiError::from(AppError::Ai(AiError::Empty)),
+            AiError::Empty
+        ));
+        let other = AiError::from(AppError::Invalid("x".into()));
+        assert!(matches!(other, AiError::Other(m) if m == "x"));
     }
 }

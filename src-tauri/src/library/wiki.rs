@@ -19,16 +19,22 @@
 //!   language in.
 
 use super::llm::{AiError, Chat};
-pub(crate) use bennovel_core::modules::wiki::entry_kind::kind_of;
-pub use bennovel_core::modules::wiki::entry_kind::KINDS;
+use crate::modules::wiki::learn_service;
+use crate::shared::block_on_library;
+#[cfg(test)]
+use bennovel_core::modules::wiki::entry_kind::kind_of;
 #[cfg(test)]
 use bennovel_core::modules::wiki::name_rules::is_blocked;
-pub(crate) use bennovel_core::modules::wiki::name_rules::{clean_list, kept_aliases, name_piece};
+#[cfg(test)]
+use bennovel_core::modules::wiki::name_rules::name_piece;
+pub(crate) use bennovel_core::modules::wiki::name_rules::{clean_list, kept_aliases};
 use bennovel_core::modules::wiki::noun_rules::{
     chapter_heading, common_noun, heading_paragraph, numbered, proper_aliases, proper_noun,
     raw_alias, title_kind,
 };
-use bennovel_core::modules::wiki::relation_kind::{english_rel, rel_kind_in};
+use bennovel_core::modules::wiki::relation_kind::english_rel;
+#[cfg(test)]
+use bennovel_core::modules::wiki::relation_kind::rel_kind_in;
 pub use bennovel_core::modules::wiki::relation_kind::{rel_type, REL_TYPES, REL_VI_OTHER};
 #[cfg(test)]
 pub use bennovel_core::modules::wiki::BookWiki as Wiki;
@@ -37,23 +43,22 @@ use bennovel_core::modules::wiki::EntryFields;
 #[cfg(test)]
 pub use bennovel_core::modules::wiki::WikiEntryInput as EntryInput;
 pub use bennovel_core::modules::wiki::WIKI_LANG;
-use bennovel_core::modules::wiki::{names_in_vi, AiAnswer, AiEntry, AiRelation};
+use bennovel_core::modules::wiki::{names_in_vi, AiAnswer};
+#[cfg(test)]
+use bennovel_core::modules::wiki::{AiEntry, AiRelation};
 pub use bennovel_core::modules::wiki::{
     WikiEntry as Entry, WikiMeta as Meta, WikiRelation as Relation,
 };
-use bennovel_core::shared::{head, parse_object};
+use bennovel_core::shared::head;
+#[cfg(test)]
+use bennovel_core::shared::parse_object;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
 
-/// Tool-call rounds allowed for one chapter.
-const MAX_ROUNDS: usize = 12;
-/// Entries put in a translation prompt at most.
-const CONTEXT_ENTRIES: usize = 40;
-/// Text of a chapter the AI reads to learn from it, in characters.
-const ORIGINAL_CHARS: usize = 12_000;
-const TRANSLATED_CHARS: usize = 6_000;
 const ENTRY_COLS: &str =
     "e.uid, e.kind, e.name, e.names, e.aliases, e.summaries, e.first_chapter, e.source, e.updated_at, e.rank,
      (select c.display_number from chapters c where c.novel_id = e.novel_id and c.number = e.first_chapter),
@@ -174,16 +179,11 @@ fn entry_line(e: &Entry, shown: &str, vi: bool) -> String {
     s
 }
 
-/// What each kind code means, for the JSON and tool parts of a Vietnamese prompt.
-const KINDS_VI: &str = "character (nhân vật), place (địa danh), faction (thế lực, tông môn, gia tộc), item (vật phẩm), level (cảnh giới, cấp bậc), skill (công pháp, chiêu thức), term (thuật ngữ), other (khác)";
-
-/// What each relation code means, for a Vietnamese prompt.
-const RELS_VI: &str = "master_of (là sư phụ của), disciple_of (là đệ tử của), parent_of (là cha mẹ của), child_of (là con của), sibling_of (là anh chị em của), spouse_of (là vợ / chồng của), lover_of (là người yêu của), friend_of (là bạn của), enemy_of (là kẻ thù của), member_of (là thành viên của), leader_of (đứng đầu), located_in (nằm trong, cho địa danh hay thế lực nằm trong nơi lớn hơn), owns (sở hữu), has_level (cảnh giới / cấp bậc hiện tại của nhân vật), has_skill (công pháp, chiêu thức nhân vật biết), equivalent_to (cảnh giới tương đương với cảnh giới ở thang cấp bậc khác)";
-
 fn to_json<T: Serialize>(v: &T, empty: &str) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| empty.into())
 }
 
+#[cfg(test)]
 fn new_uid(conn: &Connection) -> rusqlite::Result<String> {
     conn.query_row("select lower(hex(randomblob(16)))", [], |r| r.get(0))
 }
@@ -360,6 +360,7 @@ fn write_entry(conn: &Connection, id: i64, f: &Fields) -> rusqlite::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn insert_entry(
     conn: &Connection,
     novel_id: i64,
@@ -661,6 +662,7 @@ pub fn drop_common_all(conn: &Connection) -> rusqlite::Result<usize> {
     Ok(changed)
 }
 
+#[cfg(test)]
 /// Adds (or, from the user, brings back) a relation; returns its uid, or None when the
 /// user removed it before and the AI asks again. `kind` is a relation type, or free
 /// words written in `lang`.
@@ -963,6 +965,7 @@ pub fn tidy_all(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 /// Whether `name` is a chapter's title in the book: a paragraph of its own right after
 /// a heading paragraph ("Chapter 350", then "Those Who Leave Must Return").
 fn chapter_title(conn: &Connection, novel_id: i64, name: &str) -> rusqlite::Result<bool> {
@@ -1008,6 +1011,7 @@ fn vietnamese_book(conn: &Connection, novel_id: i64) -> bool {
     book_lang(conn, novel_id).map(|l| l == "vi").unwrap_or(true)
 }
 
+#[cfg(test)]
 /// The live entry an AI item stands for when its own name is new: one that has any of
 /// its aliases as name or alias ("bé áo xanh" listed with the name of a known girl).
 /// Only the source side decides (source and lang_source, `find`): a translated name
@@ -1035,6 +1039,7 @@ fn find_same(
     Ok(None)
 }
 
+#[cfg(test)]
 /// Adds what the AI found about an entry: a new entry, or the new facts of a known one.
 /// The user's own entries only gain aliases and missing names; a removed one is left
 /// alone. Returns the entry's uid when there is one to relate. A description written
@@ -1065,6 +1070,7 @@ fn upsert_ai(
     Ok(uid)
 }
 
+#[cfg(test)]
 fn upsert_ai_entry(
     conn: &Connection,
     novel_id: i64,
@@ -1196,6 +1202,7 @@ fn upsert_ai_entry(
     }
 }
 
+#[cfg(test)]
 fn relate_ai(
     conn: &Connection,
     novel_id: i64,
@@ -1253,27 +1260,6 @@ pub fn search(
         .query_map(params![novel_id, q, limit as i64], entry_row)?
         .collect::<rusqlite::Result<_>>()?;
     Ok(out)
-}
-
-/// Entries named in `text` (by name or alias), the most mentioned first.
-fn mentioned(conn: &Connection, novel_id: i64, text: &str) -> rusqlite::Result<Vec<Entry>> {
-    let all = entries(conn, novel_id)?;
-    let names: Vec<Vec<&str>> = all
-        .iter()
-        .map(|e| {
-            std::iter::once(e.name.as_str())
-                .chain(e.aliases.iter().map(String::as_str))
-                .collect()
-        })
-        .collect();
-    let hits = super::names::Finder::new(&names).hits(text);
-    let mut found: Vec<(usize, Entry)> = hits
-        .into_iter()
-        .zip(all)
-        .filter(|(hits, _)| *hits > 0)
-        .collect();
-    found.sort_by_key(|(hits, _)| std::cmp::Reverse(*hits));
-    Ok(found.into_iter().map(|(_, e)| e).collect())
 }
 
 /* ---------- The vector table of proper nouns ---------- */
@@ -1477,8 +1463,9 @@ pub fn names_in(
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let finder =
-        super::names::Finder::new(&all.iter().map(|n| vec![n.raw.as_str()]).collect::<Vec<_>>());
+    let finder = bennovel_core::shared::Finder::new(
+        &all.iter().map(|n| vec![n.raw.as_str()]).collect::<Vec<_>>(),
+    );
     let mut found: Vec<(usize, Name)> = finder
         .hits(text)
         .into_iter()
@@ -1928,7 +1915,7 @@ impl Recall {
         if self.items.is_empty() {
             return String::new();
         }
-        let finder = super::names::Finder::new(
+        let finder = bennovel_core::shared::Finder::new(
             &self
                 .items
                 .iter()
@@ -1976,179 +1963,10 @@ impl Recall {
 
 /* ---------- Learning from a chapter ---------- */
 
-/// What `Meta` holds, for the JSON part of a prompt (`full`: with the profile and the
-/// skill's grade, for learning a chapter on its own; a translation's part gets the
-/// short one so the translation keeps the model's attention).
-fn meta_doc(vi: bool, full: bool) -> &'static str {
-    match (vi, full) {
-        (true, true) => META_VI,
-        (false, true) => META_EN,
-        (true, false) => META_VI_PART,
-        (false, false) => META_EN_PART,
-    }
-}
-const META_VI_PART: &str = "{\"system\": tên thang cấp bậc (chỉ cho level, ví dụ hệ tu luyện), \"level\": cảnh giới hiện tại (chỉ cho character), \"stage\": bậc nhỏ trong cảnh giới (sơ kỳ 1, trung kỳ 2, hậu kỳ 3, đại viên mãn 4), \"stage_name\": tên bậc nhỏ}, bỏ trống khi không rõ";
-const META_EN_PART: &str = "{\"system\": the ladder's name (level only, e.g. the cultivation system), \"level\": current level (character only), \"stage\": step inside the level (early 1, middle 2, late 3, peak 4), \"stage_name\": that step's name}, left out when unknown";
-const META_VI: &str = "{\"system\": tên thang cấp bậc (chỉ cho level, ví dụ hệ tu luyện), \"level\": cảnh giới hiện tại (chỉ cho character), \"stage\": bậc nhỏ trong cảnh giới (sơ kỳ 1, trung kỳ 2, hậu kỳ 3, đại viên mãn 4), \"stage_name\": tên bậc nhỏ, \"personality\": tính cách (chỉ cho character), \"age\": tuổi tác (chỉ cho character, ví dụ 15 tuổi, thiếu niên), \"origin\": xuất thân (chỉ cho character: gia tộc, quê quán, thân phận), \"abilities\": kỹ năng, sở trường (chỉ cho character), \"grade\": đẳng cấp của công pháp như truyện xếp hạng (chỉ cho skill, ví dụ Thiên giai, Huyền cấp thượng phẩm), \"difficulty\": độ khó tu luyện hay sử dụng (chỉ cho skill)}, mỗi mục hồ sơ một hai câu tiếng Việt, gồm cả điều đã biết trước đó; bỏ trống khi không rõ";
-const META_EN: &str = "{\"system\": the ladder's name (level only, e.g. the cultivation system), \"level\": current level (character only), \"stage\": step inside the level (early 1, middle 2, late 3, peak 4), \"stage_name\": that step's name, \"personality\": personality (character only), \"age\": age (character only, e.g. 15, a teenager), \"origin\": background (character only: family, home, standing), \"abilities\": skills and strengths (character only), \"grade\": the technique's grade as the story ranks them (skill only), \"difficulty\": how hard it is to learn or use (skill only)}, each profile field one or two sentences, earlier facts included; left out when unknown";
-
-fn meta_schema(vi: bool, full: bool) -> Value {
-    let t = |v: &str, e: &str| if vi { v.to_string() } else { e.to_string() };
-    let mut schema = json!({
-        "type": "object",
-        "description": t("Chỉ cho level và character; bỏ trống khi không rõ.", "Only for a level or a character; left out when unknown."),
-        "properties": {
-            "system": { "type": "string", "description": t("Level: tên thang cấp bậc mà cảnh giới thuộc về (một truyện có thể có nhiều thang).", "Level: the ladder it belongs to (a story can have several).") },
-            "level": { "type": "string", "description": t("Character: tên cảnh giới hiện tại, đúng như văn bản gốc viết.", "Character: its current level, as the original writes it.") },
-            "stage": { "type": "integer", "description": t("Bậc nhỏ trong cảnh giới: sơ kỳ 1, trung kỳ 2, hậu kỳ 3, đại viên mãn 4.", "Step inside the level: early 1, middle 2, late 3, peak 4.") },
-            "stage_name": { "type": "string", "description": t("Tên bậc nhỏ như văn bản viết.", "That step's name as the text writes it.") },
-            "personality": { "type": "string", "description": t("Character: tính cách, một hai câu tiếng Việt.", "Character: its personality, one or two sentences.") },
-            "age": { "type": "string", "description": t("Character: tuổi tác, ngắn gọn (15 tuổi, thiếu niên, lão giả trăm tuổi).", "Character: its age, short (15, a teenager, a hundred-year-old elder).") },
-            "origin": { "type": "string", "description": t("Character: xuất thân (gia tộc, quê quán, thân phận), một hai câu tiếng Việt.", "Character: its background (family, home, standing), one or two sentences.") },
-            "abilities": { "type": "string", "description": t("Character: kỹ năng, sở trường, năng lực đặc biệt, một hai câu tiếng Việt; công pháp có tên thì ghi thêm thành mục skill và quan hệ has_skill.", "Character: its skills, strengths and special powers, one or two sentences; a named technique is also its own skill entry with a has_skill relation.") },
-            "grade": { "type": "string", "description": t("Skill: đẳng cấp của công pháp như truyện xếp hạng (Thiên giai, Địa giai, Huyền cấp thượng phẩm…), ngắn gọn.", "Skill: its grade as the story ranks techniques, short.") },
-            "difficulty": { "type": "string", "description": t("Skill: độ khó tu luyện hay sử dụng, điều kiện, cái giá phải trả; một câu tiếng Việt.", "Skill: how hard it is to learn or use, what it needs or costs; one sentence.") }
-        }
-    });
-    if !full {
-        let props = schema["properties"].as_object_mut().expect("properties");
-        for k in [
-            "personality",
-            "age",
-            "origin",
-            "abilities",
-            "grade",
-            "difficulty",
-        ] {
-            props.remove(k);
-        }
-    }
-    schema
-}
-
-/// What the `noun` field of an entry asks: whether its name is a proper noun. Only a
-/// proper noun is kept; the field makes the AI decide before it writes one.
-const NOUN_VI: &str = "proper nếu tên là danh từ riêng (tên riêng của một người, nơi, thế lực, vật, cảnh giới, công pháp cụ thể); common nếu là danh từ chung, đại từ hay cách gọi (đường, núi, kiếm, tên này, hắn, sư phụ, ông lão). Chỉ ghi mục proper; mục common sẽ bị bỏ.";
-const NOUN_EN: &str = "proper when the name is a proper noun (the own name of one specific person, place, faction, item, level or technique); common for a common noun, pronoun or way of calling someone (road, mountain, sword, this guy, he, master, the old man). Only record proper ones; a common one is dropped.";
-const ALIASES_VI: &str = "Tên riêng khác của cùng người hay vật này trong văn bản gốc (tên tự, biệt hiệu, danh hiệu riêng), viết hoa như tên riêng. Không ghi đại từ, danh từ chung hay cách gọi chung (tên này, hắn, nàng, sư phụ, ông lão, đường).";
-const ALIASES_EN: &str = "Other proper names the original uses for this same one (courtesy names, nicknames, titles of its own), capitalised as names. Never a pronoun, a common noun or a generic way of calling someone (this guy, he, she, master, the old man, the road).";
-
-/// The tools a translation or rewrite request offers: `process_content` for the text,
-/// `process_wiki` for the facts of the part (the shape `extract_prompt` asks for as JSON,
-/// read the same way) and `lookup_wiki` to look up a name the prompt does not list.
-pub fn part_tools(lang: &str) -> Value {
-    let vi = lang == "vi";
-    let l = super::translate::lang_name(lang);
-    let t = |v: &str, e: String| if vi { v.to_string() } else { e };
-    let s = |d: String| json!({ "type": "string", "description": d });
-    let entry = json!({
-        "type": "object",
-        "properties": {
-            "name": s(t("Tên đúng như văn bản gốc viết.", "The name exactly as the original writes it.".into())),
-            "noun": { "type": "string", "enum": ["proper", "common"], "description": t(NOUN_VI, NOUN_EN.into()) },
-            "kind": { "type": "string", "enum": KINDS },
-            "translated": s(t("Tên dùng trong bản tiếng Việt, viết hoa như tên riêng.", format!("The name as the {l} text writes it, capitalised as a name."))),
-            "aliases": { "type": "array", "items": { "type": "string" }, "description": t(ALIASES_VI, ALIASES_EN.into()) },
-            "summary": s(t("Tối đa ba câu tiếng Việt.", format!("At most three sentences in {l}."))),
-            "rank": { "type": "integer", "description": t("Chỉ cho level: thứ bậc trong thang, 1 là thấp nhất.", "Level only: its place in its ladder, 1 for the lowest.".into()) },
-            "meta": meta_schema(vi, false)
-        },
-        "required": ["name", "noun", "kind"]
-    });
-    let relation = json!({
-        "type": "object",
-        "properties": {
-            "from": s(t("Tên gốc.", "Original name.".into())),
-            "to": s(t("Tên gốc.", "Original name.".into())),
-            "relation": s(if vi { format!("Một trong {RELS_VI}; không loại nào hợp thì vài chữ tiếng Việt.") } else { format!("One of {}; else a few words in {l}.", REL_TYPES.join(", ")) }),
-            "note": s(t("Hoàn cảnh, một câu tiếng Việt.", format!("The circumstances, one sentence in {l}.")))
-        },
-        "required": ["from", "to", "relation"]
-    });
-    let person = json!({
-        "type": "object",
-        "properties": {
-            "name": s(t("Tên gốc của nhân vật.", "Original name of the character.".into())),
-            "gender": { "type": "string", "enum": ["male", "female", "unknown"] },
-            "age": { "type": "string", "enum": ["child", "teen", "young adult", "adult", "middle-aged", "elder"] }
-        },
-        "required": ["name"]
-    });
-    let address = json!({
-        "type": "object",
-        "properties": {
-            "from": s(t("Tên gốc người nói.", "Original name of the speaker.".into())),
-            "to": s(t("Tên gốc người nghe.", "Original name of the one spoken to.".into())),
-            "self_raw": s(t("Người nói tự xưng thế nào trong văn bản gốc.", "How the speaker calls themself in the original.".into())),
-            "calls_raw": s(t("Người nói gọi người nghe thế nào trong văn bản gốc.", "How the speaker calls the other in the original.".into())),
-            "self": s(t("Tự xưng trong bản tiếng Việt.", format!("The same in the {l} text."))),
-            "calls": s(t("Cách gọi trong bản tiếng Việt.", format!("The same in the {l} text."))),
-            "tone": { "type": "string", "enum": ["respectful", "familiar", "intimate", "cold", "hostile", "playful"] }
-        },
-        "required": ["from", "to"]
-    });
-    json!([
-        {
-            "type": "function",
-            "function": {
-                "name": PART_TEXT,
-                "description": t("Nộp văn bản đã viết: mỗi đoạn vào là đúng một phần tử của paragraphs, cùng thứ tự.", "Hand in the written text: one item of paragraphs per paragraph given, in the same order.".into()),
-                "parameters": {
-                    "type": "object",
-                    "properties": { "paragraphs": { "type": "array", "items": { "type": "string" } } },
-                    "required": ["paragraphs"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": PART_FACTS,
-                "description": t("Ghi các danh từ riêng, quan hệ, nhân vật và cách xưng hô của đoạn này. Không ghi danh từ chung.", "Record the proper nouns, relationships, characters and forms of address of this part. No common nouns.".into()),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "entries": { "type": "array", "items": entry },
-                        "relations": { "type": "array", "items": relation },
-                        "people": { "type": "array", "items": person },
-                        "address": { "type": "array", "items": address }
-                    }
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": PART_LOOKUP,
-                "description": t("Tra một tên, biệt danh hay cảnh giới trong wiki của truyện khi nó không có trong danh sách tên riêng.", "Look up a name, nickname or level in the book's wiki when the names list does not have it.".into()),
-                "parameters": {
-                    "type": "object",
-                    "properties": { "name": { "type": "string" } },
-                    "required": ["name"]
-                }
-            }
-        }
-    ])
-}
-
-pub const PART_TEXT: &str = "process_content";
-pub const PART_FACTS: &str = "process_wiki";
-pub const PART_LOOKUP: &str = "lookup_wiki";
-
-/// What a translation or rewrite prompt adds when the request offers `part_tools`:
-/// the wiki's rules and how to answer through the tools.
-pub fn tool_prompt(lang: &str, genre: &str) -> String {
-    if lang == "vi" {
-        return format!(
-            "\n\nCÁCH TRẢ LỜI: chỉ trả lời bằng tool. Nộp văn bản đã viết qua {PART_TEXT}: mỗi đoạn vào là đúng một phần tử của paragraphs, cùng thứ tự, không thêm gì khác. Cùng lúc đó ghi dữ kiện của đoạn qua {PART_FACTS} (không có gì đáng ghi thì bỏ qua). Nếu đoạn có một tên không nằm trong danh sách tên riêng mà bạn cần biết là ai để viết đúng, gọi {PART_LOOKUP} trước rồi mới nộp. Không bao giờ trả lời bằng lời, không hỏi lại, không xin văn bản khác: luôn nộp kết quả qua {PART_TEXT}.\n\nGHI WIKI. {}",
-            learn_rules(lang, genre, false)
-        );
-    }
-    format!(
-        "\n\nHOW TO ANSWER: answer only through the tools. Hand in the text through {PART_TEXT}: one item of paragraphs per paragraph given, in the same order, nothing else. At the same time record the part's facts through {PART_FACTS} (skip it when there is nothing worth keeping). When the part has a name the names list does not have and you need to know who it is to write it right, call {PART_LOOKUP} first, then hand in. Never answer in words, never ask anything back, never ask for another text: always hand in the result through {PART_TEXT}.\n\nKEEP THE WIKI. {}",
-        learn_rules(lang, genre, false)
-    )
-}
+pub use bennovel_core::modules::wiki::flows::learn_prompts::{
+    json_shape, learn_rules, part_tools, tool_prompt, PART_FACTS, PART_LOOKUP, PART_TEXT,
+};
+use bennovel_core::modules::wiki::CONTEXT_ENTRIES;
 
 /// The answer to `lookup_wiki`: the entries the wiki has under that name (by name, alias
 /// or translation; else the nearest name in the vector table), with their relations.
@@ -2217,139 +2035,6 @@ pub fn lookup(
     Ok(json!(out))
 }
 
-fn tools(lang: &str) -> Value {
-    let vi = lang == "vi";
-    let lang = super::translate::lang_name(lang);
-    let t = |v: &str, e: String| if vi { v.to_string() } else { e };
-    json!([
-        {
-            "type": "function",
-            "function": {
-                "name": "wiki_search",
-                "description": t("Tìm mục trong wiki của truyện theo tên, tên gọi khác hoặc mô tả.", "Find entries of this novel's wiki by name, alias or description.".to_string()),
-                "parameters": {
-                    "type": "object",
-                    "properties": { "query": { "type": "string" } },
-                    "required": ["query"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "wiki_upsert",
-                "description": t("Thêm một mục, hoặc bổ sung thông tin cho mục đã có (khớp theo tên gốc hoặc tên gọi khác).", "Add an entry, or add new facts to an existing one (matched by its original name or an alias).".to_string()),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string", "description": t("Tên đúng như văn bản gốc viết.", "The name exactly as written in the original text.".to_string()) },
-                        "noun": { "type": "string", "enum": ["proper", "common"], "description": t(NOUN_VI, NOUN_EN.to_string()) },
-                        "kind": { "type": "string", "enum": KINDS },
-                        "translated": { "type": "string", "description": t("Tên dùng trong bản tiếng Việt.", format!("The name as used in the {lang} translation.")) },
-                        "aliases": { "type": "array", "items": { "type": "string" }, "description": t(ALIASES_VI, ALIASES_EN.to_string()) },
-                        "summary": { "type": "string", "description": t("Bằng tiếng Việt, tối đa ba câu: người hay vật này là gì, theo những gì đã biết. Viết lại cả tóm tắt, gồm cả thông tin cũ.", format!("In {lang}, at most three sentences: who or what it is, as known so far. Write the whole summary, old facts included.")) },
-                        "rank": { "type": "integer", "description": t("Chỉ cho loại level: thứ bậc trong thang cảnh giới hay cấp bậc, 1 là thấp nhất.", "Only for kind level: its place in its ladder of ranks or cultivation realms, 1 for the lowest.".to_string()) },
-                        "meta": meta_schema(vi, true)
-                    },
-                    "required": ["name", "noun", "kind"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "wiki_relate",
-                "description": t("Ghi quan hệ giữa hai mục, theo tên gốc.", "Record a relationship between two entries, by their original names.".to_string()),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "from": { "type": "string" },
-                        "to": { "type": "string" },
-                        "relation": { "type": "string", "description": if vi { format!("`from` là gì của `to`: một trong {RELS_VI}. Chỉ khi không loại nào hợp, viết vài chữ tiếng Việt.") } else { format!("What `from` is to `to`: one of {} (located_in for a place or faction inside a bigger place, has_level for a character's current rank or realm, has_skill for a technique or ability a character knows, equivalent_to for a level matching a level of another ladder). Only when none fits, a few words in {lang}.", REL_TYPES.join(", ")) } },
-                        "note": { "type": "string", "description": t("Bằng tiếng Việt, một câu: hoàn cảnh (vì sao có quan hệ này, hai bên gọi nhau thế nào).", format!("In {lang}: the circumstances (how it came about, what one calls the other), one sentence.")) }
-                    },
-                    "required": ["from", "to", "relation"]
-                }
-            }
-        }
-    ])
-}
-
-/// The rules for keeping the wiki. `full` (learning a chapter on its own) also asks
-/// for the characters' profiles, the skills' grades, matching levels and a faction's
-/// leaders; a translation's part does without them, so the translation keeps the
-/// model's attention.
-const VI_PROFILE: &str = " và hồ sơ vào meta: personality (tính cách), age (tuổi tác), origin (xuất thân), abilities (kỹ năng, sở trường), mỗi mục một hai câu, viết lại cả điều đã biết; summary chỉ là một hai câu giới thiệu nhân vật là ai, không lặp lại hồ sơ. Với công pháp, chiêu thức (skill): summary mô tả nó ra sao, làm được gì; ghi đẳng cấp vào meta.grade và độ khó vào meta.difficulty. Với cảnh giới: khi truyện cho biết một cảnh giới tương đương với cảnh giới ở thang cấp bậc khác (ví dụ tu tiên và luyện thể), ghi quan hệ equivalent_to giữa hai cảnh giới đó. Với thế lực: ghi leader_of từ mỗi người đứng đầu đến thế lực, kể cả người tiền nhiệm và người kế nhiệm khi truyện tiết lộ hay đổi người; note ghi người đó là đời thứ mấy (nếu truyện cho biết) và nắm quyền khi nào.";
-const EN_PROFILE: &str = " and its profile in meta: personality, age, origin (background), abilities (skills and strengths), one or two sentences each, earlier facts included; its summary then only says in a sentence or two who it is, without repeating the profile. For a skill, the summary says what it is and does; put its grade in meta.grade and how hard it is in meta.difficulty. For levels, when the story says a level of one ladder matches a level of another, record equivalent_to between them. For a faction, record leader_of from each of its leaders, predecessors and successors included when the story reveals or changes them; the note says which leader in line they are (when the story says) and when they led.";
-
-fn learn_rules(lang: &str, genre: &str, full: bool) -> String {
-    if lang == "vi" {
-        let names = if genre == "nonfiction" {
-            " Đây là sách tài liệu thực tế: tên dịch luôn là tên gốc tiếng Anh, không dịch."
-        } else {
-            ""
-        };
-        let profile = if full { VI_PROFILE } else { "." };
-        return format!(
-            "Bạn ghi wiki cho một truyện đang được chuyển sang tiếng Việt. Từ văn bản dưới đây, chỉ ghi các danh từ riêng có vai trò trong truyện: tên riêng của nhân vật, địa danh, thế lực hay tông môn, vật phẩm, cảnh giới hay cấp bậc (kèm số bậc, tên thang cấp bậc và bậc nhỏ trong meta) và công pháp hay chiêu thức có tên. Không ghi danh từ chung hay từ mô tả, dù quan trọng với cảnh truyện: một nơi hay một vật chỉ được ghi khi nó có tên riêng. Tên riêng thường viết hoa; cụm không viết hoa hoặc chỉ là mô tả (người, đồ vật, nơi chốn chung chung) thì không phải tên riêng. Một từ viết hoa chỉ vì đứng đầu câu, hay một danh xưng chung (sư phụ, trưởng lão, ông lão, thiếu niên) thì không phải tên riêng; tên dịch (translated) phải là tên riêng viết hoa từng chữ, không phải từ mô tả. Ghi mỗi tên trọn vẹn, đúng như văn bản gốc viết, không cắt một phần của từ hay tên dài hơn. Danh từ chung, đại từ hay cách gọi (đường, núi, kiếm, tên này, người kia, hắn, nàng, sư phụ, ông lão) không bao giờ được ghi: không thành mục, không thành tên dịch, không thành tên gọi khác. Với mỗi mục, ghi noun là proper khi chắc chắn đó là danh từ riêng, ngược lại là common. Biệt danh hay danh hiệu riêng (viết hoa như tên riêng) của một nhân vật hay nơi đã có tên thì không phải mục mới: ghi vào tên gọi khác (aliases) của mục đó. Với nhân vật, ghi cảnh giới hiện tại vào meta (level, stage){profile} Ghi các quan hệ: giữa nhân vật với nhau, với thế lực, cảnh giới hiện tại, công pháp nhân vật biết, nơi nào nằm trong nơi nào; mỗi quan hệ kèm ghi chú bằng tiếng Việt về hoàn cảnh (vì sao có quan hệ đó, hai bên gọi nhau thế nào). Viết mọi tên dịch, tóm tắt, quan hệ tự do và ghi chú chỉ bằng tiếng Việt, không trộn ngôn ngữ: tên dịch (translated) của người, phái, nơi chốn trong truyện Hàn, Trung, Nhật luôn là âm Hán Việt, kể cả khi bản gốc là tiếng Anh đã phiên âm Latin (Seol-Hwi → Tuyết Huy, Ah Ryeong → A Linh, Hye Un → Huệ Vân), không bao giờ giữ phiên âm Latin; trong tóm tắt và ghi chú cũng gọi các mục bằng tên tiếng Việt đó; quan hệ là một mã trong danh sách hoặc vài chữ tiếng Việt, không bao giờ là chữ tiếng Anh. Ghi hết những gì văn bản cho biết về một mục, kể cả tình tiết về sau (không cần tránh tiết lộ nội dung), và liên kết nó với các mục liên quan; không đoán.{names}"
-        );
-    }
-    let l = super::translate::lang_name(lang);
-    let names = if genre == "nonfiction" {
-        " This book is non-fiction: the translated name is always the original English name, never translated.".to_string()
-    } else {
-        String::new()
-    };
-    let profile = if full { EN_PROFILE } else { "." };
-    format!(
-        "You keep the wiki of a novel being translated into {l}. From the chapter below, record only proper nouns that matter to the story: the names of specific characters, places, factions or sects, items, levels (ranks, cultivation realms, each with its rank number, its ladder and stage in meta) and skills (named techniques, martial arts, spells). Never record a common noun or a generic word, however important to the scene (mountain, river, sword, city, sect, spirit energy, núi, sông, kiếm, thành, linh khí, tông môn): a place or thing is kept only under its own name. A word capitalised only because it opens a sentence, or a generic title (master, elder, the old man, the boy), is not a name; the translated name must be a capitalised name, never a description. Write each name whole and exactly as the original text writes it, never a piece of a longer word or name (not a surname cut out of another word). A common noun, pronoun or generic way of calling someone (road, mountain, sword, this guy, he, she, master, the old man, đường, tên này, hắn) is never recorded: not as an entry, not as a translated name, not as an alias. For each entry, set noun to proper only when it surely is a proper noun, else common. A nickname or title of its own (capitalised as a name) for a character or place already named is not a new entry: put it in that entry's aliases. For a character, put its current level in meta (level, stage){profile} Record the relationships: between characters, with factions, a character's current level, the skills a character has, which place lies in which (the map), each with a note in {l} on the circumstances (how it came about, what one calls the other). Write every translated name, summary, free relation and note in {l} only, never mixing languages. In Vietnamese, the translated name of a person, sect or place of a Korean, Chinese or Japanese story is always its Sino-Vietnamese (Hán-Việt) reading, also when the original is an English translation that romanizes it (Seol-Hwi → Tuyết Huy, Ah Ryeong → A Linh, Hye Un → Huệ Vân), never the Latin romanization; summaries and notes call entries by those names; a relation is one of the codes or a few {l} words, never English words. Record all the chapter shows about an entry, later events included (spoilers are fine), and link it to the others it involves; do not guess.{names}"
-    )
-}
-
-fn learn_prompt(lang: &str, genre: &str) -> String {
-    if lang == "vi" {
-        return format!(
-            "{} Dùng các công cụ: wiki_search để xem wiki đã biết gì (tìm cả biệt danh trước khi thêm mục mới), wiki_upsert để thêm hoặc cập nhật một mục, wiki_relate để ghi quan hệ (thêm cả hai mục trước). Khi wiki đã cập nhật xong, trả lời DONE.",
-            learn_rules(lang, genre, true)
-        );
-    }
-    format!(
-        "{} Use the tools: wiki_search to check what is known (search a nickname too before adding it as new), wiki_upsert to add or update an entry, wiki_relate for relationships (add both entries first). When the wiki is up to date, reply with DONE.",
-        learn_rules(lang, genre, true)
-    )
-}
-
-/// The JSON object the AI answers with when it does not use the tools.
-fn json_shape(lang: &str, full: bool) -> String {
-    let meta = meta_doc(lang == "vi", full);
-    if lang == "vi" {
-        return format!(
-            "{{\"entries\": [{{\"name\": tên gốc, \"noun\": \"proper\" (danh từ riêng) hoặc \"common\" (danh từ chung, sẽ bị bỏ), \"kind\": một trong {KINDS_VI}, \"translated\": tên riêng trong bản tiếng Việt, \"aliases\": [tên riêng khác, biệt hiệu của mục này; không ghi đại từ hay cách gọi chung], \"summary\": tối đa ba câu tiếng Việt, \"rank\": số bậc, chỉ cho level, \"meta\": {meta}}}], \"relations\": [{{\"from\": tên gốc, \"to\": tên gốc, \"relation\": một trong {RELS_VI} (nếu không có loại nào hợp thì vài chữ tiếng Việt), \"note\": hoàn cảnh, bằng tiếng Việt}}]}}"
-        );
-    }
-    format!(
-        "{{\"entries\": [{{\"name\": original name, \"noun\": \"proper\" (a proper noun) or \"common\" (a common noun, dropped), \"kind\": one of {}, \"translated\": the name in the translation, \"aliases\": [other proper names and nicknames of it; never a pronoun or generic way of calling it], \"summary\": at most three sentences in {l}, \"rank\": number for a level only, \"meta\": {meta}}}], \"relations\": [{{\"from\": original name, \"to\": original name, \"relation\": one of {} (else a few words in {l}), \"note\": the circumstances in {l}}}]}}",
-        KINDS.join(", "),
-        REL_TYPES.join(", "),
-        l = super::translate::lang_name(lang),
-    )
-}
-
-fn json_prompt(lang: &str, genre: &str) -> String {
-    if lang == "vi" {
-        return format!(
-            "{} Chỉ trả về đúng một đối tượng JSON, không gì khác (giữ nguyên tên khóa và mã tiếng Anh): {}",
-            learn_rules(lang, genre, true),
-            json_shape(lang, true)
-        );
-    }
-    format!(
-        "{} Reply with only one JSON object and nothing else: {}",
-        learn_rules(lang, genre, true),
-        json_shape(lang, true)
-    )
-}
-
 /// What a translation prompt adds so the same request also feeds the wiki: after the
 /// translated text, `mark` on its own line and the facts of that part as JSON.
 pub fn extract_prompt(lang: &str, mark: &str, genre: &str) -> String {
@@ -2367,222 +2052,6 @@ pub fn extract_prompt(lang: &str, mark: &str, genre: &str) -> String {
         json_shape(lang, false),
         super::cast::shape(lang)
     )
-}
-
-/// The user message: what the wiki knows of the chapter, then its text.
-fn learn_input(
-    conn: &Connection,
-    novel_id: i64,
-    lang: &str,
-    original: &str,
-    translated: &str,
-) -> rusqlite::Result<String> {
-    let known = mentioned(conn, novel_id, original)?;
-    let mut s = String::new();
-    if !known.is_empty() {
-        s.push_str(if lang == "vi" {
-            "Wiki đã có:\n"
-        } else {
-            "Already in the wiki:\n"
-        });
-        for e in known.iter().take(CONTEXT_ENTRIES) {
-            s.push_str(&format!(
-                "- {} ({}){}: {}\n",
-                e.name,
-                e.kind,
-                e.names
-                    .get(lang)
-                    .map(|n| format!(" → {n}"))
-                    .unwrap_or_default(),
-                head(e.summary_in(lang), 160)
-            ));
-        }
-        s.push('\n');
-    }
-    let vi = lang == "vi";
-    s.push_str(if vi {
-        "Chương gốc:\n"
-    } else {
-        "Original chapter:\n"
-    });
-    s.push_str(&head(original, ORIGINAL_CHARS));
-    if !translated.is_empty() {
-        s.push_str(if vi {
-            "\n\nBản tiếng Việt:\n"
-        } else {
-            "\n\nIts translation:\n"
-        });
-        s.push_str(&head(translated, TRANSLATED_CHARS));
-    }
-    Ok(s)
-}
-
-/// Whether the API or model does not take tools, so the JSON way is used instead.
-pub(crate) fn tools_refused(e: &AiError) -> bool {
-    match e {
-        AiError::Http(400 | 404 | 405 | 422 | 501, _) => true,
-        AiError::Other(m) => m == "tools-unsupported",
-        _ => false,
-    }
-}
-
-/// Runs one tool call and returns its answer for the model.
-#[allow(clippy::too_many_arguments)]
-fn run_tool(
-    conn: &Connection,
-    novel_id: i64,
-    lang: &str,
-    chapter: Option<i64>,
-    name: &str,
-    args: &str,
-    changes: &mut usize,
-) -> rusqlite::Result<Value> {
-    let args: Value = serde_json::from_str(args).unwrap_or(Value::Null);
-    Ok(match name {
-        "wiki_search" => {
-            let q = args
-                .get("query")
-                .and_then(|q| q.as_str())
-                .unwrap_or_default();
-            match search(conn, novel_id, q, 8) {
-                Ok(found) => json!(found
-                    .iter()
-                    .map(|e| json!({
-                        "name": e.name, "kind": e.kind, "translated": e.names.get(lang),
-                        "aliases": e.aliases, "summary": e.summary_in(lang), "rank": e.rank,
-                    }))
-                    .collect::<Vec<_>>()),
-                Err(e) => json!({ "error": e.to_string() }),
-            }
-        }
-        "wiki_upsert" => match serde_json::from_value::<AiEntry>(args) {
-            Ok(item) => match upsert_ai(conn, novel_id, lang, chapter, item)? {
-                Some(_) => {
-                    *changes += 1;
-                    json!({ "ok": true })
-                }
-                None => {
-                    json!({ "ok": false, "error": "the user removed this entry; leave it out" })
-                }
-            },
-            Err(e) => json!({ "ok": false, "error": e.to_string() }),
-        },
-        "wiki_relate" => match serde_json::from_value::<AiRelation>(args) {
-            Ok(item) => match relate_ai(conn, novel_id, lang, chapter, &item)? {
-                Ok(_) => {
-                    *changes += 1;
-                    json!({ "ok": true })
-                }
-                Err(why) => json!({ "ok": false, "error": why }),
-            },
-            Err(e) => json!({ "ok": false, "error": e.to_string() }),
-        },
-        other => json!({ "ok": false, "error": format!("unknown tool {other}") }),
-    })
-}
-
-fn apply_json(
-    conn: &Connection,
-    novel_id: i64,
-    lang: &str,
-    chapter: Option<i64>,
-    reply: &str,
-) -> rusqlite::Result<usize> {
-    let Some(answer) = AiAnswer::parse(reply) else {
-        return Ok(0);
-    };
-    let mut changes = 0;
-    for item in answer.entries {
-        if upsert_ai(conn, novel_id, lang, chapter, item)?.is_some() {
-            changes += 1;
-        }
-    }
-    for item in &answer.relations {
-        if relate_ai(conn, novel_id, lang, chapter, item)?.is_ok() {
-            changes += 1;
-        }
-    }
-    Ok(changes)
-}
-
-/// Reads one translated chapter into the book's wiki (once per chapter); returns the
-/// changes made.
-pub fn learn(
-    conn: &Connection,
-    llm: &dyn Chat,
-    novel_id: i64,
-    chapter_id: i64,
-    lang: &str,
-    original: &str,
-    translated: &str,
-) -> Result<usize, AiError> {
-    let done: bool = conn.query_row(
-        "select exists (select 1 from wiki_chapters where chapter_id = ?1)",
-        [chapter_id],
-        |r| r.get(0),
-    )?;
-    if done || original.trim().is_empty() {
-        return Ok(0);
-    }
-    let chapter: Option<i64> = conn
-        .query_row(
-            "select number from chapters where id = ?1",
-            [chapter_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let input = learn_input(conn, novel_id, lang, original, translated)?;
-    let tools = tools(lang);
-    let genre = super::translate::prefs(conn, novel_id)?.genre;
-    let mut messages = vec![
-        json!({ "role": "system", "content": learn_prompt(lang, &genre) }),
-        json!({ "role": "user", "content": input }),
-    ];
-    let mut changes = 0;
-    for round in 0..MAX_ROUNDS {
-        let msg = match llm.chat_tools(&messages, &tools) {
-            Ok(m) => m,
-            Err(e) if round == 0 && tools_refused(&e) => {
-                let reply = AiError::keep_cut(llm.chat(&json_prompt(lang, &genre), &input))?;
-                changes += apply_json(conn, novel_id, lang, chapter, &reply)?;
-                break;
-            }
-            Err(e) => return Err(e),
-        };
-        let calls = msg
-            .get("tool_calls")
-            .and_then(|c| c.as_array())
-            .cloned()
-            .unwrap_or_default();
-        if calls.is_empty() {
-            // A model that answers in JSON instead of calling the tools still counts.
-            if let Some(text) = msg.get("content").and_then(|c| c.as_str()) {
-                changes += apply_json(conn, novel_id, lang, chapter, text)?;
-            }
-            break;
-        }
-        messages.push(json!({
-            "role": "assistant",
-            "content": msg.get("content").cloned().unwrap_or(Value::Null),
-            "tool_calls": calls,
-        }));
-        for call in &calls {
-            let f = call.get("function").cloned().unwrap_or(Value::Null);
-            let name = f.get("name").and_then(|n| n.as_str()).unwrap_or_default();
-            let args = f.get("arguments").and_then(|a| a.as_str()).unwrap_or("{}");
-            let answer = run_tool(conn, novel_id, lang, chapter, name, args, &mut changes)?;
-            messages.push(json!({
-                "role": "tool",
-                "tool_call_id": call.get("id").cloned().unwrap_or(Value::Null),
-                "content": answer.to_string(),
-            }));
-        }
-    }
-    conn.execute(
-        "insert or replace into wiki_chapters (chapter_id, done_at) values (?1, ?2)",
-        params![chapter_id, super::db::now_ms()],
-    )?;
-    Ok(changes)
 }
 
 /// Whether any of the facts the translation requests brought reads as JSON.
@@ -2619,45 +2088,26 @@ pub fn learn_pending(conn: &Connection) -> rusqlite::Result<Vec<(i64, usize)>> {
 }
 
 /// Puts what one part of a chapter found (its `process_wiki` call, or the facts after its
-/// text) in the wiki right away, so the parts and chapters after it find those names
-/// and write them the same way. A name already in the wiki keeps its translation.
-/// `read_lang` is the language the chapter is translated into, whose names the parts
-/// are looked up by. Nothing when the book's wiki does not learn.
+/// text) in the wiki right away (core `learn_part`), then brings the names table up to
+/// date so the parts after it find those names. `read_lang` is the language the chapter
+/// is translated into, whose names the parts are looked up by.
 pub fn learn_part(
-    conn: &Connection,
+    db: &Path,
     novel_id: i64,
     chapter_id: i64,
     read_lang: &str,
     facts: &str,
 ) -> Result<usize, AiError> {
-    if !auto(conn, novel_id)? {
-        return Ok(0);
-    }
-    let Some(answer) = AiAnswer::parse(facts) else {
-        return Ok(0);
-    };
-    let chapter: Option<i64> = conn
-        .query_row(
-            "select number from chapters where id = ?1",
-            [chapter_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let mut changes = 0;
-    for item in answer.entries {
-        if upsert_ai(conn, novel_id, WIKI_LANG, chapter, item)?.is_some() {
-            changes += 1;
-        }
-    }
-    for item in &answer.relations {
-        if relate_ai(conn, novel_id, WIKI_LANG, chapter, item)?.is_ok() {
-            changes += 1;
-        }
-    }
+    let changes = block_on_library(db, |d| async move {
+        learn_service(d)
+            .learn_part(novel_id, chapter_id, facts)
+            .await
+    })?;
     if changes > 0 {
-        index_names(conn, None, novel_id, WIKI_LANG)?;
+        let conn = super::db::open(db)?;
+        index_names(&conn, None, novel_id, WIKI_LANG)?;
         if read_lang != WIKI_LANG {
-            index_names(conn, None, novel_id, read_lang)?;
+            index_names(&conn, None, novel_id, read_lang)?;
         }
     }
     Ok(changes)
@@ -2766,6 +2216,7 @@ pub fn learn_kept(conn: &Connection, novel_id: i64) -> rusqlite::Result<usize> {
     Ok(changes)
 }
 
+#[cfg(test)]
 /// Puts in the wiki what the translation requests found in a chapter (`extract_prompt`),
 /// with no request of its own. None when none of `found` reads as JSON, so the chapter
 /// is learnt the usual way.
@@ -2818,39 +2269,42 @@ pub fn learn_found(
     Ok(Some(changes))
 }
 
-/// `learn` as the translation graph runs it: from what the translation found when
-/// there is something, else with requests of its own. A failure is kept for the wiki
-/// screen and never fails the translation.
+/// A translated chapter into the book's wiki (core `learn_translated`), then the names
+/// table follows and names it finds written two ways are merged. A failure is kept for
+/// the wiki screen and never fails the translation.
 #[allow(clippy::too_many_arguments)]
 pub fn learn_quietly(
-    conn: &Connection,
-    llm: &dyn Chat,
+    db: &Path,
+    llm: Arc<dyn Chat>,
     novel_id: i64,
     chapter_id: i64,
     lang: &str,
     original: &str,
     translated: &str,
     found: &[String],
-) -> rusqlite::Result<()> {
-    if !auto(conn, novel_id)? {
+) -> Result<(), AiError> {
+    let conn = super::db::open(db)?;
+    if !auto(&conn, novel_id)? {
         return Ok(());
     }
-    let learnt = match learn_found(conn, novel_id, chapter_id, lang, found) {
-        Ok(None) => learn(conn, llm, novel_id, chapter_id, lang, original, translated),
-        Ok(Some(n)) => Ok(n),
-        Err(e) => Err(e.into()),
-    }
+    let genre = super::translate::prefs(&conn, novel_id)?.genre;
+    let model = llm.clone();
+    let learnt = block_on_library(db, |d| async move {
+        let text = (original, translated);
+        Arc::new(learn_service(d))
+            .learn_translated(model, novel_id, chapter_id, lang, &genre, text, found)
+            .await
+    })
+    .map_err(AiError::from)
     .and_then(|n| {
-        // The vector table follows, and names it finds written two ways are merged.
-        if index_names(conn, Some(llm), novel_id, lang)? > 0 {
-            merge_near(conn, novel_id, lang)?;
+        if index_names(&conn, Some(llm.as_ref()), novel_id, lang)? > 0 {
+            merge_near(&conn, novel_id, lang)?;
         }
         Ok(n)
     });
-    match learnt {
-        Ok(_) => set_error(conn, novel_id, None),
-        Err(e) => set_error(conn, novel_id, Some(&e.to_string())),
-    }
+    let error = learnt.err().map(|e| e.to_string());
+    set_error(&conn, novel_id, error.as_deref())?;
+    Ok(())
 }
 
 /* ---------- As of a chapter ---------- */
@@ -2982,93 +2436,40 @@ pub fn merge_attached(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
 mod tests {
     use super::*;
     use crate::library::translate::tests::book;
+    use bennovel_core::testing::FakeChat;
     use std::sync::Mutex;
 
-    /// A model that calls the wiki tools from a script, then says DONE.
-    struct Agent {
-        script: Mutex<Vec<Value>>,
-        seen: Mutex<Vec<Vec<Value>>>,
-    }
-
-    fn call(name: &str, args: Value) -> Value {
-        json!({ "id": format!("c-{name}"), "type": "function",
-                "function": { "name": name, "arguments": args.to_string() } })
-    }
-
-    impl Agent {
-        fn new(rounds: Vec<Vec<Value>>) -> Self {
-            let mut script: Vec<Value> = rounds
-                .into_iter()
-                .map(|calls| json!({ "role": "assistant", "content": null, "tool_calls": calls }))
-                .collect();
-            script.push(json!({ "role": "assistant", "content": "DONE" }));
-            script.reverse();
-            Self {
-                script: Mutex::new(script),
-                seen: Mutex::default(),
-            }
-        }
-    }
-
-    impl Chat for Agent {
-        fn chat(&self, _: &str, _: &str) -> Result<String, AiError> {
-            Ok("ok".into())
-        }
-        fn model(&self) -> &str {
-            "agent"
-        }
-        fn chat_tools(&self, messages: &[Value], _: &Value) -> Result<Value, AiError> {
-            self.seen.lock().unwrap().push(messages.to_vec());
-            Ok(self
-                .script
-                .lock()
-                .unwrap()
-                .pop()
-                .unwrap_or(json!({ "content": "DONE" })))
-        }
-    }
-
     #[test]
-    fn learns_a_chapter_through_tool_calls() {
+    fn learns_a_translated_chapter_through_the_core_service() {
         let (conn, novel) = book("learn");
-        let llm = Agent::new(vec![
-            vec![call("wiki_search", json!({ "query": "林动" }))],
-            vec![
-                call(
+        set_auto(&conn, novel, true).unwrap();
+        let llm = Arc::new(FakeChat::new(vec![
+            FakeChat::tool_calls(&[
+                (
                     "wiki_upsert",
-                    json!({ "name": "林动", "kind": "character", "translated": "Lâm Động", "summary": "Thiếu niên Lâm gia, cầm kiếm (sword)." }),
+                    json!({ "name": "林动", "kind": "character", "translated": "Lâm Động" }),
                 ),
-                call(
+                (
                     "wiki_upsert",
-                    json!({ "name": "道宗", "kind": "faction", "translated": "Đạo Tông", "summary": "Một tông môn (sect)." }),
+                    json!({ "name": "道宗", "kind": "faction", "translated": "Đạo Tông" }),
                 ),
-                call(
+                (
                     "wiki_relate",
                     json!({ "from": "林动", "to": "道宗", "relation": "đệ tử của" }),
                 ),
-                call(
-                    "wiki_relate",
-                    json!({ "from": "林动", "to": "nobody", "relation": "x" }),
-                ),
-            ],
-        ]);
-        let n = learn(
-            &conn,
-            &llm,
-            novel,
-            10,
-            "vi",
-            "林动 来到 道宗。",
-            "Lâm Động đến Đạo Tông.",
-        )
-        .unwrap();
-        assert_eq!(n, 3);
+            ]),
+            json!("DONE"),
+        ]));
+        let path = std::path::PathBuf::from(conn.path().unwrap());
+        let text = ("林动 来到 道宗。", "Lâm Động đến Đạo Tông.");
+        learn_quietly(&path, llm.clone(), novel, 10, "vi", text.0, text.1, &[]).unwrap();
         let w = load(&conn, novel).unwrap();
-        assert_eq!(w.entries.len(), 2);
+        assert_eq!((w.entries.len(), w.relations.len()), (2, 1));
         let lin = w.entries.iter().find(|e| e.name == "林动").unwrap();
         assert_eq!(lin.names.get("vi").map(String::as_str), Some("Lâm Động"));
         assert_eq!(lin.first_chapter, Some(1));
-        assert_eq!(w.relations.len(), 1);
+        assert_eq!(w.relations[0].kind, "disciple_of");
+        assert_eq!(book_state(&conn, novel).unwrap().1, None);
         // The book's own chapter number shows, not the reading order.
         conn.execute(
             "update chapters set display_number = 629 where novel_id = ?1 and number = 1",
@@ -3076,32 +2477,13 @@ mod tests {
         )
         .unwrap();
         let shown = load(&conn, novel).unwrap();
-        assert_eq!(
-            shown
-                .entries
-                .iter()
-                .find(|e| e.name == "林动")
-                .unwrap()
-                .first_chapter_shown,
-            Some(629.0)
-        );
+        let lin = shown.entries.iter().find(|e| e.name == "林动").unwrap();
+        assert_eq!(lin.first_chapter_shown, Some(629.0));
         assert_eq!(shown.relations[0].first_chapter_shown, Some(629.0));
-        // Words for a relation type land on the type.
-        assert_eq!(w.relations[0].kind, "disciple_of");
-        // The tool answers went back to the model, the missing entry with an error.
-        let seen = llm.seen.lock().unwrap();
-        let last = seen.last().unwrap();
-        assert_eq!(last.iter().filter(|m| m["role"] == "tool").count(), 5);
-        assert!(last.last().unwrap()["content"]
-            .as_str()
-            .unwrap()
-            .contains("wiki_upsert first"));
-        drop(seen);
-        // Search by name finds the sect.
-        let found = search(&conn, novel, "道宗", 1).unwrap();
-        assert_eq!(found[0].name, "道宗");
+        assert_eq!(search(&conn, novel, "道宗", 1).unwrap()[0].name, "道宗");
         // A chapter is read once.
-        assert_eq!(learn(&conn, &llm, novel, 10, "vi", "林动", "").unwrap(), 0);
+        learn_quietly(&path, llm.clone(), novel, 10, "vi", text.0, "", &[]).unwrap();
+        assert_eq!(llm.calls().len(), 2);
     }
 
     #[test]
@@ -3327,49 +2709,13 @@ mod tests {
     }
 
     #[test]
-    fn the_tools_ask_whether_a_name_is_proper() {
-        for lang in ["vi", "en"] {
-            let part = part_tools(lang).to_string();
-            let learn = tools(lang).to_string();
-            for t in [&part, &learn] {
-                assert!(t.contains("\"noun\""), "{lang}");
-                assert!(t.contains("\"common\""), "{lang}");
-            }
-            assert!(json_shape(lang, true).contains("noun"), "{lang}");
-        }
-    }
-
-    #[test]
     fn a_translation_part_asks_only_for_names_and_relations() {
-        // The profile, grades and leaders are asked when a chapter is learnt on its
-        // own, not in the request that also translates.
         for lang in ["vi", "en"] {
-            let part = format!(
-                "{}{}{}",
-                tool_prompt(lang, "xianxia"),
-                extract_prompt(lang, "@@", "xianxia"),
-                part_tools(lang)
-            );
-            for word in [
-                "personality",
-                "difficulty",
-                "ghi quan hệ equivalent_to",
-                "record equivalent_to",
-                "leader_of từ",
-                "record leader_of",
-            ] {
+            let part = extract_prompt(lang, "@@", "xianxia");
+            for word in ["personality", "difficulty", "record leader_of"] {
                 assert!(!part.contains(word), "{lang}: {word}");
             }
             assert!(part.contains("stage_name"), "{lang}");
-            let learn = format!(
-                "{}{}{}",
-                learn_prompt(lang, "xianxia"),
-                json_prompt(lang, "xianxia"),
-                tools(lang)
-            );
-            for word in ["personality", "difficulty", "equivalent_to"] {
-                assert!(learn.contains(word), "{lang}: {word}");
-            }
         }
     }
 
@@ -4309,26 +3655,6 @@ mod tests {
     }
 
     #[test]
-    fn a_model_without_tools_answers_in_json() {
-        struct NoTools;
-        impl Chat for NoTools {
-            fn chat(&self, system: &str, _: &str) -> Result<String, AiError> {
-                assert!(system.contains("JSON"));
-                Ok(r#"Here: {"entries":[{"name":"萧炎","kind":"character","translated":"Tiêu Viêm"},{"name":"药老","kind":"character"}],"relations":[{"from":"药老","to":"萧炎","relation":"sư phụ của"}]}"#.into())
-            }
-            fn model(&self) -> &str {
-                "plain"
-            }
-        }
-        let (conn, novel) = book("json");
-        assert_eq!(
-            learn(&conn, &NoTools, novel, 11, "vi", "萧炎 与 药老", "").unwrap(),
-            3
-        );
-        assert_eq!(relations(&conn, novel).unwrap().len(), 1);
-    }
-
-    #[test]
     fn syncs_entries_and_removals_between_devices() {
         let (a, novel) = book("sync-a");
         let path = std::path::PathBuf::from(a.path().unwrap());
@@ -4525,18 +3851,19 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
+        let path = std::path::PathBuf::from(conn.path().unwrap());
         let first =
             r#"{"entries": [{"name": "地魔", "kind": "character", "translated": "Địa Ma"}]}"#;
         let other =
             r#"{"entries": [{"name": "地魔", "kind": "character", "translated": "Quỷ Đất"}]}"#;
-        assert_eq!(learn_part(&conn, novel, chapter, "vi", first).unwrap(), 1);
+        assert_eq!(learn_part(&path, novel, chapter, "vi", first).unwrap(), 1);
         // The next part finds it in the wiki before it is sent.
         let prompt = recall(&conn, None, novel, "地魔 gầm lên.", "vi")
             .unwrap()
             .prompt("地魔 gầm lên.");
         assert!(prompt.contains("Địa Ma"), "{prompt}");
         // A part that ran at the same time wrote it its own way: the wiki keeps the first.
-        learn_part(&conn, novel, chapter, "vi", other).unwrap();
+        learn_part(&path, novel, chapter, "vi", other).unwrap();
         let e = &entries(&conn, novel).unwrap()[0];
         assert_eq!(e.names["vi"], "Địa Ma");
         let pairs = settled_names(&conn, novel, &[other.to_string()]).unwrap();
@@ -4553,7 +3880,7 @@ mod tests {
         set_auto(&conn, novel, false).unwrap();
         let more =
             r#"{"entries": [{"name": "天魔", "kind": "character", "translated": "Thiên ma"}]}"#;
-        assert_eq!(learn_part(&conn, novel, chapter, "vi", more).unwrap(), 0);
+        assert_eq!(learn_part(&path, novel, chapter, "vi", more).unwrap(), 0);
     }
 
     #[test]

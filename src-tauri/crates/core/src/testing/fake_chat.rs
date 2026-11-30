@@ -33,15 +33,27 @@ impl FakeChat {
 
     /// An assistant message calling one tool.
     pub fn tool_call(name: &str, args: Value) -> Value {
-        json!({
-            "role": "assistant",
-            "content": null,
-            "tool_calls": [{
-                "id": format!("call_{name}"),
-                "type": "function",
-                "function": { "name": name, "arguments": args.to_string() },
-            }],
-        })
+        Self::tool_calls(&[(name, args)])
+    }
+
+    /// An assistant message calling several tools at once.
+    pub fn tool_calls(calls: &[(&str, Value)]) -> Value {
+        let calls: Vec<Value> = calls
+            .iter()
+            .enumerate()
+            .map(|(i, (name, args))| {
+                let id = match i {
+                    0 => format!("call_{name}"),
+                    _ => format!("call_{name}_{i}"),
+                };
+                json!({
+                    "id": id,
+                    "type": "function",
+                    "function": { "name": name, "arguments": args.to_string() },
+                })
+            })
+            .collect();
+        json!({ "role": "assistant", "content": null, "tool_calls": calls })
     }
 
     /// The messages of each call, in order.

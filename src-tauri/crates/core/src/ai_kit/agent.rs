@@ -3,6 +3,9 @@ use crate::shared::AppError;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+/// How an agent's error ends when the model never answered in text.
+const OUT_OF_TURNS: &str = "ran out of turns";
+
 /// An LLM with a prompt and tools; loops tool calls until the model answers in text.
 pub struct Agent {
     pub prompt: Prompt,
@@ -12,6 +15,12 @@ pub struct Agent {
 }
 
 impl Agent {
+    /// Whether `e` is an agent that used all its turns calling tools, for callers that
+    /// keep what the tools did.
+    pub fn ran_out(e: &AppError) -> bool {
+        matches!(e, AppError::Ai(AiError::Other(m)) if m.ends_with(OUT_OF_TURNS))
+    }
+
     /// The model's final text reply.
     pub async fn run(&self, ctx: &mut FlowCtx) -> Result<String, AppError> {
         let (system, user) = self.prompt.render(&ctx.vars)?;
@@ -51,7 +60,7 @@ impl Agent {
                 }));
             }
         }
-        Err(AiError::Other(format!("agent `{}` ran out of turns", self.prompt.name)).into())
+        Err(AiError::Other(format!("agent `{}` {OUT_OF_TURNS}", self.prompt.name)).into())
     }
 
     fn schemas(&self) -> Value {
@@ -161,6 +170,8 @@ mod tests {
             FakeChat::tool_call("lookup_term", json!({})),
         ]));
         let tool = Arc::new(FakeTool::new("lookup_term", json!(null)));
-        assert!(agent(llm, vec![tool], 2).run(&mut ctx()).await.is_err());
+        let err = agent(llm, vec![tool], 2).run(&mut ctx()).await.unwrap_err();
+        assert!(Agent::ran_out(&err));
+        assert!(!Agent::ran_out(&AppError::Invalid("x".into())));
     }
 }
