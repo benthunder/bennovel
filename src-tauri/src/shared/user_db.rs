@@ -36,8 +36,8 @@ pub async fn open_library(path: &Path) -> Result<DatabaseConnection, AppError> {
 mod tests {
     use super::*;
     use bennovel_infra::entities::{
-        author, chapter, chapter_image, novel, novel_translation, reading_history, rule_list,
-        tombstone,
+        author, chapter, chapter_image, global_wiki, novel, novel_translation, reading_history,
+        rule_list, tombstone,
     };
     use sea_orm::EntityTrait;
 
@@ -56,6 +56,7 @@ mod tests {
         author::Entity::find().one(&db).await.unwrap();
         chapter::Entity::find().one(&db).await.unwrap();
         chapter_image::Entity::find().one(&db).await.unwrap();
+        global_wiki::Entity::find().one(&db).await.unwrap();
         novel::Entity::find().one(&db).await.unwrap();
         novel_translation::Entity::find().one(&db).await.unwrap();
         reading_history::Entity::find().one(&db).await.unwrap();

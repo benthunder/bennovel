@@ -1,6 +1,7 @@
 use crate::connect;
 use crate::entities::{
-    author, chapter, chapter_image, novel, novel_translation, reading_history, rule_list, tombstone,
+    author, chapter, chapter_image, global_wiki, novel, novel_translation, reading_history,
+    rule_list, tombstone,
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Schema};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,6 +26,7 @@ pub async fn test_db() -> DatabaseConnection {
     create(&db, reading_history::Entity).await;
     create(&db, rule_list::Entity).await;
     create(&db, tombstone::Entity).await;
+    create(&db, global_wiki::Entity).await;
     db
 }
 
@@ -33,6 +35,10 @@ async fn create<E: EntityTrait>(db: &DatabaseConnection, entity: E) {
     db.execute(&schema.create_table_from_entity(entity))
         .await
         .expect("create table");
+    // Composite unique keys (`unique_key`) come as separate indexes.
+    for index in schema.create_index_from_entity(entity) {
+        db.execute(&index).await.expect("create index");
+    }
 }
 
 #[cfg(test)]
