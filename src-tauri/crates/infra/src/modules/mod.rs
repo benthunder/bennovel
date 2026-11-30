@@ -3,3 +3,4 @@
 pub mod books;
 pub mod global_wiki;
 pub mod replace_rules;
+pub mod wiki;

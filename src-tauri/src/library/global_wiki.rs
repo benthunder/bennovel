@@ -13,9 +13,9 @@
 //! A row is one source in one source language for one target language: saving the same
 //! source and lang_source again for that lang_dest edits that row, whatever its dest.
 
-use rusqlite::{params, Connection};
 #[cfg(test)]
 use rusqlite::OptionalExtension;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 /// What the vectors are made with (`genre_terms::embed`); rows made another way are

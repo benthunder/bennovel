@@ -1070,29 +1070,6 @@ pub async fn ai_resume<R: Runtime>(
 
 use super::wiki;
 
-/// A book's wiki: entries, relations and its settings.
-#[tauri::command]
-pub async fn wiki_get<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-) -> Result<wiki::Wiki, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(wiki::load(&db::open(&path)?, novel_id)?)).await
-}
-
-/// What the wiki knew by chapter `number` (from 1), for the reader.
-#[tauri::command]
-pub async fn wiki_at<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    novel_id: i64,
-    number: i64,
-) -> Result<wiki::Wiki, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(wiki::at_chapter(&db::open(&path)?, novel_id, number)?)).await
-}
-
 /// Entries whose names or notes match `query`.
 #[tauri::command]
 pub async fn wiki_search<R: Runtime>(
@@ -1117,16 +1094,6 @@ pub async fn wiki_save<R: Runtime>(
     // A changed Vietnamese name is written into the translated chapters too.
     ai_blocking(move || Ok(super::smart_merge::save_entry(&db::open(&path)?, novel_id, entry)?.0))
         .await
-}
-
-#[tauri::command]
-pub async fn wiki_remove<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    uid: String,
-) -> Result<(), AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(wiki::remove(&db::open(&path)?, &uid)?)).await
 }
 
 /// Unlinks a word from an entry (a wrong alias, or a word the reader marked as it); the
@@ -1169,17 +1136,6 @@ pub async fn wiki_apply_to_text<R: Runtime>(
         )?)
     })
     .await
-}
-
-/// Removes the entries the user selected; returns how many went.
-#[tauri::command]
-pub async fn wiki_remove_many<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    uids: Vec<String>,
-) -> Result<usize, AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(wiki::remove_many(&db::open(&path)?, &uids)?)).await
 }
 
 #[tauri::command]
@@ -1573,16 +1529,6 @@ pub async fn wiki_translate<R: Runtime>(
         Ok(done)
     })
     .await
-}
-
-#[tauri::command]
-pub async fn wiki_unrelate<R: Runtime>(
-    app: AppHandle<R>,
-    user: String,
-    uid: String,
-) -> Result<(), AiError> {
-    let path = db_path(&app, &user)?;
-    ai_blocking(move || Ok(wiki::remove_relation(&db::open(&path)?, &uid)?)).await
 }
 
 /// Whether translating this book updates its wiki; turning it on reads in the facts

@@ -19,6 +19,12 @@
 //!   language in.
 
 use super::llm::{AiError, Chat};
+#[cfg(test)]
+pub use bennovel_core::modules::wiki::BookWiki as Wiki;
+pub use bennovel_core::modules::wiki::{
+    WikiEntry as Entry, WikiMeta as Meta, WikiRelation as Relation, RAW,
+};
+use bennovel_core::shared::head;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -60,8 +66,6 @@ pub const REL_TYPES: &[&str] = &[
 /// (`name`, `aliases`) stays as the text writes it, for finding it in the raw text.
 pub const WIKI_LANG: &str = "vi";
 
-/// The key of the descriptions written in the book's own language (older wikis).
-pub const RAW: &str = "raw";
 /// Text of the entries or relations put in one request of `translate_missing`, in
 /// characters (about 1,500 tokens): the reply is about as long, so both stay well inside
 /// any model's limits however long the descriptions are.
@@ -77,139 +81,6 @@ const CONTEXT_ENTRIES: usize = 40;
 /// Text of a chapter the AI reads to learn from it, in characters.
 const ORIGINAL_CHARS: usize = 12_000;
 const TRANSLATED_CHARS: usize = 6_000;
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Entry {
-    pub uid: String,
-    pub kind: String,
-    /// As written in the original text.
-    pub name: String,
-    /// The name to use per language.
-    pub names: BTreeMap<String, String>,
-    pub aliases: Vec<String>,
-    /// Words the user unlinked from it (`unlink`): never its alias again, and never
-    /// marked as it in the reader.
-    pub blocked: Vec<String>,
-    /// The description per language; `RAW` in the book's own language.
-    pub summaries: BTreeMap<String, String>,
-    /// A level's place in its ladder, lowest first.
-    pub rank: Option<i64>,
-    /// A level's ladder and stage, a character's current level (`Meta`).
-    pub meta: Meta,
-    /// The chapter it was first met in, in reading order from 1.
-    pub first_chapter: Option<i64>,
-    /// That chapter's own number as the book shows it ("Chương 629"), when it has one.
-    pub first_chapter_shown: Option<f64>,
-    /// "ai" or "user" (edited by the user).
-    pub source: String,
-    pub updated_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Relation {
-    pub uid: String,
-    pub from_uid: String,
-    pub to_uid: String,
-    /// One of `REL_TYPES`, or a free relation's words as first written.
-    pub kind: String,
-    /// A free relation's words per language.
-    pub labels: BTreeMap<String, String>,
-    pub note: String,
-    pub first_chapter: Option<i64>,
-    pub first_chapter_shown: Option<f64>,
-}
-
-/// Where a level stands in its ladder and where a character stands on one. A level
-/// keeps its place in `Entry::rank`; `system` names the ladder (a story can have
-/// several: cultivation, alchemy, star ranks), so levels only compare within one. A
-/// character's `level` is the name of its current level, and `stage` the step inside a
-/// level (early 1, middle 2, late 3, peak 4) for either.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Meta {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub system: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub level: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stage: Option<i64>,
-    #[serde(
-        default,
-        alias = "stage_name",
-        skip_serializing_if = "String::is_empty"
-    )]
-    pub stage_name: String,
-    /// A character's profile, in the wiki's language, one or two sentences each: what
-    /// it is like, how old it is, where it comes from, what it is good at (beside the
-    /// named skills it is linked to by `has_skill`).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub personality: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub age: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub origin: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub abilities: String,
-    /// A skill's grade as the story ranks techniques ("Thiên giai", "Huyền cấp thượng
-    /// phẩm") and how hard it is to learn or use, in the wiki's language.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub grade: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub difficulty: String,
-}
-
-impl Meta {
-    /// Only what fits `kind` (a ladder for a level, a current level for a character),
-    /// trimmed and short.
-    fn for_kind(self, kind: &str) -> Self {
-        let t = |s: String| head(s.trim(), 60);
-        let long = |s: String| head(s.trim(), 400);
-        let stage = self.stage.filter(|s| (1..=20).contains(s));
-        match kind {
-            "level" => Meta {
-                system: t(self.system),
-                stage,
-                stage_name: t(self.stage_name),
-                ..Default::default()
-            },
-            "character" => Meta {
-                level: t(self.level),
-                stage,
-                stage_name: t(self.stage_name),
-                personality: long(self.personality),
-                age: t(self.age),
-                origin: long(self.origin),
-                abilities: long(self.abilities),
-                ..Default::default()
-            },
-            "skill" => Meta {
-                grade: t(self.grade),
-                difficulty: long(self.difficulty),
-                ..Default::default()
-            },
-            _ => Meta::default(),
-        }
-    }
-
-    /// `new`'s fields where it has them, else these.
-    fn merged(self, new: Meta) -> Self {
-        let pick = |a: String, b: String| if b.is_empty() { a } else { b };
-        Meta {
-            system: pick(self.system, new.system),
-            level: pick(self.level, new.level),
-            stage: new.stage.or(self.stage),
-            stage_name: pick(self.stage_name, new.stage_name),
-            personality: pick(self.personality, new.personality),
-            age: pick(self.age, new.age),
-            origin: pick(self.origin, new.origin),
-            abilities: pick(self.abilities, new.abilities),
-            grade: pick(self.grade, new.grade),
-            difficulty: pick(self.difficulty, new.difficulty),
-        }
-    }
-}
-
 /// An entry as the app sends it: a new one without `uid`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -228,17 +99,6 @@ pub struct EntryInput {
     pub rank: Option<i64>,
     #[serde(default)]
     pub meta: Meta,
-}
-
-/// A book's wiki as the app shows it.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Wiki {
-    pub entries: Vec<Entry>,
-    pub relations: Vec<Relation>,
-    /// Translating updates the wiki.
-    pub auto: bool,
-    pub last_error: Option<String>,
 }
 
 const ENTRY_COLS: &str =
@@ -267,18 +127,6 @@ fn entry_row(r: &Row) -> rusqlite::Result<Entry> {
         meta: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or_default(),
         blocked: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
     })
-}
-
-impl Entry {
-    /// The description in `lang`, else the raw one, else any.
-    pub fn summary_in(&self, lang: &str) -> &str {
-        self.summaries
-            .get(lang)
-            .or_else(|| self.summaries.get(RAW))
-            .or_else(|| self.summaries.values().next())
-            .map(String::as_str)
-            .unwrap_or("")
-    }
 }
 
 /// Words a model writes for a relation type in English or Vietnamese instead of its
@@ -725,6 +573,7 @@ pub fn relations(conn: &Connection, novel_id: i64) -> rusqlite::Result<Vec<Relat
     rows.collect()
 }
 
+#[cfg(test)]
 pub fn load(conn: &Connection, novel_id: i64) -> rusqlite::Result<Wiki> {
     let (auto, last_error) = book_state(conn, novel_id)?;
     Ok(Wiki {
@@ -1039,21 +888,6 @@ pub fn remove(conn: &Connection, uid: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Removes many entries at once (the user's selection on the wiki screen), all or none.
-/// Returns how many were removed.
-pub fn remove_many(conn: &Connection, uids: &[String]) -> rusqlite::Result<usize> {
-    let tx = conn.unchecked_transaction()?;
-    let mut n = 0;
-    for uid in uids {
-        if by_uid_live(&tx, uid) {
-            remove(&tx, uid)?;
-            n += 1;
-        }
-    }
-    tx.commit()?;
-    Ok(n)
-}
-
 /// Unlinks `word` from an entry, as the user asked (a wrong alias, or a word the reader
 /// marked as it): the alias goes, and the word is kept in `blocked`, so no merge or
 /// extraction adds it back and the reader no longer marks it as this entry. Returns the
@@ -1337,14 +1171,6 @@ pub fn add_relation(
         conn, novel_id, from_uid, to_uid, kind, lang, note, None, true,
     )?
     .expect("by user"))
-}
-
-pub fn remove_relation(conn: &Connection, uid: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "update wiki_relations set deleted = 1, updated_at = ?2 where uid = ?1",
-        params![uid, super::db::now_ms()],
-    )?;
-    Ok(())
 }
 
 /// Makes entry `from` part of entry `into`, as one character written two ways ("bé áo
@@ -2353,10 +2179,6 @@ fn mentioned(conn: &Connection, novel_id: i64, text: &str) -> rusqlite::Result<V
         .collect();
     found.sort_by_key(|(hits, _)| std::cmp::Reverse(*hits));
     Ok(found.into_iter().map(|(_, e)| e).collect())
-}
-
-fn head(text: &str, chars: usize) -> String {
-    text.chars().take(chars).collect()
 }
 
 /* ---------- The vector table of proper nouns ---------- */
@@ -3976,6 +3798,7 @@ pub fn learn_quietly(
 
 /* ---------- As of a chapter ---------- */
 
+#[cfg(test)]
 /// What the wiki knew by chapter `number` (reading order, from 1): the entries and
 /// relations met by then, each entry's description as it was written then (when the
 /// AI kept one per chapter; an entry it never wrote about keeps its own words).
