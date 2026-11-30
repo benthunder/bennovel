@@ -1,19 +1,17 @@
 use super::memory_notes::MemoryNotes;
-use crate::library::{db, wiki};
 use crate::modules::cast::cast_service;
 use crate::modules::genre_terms;
 use crate::modules::global_wiki::global_wiki_service;
 use crate::modules::translate::settings_service;
 use crate::modules::wiki::{learn_service, merge_service, recall_service};
 use crate::shared::block_on_library;
-use bennovel_core::ai_kit::{AiError, Chat};
+use bennovel_core::ai_kit::Chat;
 use bennovel_core::modules::global_wiki::GlobalHits;
 use bennovel_core::modules::translate::reply_text::WIKI_MARK;
 use bennovel_core::modules::translate::{BookMemory, MemoryAt};
 use bennovel_core::modules::wiki::flows::learn_prompts::extract_prompt;
 use bennovel_core::modules::wiki::{AiAnswer, WikiRecall, WIKI_LANG};
 use bennovel_core::shared::AppError;
-use rusqlite::Connection;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,14 +29,12 @@ impl LegacyBookMemory {
         }
     }
 
-    fn open(&self) -> Result<Connection, AppError> {
-        Ok(db::open(&self.db).map_err(AiError::from)?)
-    }
-
     /// The rows of the global wiki the text names, in the book's source language.
-    fn global(&self, conn: &Connection, at: &MemoryAt, text: &str) -> Result<GlobalHits, AppError> {
-        let src = wiki::book_src(conn, at.novel_id).map_err(AiError::from)?;
+    fn global(&self, at: &MemoryAt, text: &str) -> Result<GlobalHits, AppError> {
         block_on_library(&self.db, |db| async move {
+            let src = recall_service(db.clone(), &self.db)
+                .names_lang(at.novel_id)
+                .await?;
             global_wiki_service(db).hits(text, &src, &at.lang).await
         })
     }
@@ -76,13 +72,12 @@ impl BookMemory for LegacyBookMemory {
         let cast = block_on_library(&self.db, |db| async move {
             cast_service(db).load(at.novel_id, text, &at.lang).await
         })?;
-        let conn = self.open()?;
         let mut terms = genre_terms::load(genre, &at.lang).without(glossary);
         // Spellings the table has no exact match for, through its vector table.
         genre_terms::near(&mut terms, text);
         self.reindex(at.novel_id, &at.lang)?;
         let recall = self.wiki_recall(at, text)?;
-        let global = self.global(&conn, at, text)?;
+        let global = self.global(at, text)?;
         let notes = MemoryNotes {
             genre_terms: terms.without(&global.pairs()),
             global,
@@ -239,6 +234,7 @@ mod tests {
     use super::*;
     use crate::testing::{book, wiki_prompt};
     use bennovel_core::testing::FakeChat;
+    use rusqlite::Connection;
     use serde_json::json;
 
     fn memory(conn: &Connection) -> LegacyBookMemory {
