@@ -1,150 +1,37 @@
 //! AI translation of an imported book's chapter with the user's own LLM (llm.rs).
 //!
-//! The flow is an `ai_kit` flow of steps (`chapter_flow`):
-//!
-//! ```text
-//! START ─► detect ─► recall ─► translate ─► rewrite ─► save ─► learn ─► END
-//! ```
-//!
-//! - detect: the LLM names the language of the first 50 words of the book's first
-//!   chapter (asked once per book, kept in `ai_books`), and picks the mode: another
-//!   language than the one asked for → translate; the same → rewrite (polish it in
-//!   the chosen style, correct in that language).
-//! - recall: the book's wiki entries the chapter names go in the prompt with their
-//!   relations (wiki.rs), found by name (names.rs).
-//! - translate or rewrite: recall goes on to the one of the chapter's mode.
-//! - save: the result goes in `chapter_translations` as `source = 'ai'` with its
-//!   style. That row is the mark that the chapter is done: the queue skips it, and the
-//!   input is always the original text (`source <> 'ai'`), never an AI result, so a
-//!   rewrite is never rewritten again. The flow has no loop.
-//! - learn: the LLM reads the chapter into the wiki with tool calls (wiki.rs), when
-//!   the book's wiki is updated by translating; a failure there is kept for the wiki
-//!   screen and does not fail the translation. A chapter translated from the reader
-//!   learns in the background, so the reader gets the text as soon as it is saved.
-//!
-//! A chapter goes to the LLM in parts of about `CHUNK_CHARS`, `parallel` at a time
-//! (the user's "translation threads" setting, `PARALLEL_DEFAULT` when not set).
-//! Each part's reply is kept in `ai_parts` as it comes back, so a chapter that is
-//! paused, or that fails on one part, carries on from the parts it has the next time
-//! instead of sending them all again; the save step clears them.
-//!
-//! A part is whole blocks of the original's `content` (blocks.rs), never a cut one,
-//! and the translation keeps one block per block of the original, in the same place
-//! of the array. As a part comes back its blocks are written at their places in the
-//! translation's `content` (the row is a `draft`, the blocks still to come `null`);
-//! the save step publishes it. Only a published row counts as a translation.
+//! A chapter goes through the core `ChapterService` (detect → recall → translate →
+//! save → learn), with the book's memory from `LegacyBookMemory`. A selected passage
+//! still runs its own flow here (recall → translate → save) until it moves to core.
 
 use super::llm::{AiError, Chat};
+use crate::modules::translate::LegacyBookMemory;
 use bennovel_core::ai_kit::steps::StateStep;
-use bennovel_core::ai_kit::{self, FlowCtx, Step, StepOutcome};
+use bennovel_core::ai_kit::{self, FlowCtx, StepOutcome};
 pub use bennovel_core::modules::translate::flows::prompts::{
-    book_rules, context_prompt, rewrite_prompt, title_prompt, translate_prompt,
+    book_rules, context_prompt, translate_prompt,
 };
 pub use bennovel_core::modules::translate::langs::{
     check_rewrite, check_target, AUTO, LANGS, STYLES,
 };
-use bennovel_core::modules::translate::parts::{
-    answer_part, run_parts, PartRun, PartStore, PartTools, Parts, SystemPrompt,
-};
+use bennovel_core::modules::translate::parts::{answer_part, PartTools};
 use bennovel_core::modules::translate::reply_text::{
-    clean, context_of, fit, reply_paragraphs, split_paragraphs, split_reply, IMAGE_MARK, WIKI_MARK,
+    clean, context_of, fit, reply_paragraphs, split_reply, IMAGE_MARK,
 };
 use bennovel_core::modules::translate::{
-    ChapterVersion, DraftPart, PartCacheRepo, Prefs, SavedText, SourceText, TranslationRepo,
-    PARALLEL_DEFAULT,
+    BookMemory, ChapterVersion, MemoryAt, Prefs, SourceText, TranslationRepo,
 };
 pub use bennovel_core::modules::translate::{Mode, Translated};
-use bennovel_core::shared::now_ms;
 use bennovel_core::shared::AppError;
-use bennovel_infra::modules::translate::{SeaOrmPartCacheRepo, SeaOrmTranslationRepo};
+use bennovel_infra::modules::translate::SeaOrmTranslationRepo;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-/// Text sent to the LLM in one go, in characters.
-/// Called with (parts done, parts in all) as a chapter's parts come back.
-pub type OnProgress = Arc<dyn Fn(usize, usize) + Send + Sync>;
-
-/// A step of the flow, as the app shows where a chapter is.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Stage {
-    Detect,
-    Recall,
-    Translate,
-    Rewrite,
-    Save,
-    Learn,
-}
-
-/// Called as each node starts its work.
-pub type OnStage = Arc<dyn Fn(Stage) + Send + Sync>;
-
-/// How a run reports and finishes; the default suits the background queue.
-#[derive(Default, Clone)]
-pub struct Hooks {
-    pub progress: Option<OnProgress>,
-    pub stage: Option<OnStage>,
-    /// Learn the wiki on another thread after the save instead of before returning.
-    pub learn_in_background: bool,
-    /// Leave the wiki facts the requests brought (kept by the save step) to the wiki
-    /// queue (queue.rs); learn here only when they brought none.
-    pub learn_found_later: bool,
-    /// Set to stop the chapter: no new part goes to the LLM, the parts in flight are
-    /// kept as they come back, and the run ends with `AiError::Stopped`.
-    pub stop: Option<Arc<AtomicBool>>,
-}
-
-/// What to do with one chapter.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Request {
-    pub novel_id: i64,
-    pub chapter_id: i64,
-    /// en or vi.
-    pub lang: String,
-    /// literal, natural, literary or casual.
-    pub style: String,
-    /// Keep the book's glossary names.
-    pub glossary: bool,
-}
-
-/// The flow's state: everything the steps read and write. Loaded from the library
-/// before the run; `save` writes it back.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Flow {
-    db: String,
-    req: Request,
-    /// `AUTO`: the model finds the language itself.
-    source_lang: Option<String>,
-    mode: Option<Mode>,
-    terms: Vec<(String, String)>,
-    /// The genre's shared terms (genre_terms.rs), the ones a part names put in its prompt.
-    #[serde(default)]
-    genre_terms: super::genre_terms::Terms,
-    /// The proper nouns the chapter names and what the wiki knows of them (recall), put
-    /// in each part's prompt.
-    recall: super::wiki::Recall,
-    /// The rows of the user's global wiki the chapter names (global_wiki.rs, recall).
-    #[serde(default)]
-    global: super::global_wiki::Hits,
-    /// The book's genre (`GENRES`, or '') and the user's own extra instructions.
-    genre: String,
-    instructions: String,
-    /// The cast the chapter names: genders, ages and forms of address found before
-    /// (cast.rs), put in each part's prompt.
-    cast: super::cast::Cast,
-    title: String,
-    paragraphs: Vec<String>,
-    out_title: String,
-    out: Vec<String>,
-    /// The wiki facts each request found in its part, one JSON object per part: kept
-    /// with the chapter, and read into the wiki when the book's wiki learns.
-    found: Vec<String>,
-    /// Parts sent to the LLM at the same time (`parallel`).
-    #[serde(default = "parallel_default")]
-    parallel: usize,
-}
+pub use bennovel_core::modules::translate::parts::Progress as OnProgress;
+pub use bennovel_core::modules::translate::{
+    ChapterHooks as Hooks, ChapterRequest as Request, OnStage, Stage,
+};
 
 /// Runs the flow for one chapter and saves the result. `conn` must be a library
 /// file on disk (the save step opens it again).
@@ -160,57 +47,12 @@ pub fn run_with(
     req: Request,
     hooks: Hooks,
 ) -> Result<Translated, AiError> {
-    check_request(&req)?;
-    let (title, content) = source_text(conn, req.chapter_id)?;
-    check_rewrite(&req.lang, &content)?;
-    let cast = super::cast::load(conn, req.novel_id, &content, &req.lang)?;
-    let terms = if req.glossary {
-        glossary(conn, req.novel_id, &req.lang)?
-    } else {
-        Vec::new()
-    };
-    let (
-        Prefs {
-            genre,
-            instructions,
-        },
-        parallel,
-    ) = book_settings(conn, req.novel_id)?;
-    let mut genre_terms = super::genre_terms::load(&genre, &req.lang).without(&terms);
-    // Spellings of the shared terms the table has no exact match for, found through its
-    // vector table on the device.
-    genre_terms.near(&content);
-    let flow = Flow {
-        db: conn.path().unwrap_or_default().to_string(),
-        req,
-        source_lang: None,
-        mode: None,
-        terms,
-        genre_terms,
-        recall: super::wiki::Recall::default(),
-        global: super::global_wiki::Hits::default(),
-        genre,
-        instructions,
-        cast,
-        title,
-        paragraphs: split_paragraphs(&content),
-        out_title: String::new(),
-        out: Vec::new(),
-        found: Vec::new(),
-        parallel,
-    };
-    let model = llm.model().to_string();
-    let out = run_state(chapter_flow(llm, hooks), flow)?;
-    if out.out.is_empty() && !out.paragraphs.is_empty() {
-        return Err(AiError::Other("translation flow did not finish".into()));
-    }
-    Ok(Translated {
-        title: out.out_title,
-        // `out` has a place for every block; the reader gets those with text.
-        paragraphs: out.out.into_iter().filter(|p| !p.is_empty()).collect(),
-        mode: out.mode.unwrap_or(Mode::Translate),
-        model: Some(model),
-    })
+    let path = file_of(conn);
+    Ok(crate::shared::block_on_library(path, |db| async move {
+        crate::modules::translate::chapter_service(db, path)
+            .run(llm, req, hooks)
+            .await
+    })?)
 }
 
 /// Where a flow's state is kept in its vars.
@@ -233,203 +75,6 @@ fn run_state<S: Serialize + serde::de::DeserializeOwned>(
         .map_err(AiError::from)?;
     let value = ctx.get(STATE).cloned().unwrap_or_default();
     serde_json::from_value(value).map_err(|e| AiError::Other(e.to_string()))
-}
-
-/// Tells the hook a step started.
-fn entered(hook: &Option<OnStage>, stage: Stage) {
-    if let Some(h) = hook {
-        h(stage);
-    }
-}
-
-/// A chapter step's work, before it goes in a `StateStep`.
-type ChapterStep = dyn Fn(Flow) -> Result<(Flow, StepOutcome), AiError> + Send + Sync;
-
-/// The chapter's steps: detect → recall → translate | rewrite → save → learn.
-fn chapter_flow(llm: Arc<dyn Chat>, hooks: Hooks) -> ai_kit::Flow {
-    let step = |name: &'static str, f: Box<ChapterStep>| -> Box<dyn Step> {
-        Box::new(StateStep::new(name, STATE, move |s: Flow| Ok(f(s)?)))
-    };
-    let stage = hooks.stage.clone();
-    let detect = move |mut f: Flow| {
-        entered(&stage, Stage::Detect);
-        // The app does not tell the book's language any more: the model finds it from
-        // the text itself (titles or names in another script must not decide it), and
-        // translates, or rewrites a text already in the target language, in one request.
-        f.mode = Some(Mode::Translate);
-        f.source_lang = Some(AUTO.to_string());
-        Ok((f, StepOutcome::Next))
-    };
-    let (stage, model) = (hooks.stage.clone(), llm.clone());
-    let recall = move |mut f: Flow| {
-        entered(&stage, Stage::Recall);
-        recall_chapter(&mut f, model.as_ref())?;
-        let next = match f.mode {
-            Some(Mode::Rewrite) => StepOutcome::Goto("rewrite"),
-            _ => StepOutcome::Next,
-        };
-        Ok((f, next))
-    };
-    let (h, model) = (hooks.clone(), llm.clone());
-    let translate = move |mut f: Flow| {
-        entered(&h.stage, Stage::Translate);
-        write_chapter(&mut f, model.clone(), &h, Mode::Translate)?;
-        Ok((f, StepOutcome::Goto("save")))
-    };
-    let (h, model) = (hooks.clone(), llm.clone());
-    let rewrite = move |mut f: Flow| {
-        entered(&h.stage, Stage::Rewrite);
-        write_chapter(&mut f, model.clone(), &h, Mode::Rewrite)?;
-        Ok((f, StepOutcome::Next))
-    };
-    let (stage, name) = (hooks.stage.clone(), llm.model().to_string());
-    let save_step = move |f: Flow| {
-        entered(&stage, Stage::Save);
-        save_chapter(&f, &name)?;
-        Ok((f, StepOutcome::Next))
-    };
-    let (h, model) = (hooks, llm);
-    let learn_step = move |f: Flow| {
-        let queued = h.learn_found_later && super::wiki::has_found(&f.found);
-        if queued {
-            return Ok((f, StepOutcome::Done));
-        }
-        if h.learn_in_background {
-            let (later, model) = (f.clone(), model.clone());
-            std::thread::spawn(move || {
-                if let Err(e) = learn(&later, model) {
-                    eprintln!("wiki learn: {e}");
-                }
-            });
-            return Ok((f, StepOutcome::Done));
-        }
-        entered(&h.stage, Stage::Learn);
-        learn(&f, model.clone())?;
-        Ok((f, StepOutcome::Done))
-    };
-    ai_kit::Flow {
-        name: "translate_chapter",
-        steps: vec![
-            step("detect", Box::new(detect)),
-            step("recall", Box::new(recall)),
-            step("translate", Box::new(translate)),
-            step("rewrite", Box::new(rewrite)),
-            step("save", Box::new(save_step)),
-            step("learn", Box::new(learn_step)),
-        ],
-    }
-}
-
-/// The recall step: the wiki's entries, the global wiki's rows and the shared terms the
-/// chapter names.
-fn recall_chapter(f: &mut Flow, llm: &dyn Chat) -> Result<(), AiError> {
-    let conn = super::db::open(std::path::Path::new(&f.db))?;
-    super::wiki::index_names(&conn, None, f.req.novel_id, &f.req.lang)?;
-    let text = f.paragraphs.join("\n\n");
-    f.recall = super::wiki::recall(&conn, Some(llm), f.req.novel_id, &text, &f.req.lang)?;
-    f.global = global_recall(&conn, f.req.novel_id, &text, &f.req.lang)?;
-    f.genre_terms = std::mem::take(&mut f.genre_terms).without(&f.global.pairs());
-    Ok(())
-}
-
-/// The translate or rewrite step: the chapter's parts through the LLM.
-fn write_chapter(
-    f: &mut Flow,
-    llm: Arc<dyn Chat>,
-    hooks: &Hooks,
-    mode: Mode,
-) -> Result<(), AiError> {
-    let base = match mode {
-        Mode::Translate => translate_prompt(
-            f.source_lang.as_deref().unwrap_or("auto"),
-            &f.req.lang,
-            &f.req.style,
-            &f.terms,
-            "",
-        ),
-        Mode::Rewrite => rewrite_prompt(&f.req.lang, &f.req.style, ""),
-    } + &book_rules(&f.genre, &f.req.lang, &f.instructions);
-    let ff = Arc::new(f.clone());
-    let at = ff.clone();
-    let system: SystemPrompt = Arc::new(move |part: &str| {
-        format!(
-            "{base}{}{}{}{}",
-            at.genre_terms.prompt(part),
-            at.global.prompt(part),
-            part_recall(&at, part),
-            at.cast.prompt(part)
-        )
-    });
-    let title = (mode == Mode::Translate && !ff.title.trim().is_empty())
-        .then(|| (title_prompt(&ff.req.lang), ff.title.clone()));
-    let run = PartRun {
-        system,
-        extract: super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &ff.genre),
-        tools: Some(Arc::new(part_tools(&ff, llm.clone()))),
-        title,
-        progress: hooks.progress.clone(),
-        stop: hooks.stop.clone(),
-        parallel: ff.parallel,
-    };
-    let (out, title, found) = chapter_parts(&ff, llm, &run)?;
-    f.out = out;
-    f.found = found;
-    f.out_title = match mode {
-        Mode::Translate => title
-            .map(|t| clean(&t).lines().next().unwrap_or_default().to_string())
-            .unwrap_or_default(),
-        // Same language: the chapter keeps its title.
-        Mode::Rewrite => f.title.clone(),
-    };
-    settle_names(f);
-    Ok(())
-}
-
-/// The chapter's parts through the LLM, each kept in the library file (and placed in
-/// its draft) as it comes back.
-fn chapter_parts(f: &Flow, llm: Arc<dyn Chat>, run: &PartRun) -> Result<Parts, AiError> {
-    let (at, draft) = (version_of(&f.req), Draft::of(&f.title, &f.paragraphs));
-    Ok(crate::shared::block_on_library(
-        std::path::Path::new(&f.db),
-        |db| async move {
-            let cache = PartCache::new(db, at, draft);
-            run_parts(llm, &f.paragraphs, run, Some(&cache)).await
-        },
-    )?)
-}
-
-/// The save step: the translation, the wiki facts and the cast the parts found.
-fn save_chapter(f: &Flow, model: &str) -> Result<(), AiError> {
-    let conn = super::db::open(std::path::Path::new(&f.db))?;
-    save(&conn, &f.req, &f.out_title, &f.out, model)?;
-    PartCache::clear(&conn, &f.req)?;
-    super::wiki::keep_found(&conn, f.req.chapter_id, super::wiki::WIKI_LANG, &f.found)?;
-    super::cast::keep(
-        &conn,
-        f.req.novel_id,
-        f.req.chapter_id,
-        &f.req.lang,
-        &f.found,
-    )?;
-    Ok(())
-}
-
-/// The learn node's work: the chapter into the book's wiki (wiki.rs).
-fn learn(f: &Flow, llm: Arc<dyn Chat>) -> Result<(), AiError> {
-    super::wiki::learn_quietly(
-        std::path::Path::new(&f.db),
-        llm,
-        f.req.novel_id,
-        f.req.chapter_id,
-        super::wiki::WIKI_LANG,
-        &f.paragraphs.join("\n\n"),
-        &f.out.join("\n\n"),
-        &f.found,
-    )
-}
-
-fn check_request(req: &Request) -> Result<(), AiError> {
-    check_target(&req.lang, &req.style)
 }
 
 /// Runs `work` on the core translation repo of the library file `db`.
@@ -481,98 +126,6 @@ pub fn check_rewrite_chapter(
     check_rewrite(lang, &content)
 }
 
-/// The tools a chapter's parts are asked with.
-fn part_tools(f: &Arc<Flow>, llm: Arc<dyn Chat>) -> PartTools {
-    let (a, b) = (f.clone(), f.clone());
-    PartTools::new(
-        &f.genre,
-        Arc::new(move |q: &str| lookup_name(&a, llm.as_ref(), q)),
-        Arc::new(move |facts: &str| keep_part(&b, facts)),
-    )
-}
-
-/// The vector search of the user's global wiki for a text of a book (global_wiki.rs),
-/// in the book's source language (`wiki::book_src`).
-fn global_recall(
-    conn: &Connection,
-    novel_id: i64,
-    text: &str,
-    lang: &str,
-) -> rusqlite::Result<super::global_wiki::Hits> {
-    let src = super::wiki::book_src(conn, novel_id)?;
-    super::global_wiki::hits(conn, text, &src, lang)
-}
-
-/// The names part of a part's prompt: the wiki looked up again just before the part is
-/// sent, so it has the names the parts before it put in, with what the chapter's recall
-/// found.
-fn part_recall(f: &Flow, part: &str) -> String {
-    let fresh = super::db::open(std::path::Path::new(&f.db))
-        .and_then(|conn| super::wiki::recall(&conn, None, f.req.novel_id, part, &f.req.lang));
-    match fresh {
-        Ok(r) => r.with(&f.recall).prompt(part),
-        Err(e) => {
-            eprintln!("ai part recall: {e}");
-            f.recall.prompt(part)
-        }
-    }
-}
-
-/// Puts a part's wiki facts in the book's wiki right away (`wiki::learn_part`).
-fn keep_part(f: &Flow, facts: &str) {
-    keep_in(&f.db, f.req.novel_id, f.req.chapter_id, &f.req.lang, facts)
-}
-
-/// `keep_part` for the library file at `db`.
-fn keep_in(db: &str, novel_id: i64, chapter_id: i64, lang: &str, facts: &str) {
-    let r = super::wiki::learn_part(std::path::Path::new(db), novel_id, chapter_id, lang, facts);
-    if let Err(e) = r {
-        eprintln!("ai wiki part: {e}");
-    }
-}
-
-/// The chapter with the names its parts wrote differently from the wiki written the
-/// wiki's way (`wiki::settled_names`). Only for a Vietnamese translation, the wiki's
-/// language.
-fn settle_names(f: &mut Flow) {
-    if f.req.lang != super::wiki::WIKI_LANG || f.found.is_empty() {
-        return;
-    }
-    let pairs = super::db::open(std::path::Path::new(&f.db))
-        .and_then(|conn| super::wiki::settled_names(&conn, f.req.novel_id, &f.found));
-    let pairs = match pairs {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("ai settle names: {e}");
-            return;
-        }
-    };
-    for (from, to) in &pairs {
-        for p in f.out.iter_mut() {
-            *p = super::wiki::replace_name(p, from, to);
-        }
-        f.out_title = super::wiki::replace_name(&f.out_title, from, to);
-    }
-}
-
-/// `lookup_wiki` for a chapter: what the book's wiki has under `name`, as JSON.
-fn lookup_name(f: &Flow, llm: &dyn Chat, name: &str) -> String {
-    lookup_in(&f.db, f.req.novel_id, &f.req.lang, llm, name)
-}
-
-/// `lookup_name` for the library file at `db`.
-fn lookup_in(db: &str, novel_id: i64, lang: &str, llm: &dyn Chat, name: &str) -> String {
-    let found = super::db::open(std::path::Path::new(db))
-        .map_err(|e| e.to_string())
-        .and_then(|conn| {
-            super::wiki::lookup(&conn, Some(llm), novel_id, lang, name).map_err(|e| e.to_string())
-        });
-    match found {
-        Ok(v) => v.to_string(),
-        Err(e) => format!("{{\"error\": {}}}", serde_json::Value::String(e)),
-    }
-}
-
 /// The book's prefs and the "translation threads" setting (core settings service).
 pub(crate) fn book_settings(conn: &Connection, novel_id: i64) -> Result<(Prefs, usize), AiError> {
     let path = std::path::Path::new(conn.path().unwrap_or_default());
@@ -594,116 +147,6 @@ fn glossary(
     with_texts(file_of(conn), |r| async move {
         r.glossary(novel_id, lang).await
     })
-}
-
-/// The replies kept for one chapter's parts (`ai_parts`), and its draft as the parts
-/// come back (core repos).
-struct PartCache {
-    parts: SeaOrmPartCacheRepo,
-    texts: SeaOrmTranslationRepo,
-    at: ChapterVersion,
-    draft: Mutex<Draft>,
-}
-
-/// The draft's title and the original's pictures still to put in.
-struct Draft {
-    title: String,
-    /// The original's pictures and their positions, put in with the first part.
-    pictures: Vec<(usize, String)>,
-}
-
-impl Draft {
-    /// `title` stands in until the save step's.
-    fn of(title: &str, paragraphs: &[String]) -> Self {
-        let pictures = paragraphs
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.starts_with(IMAGE_MARK))
-            .map(|(i, p)| (i, p.clone()))
-            .collect();
-        Self {
-            title: title.to_string(),
-            pictures,
-        }
-    }
-}
-
-impl PartCache {
-    fn new(db: bennovel_infra::DatabaseConnection, at: ChapterVersion, draft: Draft) -> Self {
-        Self {
-            parts: SeaOrmPartCacheRepo::new(db.clone()),
-            texts: SeaOrmTranslationRepo::new(db),
-            at,
-            draft: Mutex::new(draft),
-        }
-    }
-
-    /// The chapter is saved: its parts are not needed any more.
-    fn clear(conn: &Connection, req: &Request) -> Result<(), AiError> {
-        let at = version_of(req);
-        Ok(crate::shared::block_on_library(
-            file_of(conn),
-            |db| async move { SeaOrmPartCacheRepo::new(db).clear_parts(&at).await },
-        )?)
-    }
-}
-
-impl PartStore for PartCache {
-    /// Writes `blocks` as the translation's segments at positions `start..`, the
-    /// positions of the raw segments they translate. The row is a draft until the
-    /// save node publishes it; one already published (a chapter translated again) is
-    /// left as it is, with its segments, until the save node replaces them.
-    async fn place(&self, start: usize, blocks: &[String]) -> Result<(), AppError> {
-        let (title, pictures) = {
-            let draft = self.draft.lock().unwrap();
-            (draft.title.clone(), draft.pictures.clone())
-        };
-        let part = DraftPart {
-            at: self.at.clone(),
-            title,
-            start,
-            blocks: blocks.to_vec(),
-            pictures,
-        };
-        if self.texts.place_draft(&part).await? {
-            self.draft.lock().unwrap().pictures.clear();
-        }
-        Ok(())
-    }
-
-    async fn get(&self, part: &str) -> Result<Option<String>, AppError> {
-        self.parts.part(&self.at, part).await
-    }
-
-    async fn put(&self, part: &str, reply: &str) -> Result<(), AppError> {
-        self.parts.put_part(&self.at, part, reply, now_ms()).await
-    }
-}
-
-/// Publishes the chapter: `paragraphs` has one entry per block of the original.
-fn save(
-    conn: &Connection,
-    req: &Request,
-    title: &str,
-    paragraphs: &[String],
-    model: &str,
-) -> Result<(), AiError> {
-    let text = SavedText {
-        at: version_of(req),
-        title: title.to_string(),
-        paragraphs: paragraphs.to_vec(),
-        word_count: super::word_count(&paragraphs.join("\n\n")),
-        model: model.to_string(),
-    };
-    with_texts(file_of(conn), |r| async move { r.save(&text).await })
-}
-
-fn version_of(req: &Request) -> ChapterVersion {
-    ChapterVersion {
-        chapter_id: req.chapter_id,
-        lang: req.lang.clone(),
-        style: req.style.clone(),
-    }
 }
 
 /// The AI text of a chapter in `lang` and `style`, if it was made.
@@ -731,10 +174,6 @@ pub fn chapter_at(conn: &Connection, novel_id: i64, index: usize) -> rusqlite::R
         |r| r.get(0),
     )
     .optional()
-}
-
-fn parallel_default() -> usize {
-    PARALLEL_DEFAULT
 }
 
 /// What the reader asked to translate right away: the paragraphs it selected, by their
@@ -790,13 +229,7 @@ pub fn passage(
     llm: Arc<dyn Chat>,
     req: &PassageRequest,
 ) -> Result<Passage, AiError> {
-    check_request(&Request {
-        novel_id: req.novel_id,
-        chapter_id: req.chapter_id,
-        lang: req.lang.clone(),
-        style: req.style.clone(),
-        glossary: req.glossary,
-    })?;
+    check_target(&req.lang, &req.style)?;
     let raw = raw_blocks(conn, req.chapter_id)?;
     // The reader's list → positions: the AI text's rows skip the blocks it has none for.
     let shown_positions: Vec<i64> = if req.from_ai {
@@ -826,7 +259,6 @@ pub fn passage(
         return Err(AiError::Other("nothing to translate".into()));
     }
     let paras: Vec<String> = picked.iter().map(|(_, p)| p.clone()).collect();
-    let text = paras.join("\n\n");
     // Told from the whole chapter: a short selection says too little of its language.
     let whole: Vec<&str> = raw
         .iter()
@@ -853,9 +285,6 @@ pub fn passage(
         },
         _,
     ) = book_settings(conn, req.novel_id)?;
-    let mut genre_terms = super::genre_terms::load(&genre, &req.lang).without(&terms);
-    genre_terms.near(&text);
-    let cast = super::cast::load(conn, req.novel_id, &text, &req.lang)?;
     let flow = PassageFlow {
         db: conn.path().unwrap_or_default().to_string(),
         req: req.clone(),
@@ -863,12 +292,9 @@ pub fn passage(
         paras,
         before,
         terms,
-        genre_terms,
         genre,
         instructions,
-        cast,
-        recall: super::wiki::Recall::default(),
-        global: super::global_wiki::Hits::default(),
+        notes: serde_json::Value::Null,
         out: Vec::new(),
         saved: false,
     };
@@ -894,14 +320,10 @@ struct PassageFlow {
     /// The end of the paragraph before the passage, as context.
     before: Option<String>,
     terms: Vec<(String, String)>,
-    #[serde(default)]
-    genre_terms: super::genre_terms::Terms,
     genre: String,
     instructions: String,
-    cast: super::cast::Cast,
-    recall: super::wiki::Recall,
-    #[serde(default)]
-    global: super::global_wiki::Hits,
+    /// What the book's memory recalled for the passage (`BookMemory::recall`).
+    notes: serde_json::Value,
     out: Vec<String>,
     saved: bool,
 }
@@ -931,14 +353,26 @@ fn passage_flow(llm: Arc<dyn Chat>) -> ai_kit::Flow {
     }
 }
 
-/// The recall step of a passage, as a chapter's (`recall_chapter`) without the LLM.
-fn recall_passage(f: &mut PassageFlow) -> Result<(), AiError> {
-    let conn = super::db::open(std::path::Path::new(&f.db))?;
-    super::wiki::index_names(&conn, None, f.req.novel_id, &f.req.lang)?;
+impl PassageFlow {
+    fn memory(&self) -> LegacyBookMemory {
+        LegacyBookMemory::new(std::path::Path::new(&self.db))
+    }
+
+    fn at(&self) -> MemoryAt {
+        MemoryAt {
+            novel_id: self.req.novel_id,
+            chapter_id: self.req.chapter_id,
+            lang: self.req.lang.clone(),
+        }
+    }
+}
+
+/// The recall step of a passage, as a chapter's without the LLM.
+fn recall_passage(f: &mut PassageFlow) -> Result<(), AppError> {
     let text = f.paras.join("\n\n");
-    f.recall = super::wiki::recall(&conn, None, f.req.novel_id, &text, &f.req.lang)?;
-    f.global = global_recall(&conn, f.req.novel_id, &text, &f.req.lang)?;
-    f.genre_terms = std::mem::take(&mut f.genre_terms).without(&f.global.pairs());
+    f.notes = f
+        .memory()
+        .recall(&f.at(), &text, &f.genre, &f.terms, None)?;
     Ok(())
 }
 
@@ -947,32 +381,22 @@ fn recall_passage(f: &mut PassageFlow) -> Result<(), AiError> {
 fn translate_passage(f: &mut PassageFlow, llm: Arc<dyn Chat>) -> Result<(), AiError> {
     let base = translate_prompt(AUTO, &f.req.lang, &f.req.style, &f.terms, "")
         + &book_rules(&f.genre, &f.req.lang, &f.instructions);
+    let (memory, at) = (Arc::new(f.memory()), f.at());
     let prompt = |part: &str| {
-        let mut s = format!(
-            "{base}{}{}{}{}",
-            f.genre_terms.prompt(part),
-            f.global.prompt(part),
-            f.recall.prompt(part),
-            f.cast.prompt(part)
-        );
+        let mut s = format!("{base}{}", memory.hints(&at, &f.notes, part, false));
         if let Some(c) = &f.before {
             s.push_str(&context_prompt(c));
         }
         s
     };
-    let (db, novel_id, chapter_id, lang) = (
-        f.db.clone(),
-        f.req.novel_id,
-        f.req.chapter_id,
-        f.req.lang.clone(),
-    );
-    let (db2, lang2, model) = (db.clone(), lang.clone(), llm.clone());
+    let (m1, a1, model) = (memory.clone(), at.clone(), llm.clone());
+    let (m2, a2) = (memory.clone(), at.clone());
     let tools = PartTools::new(
         &f.genre,
-        Arc::new(move |q: &str| lookup_in(&db, novel_id, &lang, model.as_ref(), q)),
-        Arc::new(move |facts: &str| keep_in(&db2, novel_id, chapter_id, &lang2, facts)),
+        Arc::new(move |q: &str| m1.lookup(&a1, model.as_ref(), q)),
+        Arc::new(move |facts: &str| m2.keep_part(&a2, facts)),
     );
-    let extract = super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &f.genre);
+    let extract = memory.facts_prompt(&f.genre);
     let paras: Vec<&str> = f.paras.iter().map(String::as_str).collect();
     let reply = answer_part(llm.as_ref(), &prompt, &extract, &paras, Some(&tools))?;
     let (body, _) = split_reply(&reply);
@@ -1011,8 +435,13 @@ pub fn strip(conn: &Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use bennovel_core::modules::translate::parts::{run_parts, PartRun, Parts, SystemPrompt};
+    use bennovel_core::modules::translate::reply_text::split_paragraphs;
+    use bennovel_core::modules::translate::reply_text::WIKI_MARK;
+    use bennovel_core::modules::translate::PARALLEL_DEFAULT;
     use bennovel_core::modules::translate::{TranslationRepo, Version};
     use bennovel_infra::modules::translate::SeaOrmTranslationRepo;
+    use std::sync::atomic::AtomicBool;
 
     use bennovel_core::modules::translate::parts::{Progress, CHUNK_CHARS};
     use bennovel_core::modules::wiki::flows::learn_prompts::{PART_FACTS, PART_LOOKUP, PART_TEXT};

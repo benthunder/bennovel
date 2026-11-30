@@ -1,0 +1,149 @@
+use super::memory_notes::MemoryNotes;
+use crate::library::{cast, db, genre_terms, global_wiki, wiki};
+use bennovel_core::ai_kit::{AiError, Chat};
+use bennovel_core::modules::translate::reply_text::WIKI_MARK;
+use bennovel_core::modules::translate::{BookMemory, MemoryAt};
+use bennovel_core::shared::AppError;
+use rusqlite::Connection;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// `BookMemory` over the library's legacy stores (wiki with its vector search, cast,
+/// genre terms, global wiki), until they move to SeaORM adapters.
+pub struct LegacyBookMemory {
+    db: PathBuf,
+}
+
+impl LegacyBookMemory {
+    pub fn new(db: &Path) -> Self {
+        Self {
+            db: db.to_path_buf(),
+        }
+    }
+
+    fn open(&self) -> Result<Connection, AppError> {
+        Ok(db::open(&self.db).map_err(AiError::from)?)
+    }
+
+    /// The vector search of the global wiki, in the book's source language.
+    fn global(conn: &Connection, at: &MemoryAt, text: &str) -> rusqlite::Result<global_wiki::Hits> {
+        let src = wiki::book_src(conn, at.novel_id)?;
+        global_wiki::hits(conn, text, &src, &at.lang)
+    }
+
+    /// The wiki looked up again for a part, with what the text's recall found.
+    fn fresh_recall(&self, at: &MemoryAt, notes: &MemoryNotes, part: &str) -> String {
+        let fresh = db::open(&self.db)
+            .and_then(|conn| wiki::recall(&conn, None, at.novel_id, part, &at.lang));
+        match fresh {
+            Ok(r) => r.with(&notes.recall).prompt(part),
+            Err(e) => {
+                eprintln!("ai part recall: {e}");
+                notes.recall.prompt(part)
+            }
+        }
+    }
+}
+
+impl BookMemory for LegacyBookMemory {
+    fn recall(
+        &self,
+        at: &MemoryAt,
+        text: &str,
+        genre: &str,
+        glossary: &[(String, String)],
+        llm: Option<&dyn Chat>,
+    ) -> Result<Value, AppError> {
+        let conn = self.open()?;
+        let cast = cast::load(&conn, at.novel_id, text, &at.lang).map_err(AiError::from)?;
+        let mut terms = genre_terms::load(genre, &at.lang).without(glossary);
+        // Spellings the table has no exact match for, through its vector table.
+        terms.near(text);
+        wiki::index_names(&conn, None, at.novel_id, &at.lang)?;
+        let recall =
+            wiki::recall(&conn, llm, at.novel_id, text, &at.lang).map_err(AiError::from)?;
+        let global = Self::global(&conn, at, text).map_err(AiError::from)?;
+        let notes = MemoryNotes {
+            genre_terms: terms.without(&global.pairs()),
+            global,
+            recall,
+            cast,
+        };
+        serde_json::to_value(notes).map_err(|e| AppError::Other(e.to_string()))
+    }
+
+    fn hints(&self, at: &MemoryAt, notes: &Value, part: &str, fresh: bool) -> String {
+        let notes: MemoryNotes = serde_json::from_value(notes.clone()).unwrap_or_default();
+        let recall = match fresh {
+            true => self.fresh_recall(at, &notes, part),
+            false => notes.recall.prompt(part),
+        };
+        format!(
+            "{}{}{recall}{}",
+            notes.genre_terms.prompt(part),
+            notes.global.prompt(part),
+            notes.cast.prompt(part)
+        )
+    }
+
+    fn facts_prompt(&self, genre: &str) -> String {
+        wiki::extract_prompt(wiki::WIKI_LANG, WIKI_MARK, genre)
+    }
+
+    fn lookup(&self, at: &MemoryAt, llm: &dyn Chat, name: &str) -> String {
+        let found = db::open(&self.db)
+            .and_then(|conn| wiki::lookup(&conn, Some(llm), at.novel_id, &at.lang, name));
+        match found {
+            Ok(v) => v.to_string(),
+            Err(e) => format!("{{\"error\": {}}}", Value::String(e.to_string())),
+        }
+    }
+
+    fn keep_part(&self, at: &MemoryAt, facts: &str) {
+        let r = wiki::learn_part(&self.db, at.novel_id, at.chapter_id, &at.lang, facts);
+        if let Err(e) = r {
+            eprintln!("ai wiki part: {e}");
+        }
+    }
+
+    fn has_facts(&self, found: &[String]) -> bool {
+        wiki::has_found(found)
+    }
+
+    fn settled_names(
+        &self,
+        at: &MemoryAt,
+        found: &[String],
+    ) -> Result<Vec<(String, String)>, AppError> {
+        let conn = self.open()?;
+        Ok(wiki::settled_names(&conn, at.novel_id, found).map_err(AiError::from)?)
+    }
+
+    fn keep_found(&self, at: &MemoryAt, found: &[String]) -> Result<(), AppError> {
+        let conn = self.open()?;
+        wiki::keep_found(&conn, at.chapter_id, wiki::WIKI_LANG, found).map_err(AiError::from)?;
+        cast::keep(&conn, at.novel_id, at.chapter_id, &at.lang, found).map_err(AiError::from)?;
+        Ok(())
+    }
+
+    fn learn(
+        &self,
+        at: &MemoryAt,
+        llm: Arc<dyn Chat>,
+        source: &str,
+        translated: &str,
+        found: &[String],
+    ) -> Result<(), AppError> {
+        Ok(wiki::learn_quietly(
+            &self.db,
+            llm,
+            at.novel_id,
+            at.chapter_id,
+            wiki::WIKI_LANG,
+            source,
+            translated,
+            found,
+        )?)
+    }
+}

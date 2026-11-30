@@ -1,6 +1,7 @@
 //! Fakes shared by all tests (also other crates', with feature `testing`).
 //! Never define a fake inside one test file.
 
+mod fake_book_memory;
 mod fake_books_repo;
 mod fake_chapter_facts_repo;
 mod fake_chat;
@@ -21,6 +22,7 @@ mod fake_wiki_repo;
 mod fn_chat;
 mod wiki_entry;
 
+pub use fake_book_memory::FakeBookMemory;
 pub use fake_books_repo::FakeBooksRepo;
 pub use fake_chapter_facts_repo::FakeChapterFactsRepo;
 pub use fake_chat::FakeChat;
