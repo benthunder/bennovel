@@ -117,11 +117,6 @@ pub fn paragraphs_or(
     Ok(found)
 }
 
-/// SQL: whether `chapter_translations` row `t` has any text.
-pub const HAS_TEXT: &str = "(exists (select 1 from segments s where s.chapter_id = t.chapter_id
-    and s.lang = t.lang and s.style = coalesce(t.style, ''))
-  or (length(trim(t.content)) > 0 and trim(t.content) <> '[]'))";
-
 /// The migration: every `chapter_translations.content` becomes segments (a block's
 /// index is its position) and is emptied.
 pub fn migrate_all(conn: &Connection) -> rusqlite::Result<usize> {

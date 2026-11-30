@@ -85,6 +85,67 @@ pub struct Passage {
     pub saved: bool,
 }
 
+/// One chapter waiting in the AI queue (`ai_jobs`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AiJob {
+    pub id: i64,
+    pub novel_id: i64,
+    pub chapter_id: i64,
+    pub lang: String,
+    pub style: String,
+    pub glossary: bool,
+}
+
+impl AiJob {
+    /// What the chapter flow is asked to do for it.
+    pub fn request(&self) -> ChapterRequest {
+        ChapterRequest {
+            novel_id: self.novel_id,
+            chapter_id: self.chapter_id,
+            lang: self.lang.clone(),
+            style: self.style.clone(),
+            glossary: self.glossary,
+        }
+    }
+}
+
+/// A queue row as `tally` counts it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobRow {
+    pub novel_id: i64,
+    pub lang: String,
+    pub style: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub created_at: i64,
+}
+
+/// One queue request's state: per book, language and style.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueProgress {
+    pub novel_id: i64,
+    pub lang: String,
+    pub style: String,
+    pub total: i64,
+    pub done: i64,
+    pub failed: i64,
+    pub queued: i64,
+    pub running: i64,
+    pub paused: i64,
+    /// Why the queue is waiting (a paused chapter's error), else a failed one's.
+    pub error: Option<String>,
+}
+
+/// A request of any book that still has chapters to do, with the book's title.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BookProgress {
+    #[serde(flatten)]
+    pub progress: QueueProgress,
+    pub title: String,
+}
+
 /// A chapter as the reader shows it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

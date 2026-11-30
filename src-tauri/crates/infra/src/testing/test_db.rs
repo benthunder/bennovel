@@ -1,6 +1,6 @@
 use crate::connect;
 use crate::entities::{
-    ai_book, ai_book_pref, ai_part, author, chapter, chapter_image, chapter_translation,
+    ai_book, ai_book_pref, ai_job, ai_part, author, chapter, chapter_image, chapter_translation,
     chapter_wiki_fact, global_wiki, glossary_entry, novel, novel_translation, reading_history,
     rule_list, segment, sync_state, tombstone, wiki_book, wiki_chapter, wiki_entry,
     wiki_merge_block, wiki_merge_skip, wiki_note, wiki_relation,
@@ -32,6 +32,7 @@ pub async fn test_db() -> DatabaseConnection {
     create(&db, segment::Entity).await;
     create(&db, chapter_wiki_fact::Entity).await;
     create(&db, wiki_chapter::Entity).await;
+    create(&db, ai_job::Entity).await;
     create(&db, reading_history::Entity).await;
     create(&db, rule_list::Entity).await;
     create(&db, tombstone::Entity).await;

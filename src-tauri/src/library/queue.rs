@@ -24,8 +24,10 @@
 
 use super::db;
 use super::llm::{self, AiError};
-use super::translate::{self, Request};
-use rusqlite::{params, Connection, OptionalExtension};
+use super::translate;
+use crate::modules::translate::{queue_service, AppQueueService};
+use bennovel_core::shared::AppError;
+use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -34,27 +36,19 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Runtime};
 use tokio::sync::mpsc;
 
-/// One chapter to do.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Job {
-    pub id: i64,
-    pub novel_id: i64,
-    pub chapter_id: i64,
-    pub lang: String,
-    pub style: String,
-    pub glossary: bool,
-}
+pub use bennovel_core::modules::translate::{
+    AiJob as Job, BookProgress, QueueProgress as Progress,
+};
 
-impl Job {
-    fn request(&self) -> Request {
-        Request {
-            novel_id: self.novel_id,
-            chapter_id: self.chapter_id,
-            lang: self.lang.clone(),
-            style: self.style.clone(),
-            glossary: self.glossary,
-        }
-    }
+/// Runs `work` on the queue service of the library file `conn` is on.
+fn with_queue<T: Send, Fut: std::future::Future<Output = Result<T, AppError>>>(
+    conn: &Connection,
+    work: impl FnOnce(AppQueueService) -> Fut + Send,
+) -> Result<T, AiError> {
+    let path = std::path::Path::new(conn.path().unwrap_or_default());
+    Ok(crate::shared::block_on_library(path, |db| async move {
+        work(queue_service(db)).await
+    })?)
 }
 
 /// Queues the chapters from `from_index` (0-based) to the end that have no AI text in
@@ -67,210 +61,82 @@ pub fn enqueue(
     lang: &str,
     style: &str,
     glossary: bool,
-) -> rusqlite::Result<usize> {
-    conn.execute(
-        "delete from ai_jobs where novel_id = ?1 and lang = ?2 and style = ?3 and status in ('done', 'failed')",
-        params![novel_id, lang, style],
-    )?;
-    conn.execute(
-        "update ai_jobs set status = 'queued', error = null
-         where novel_id = ?1 and lang = ?2 and style = ?3 and status = 'paused'",
-        params![novel_id, lang, style],
-    )?;
-    conn.execute(
-        &format!("insert or ignore into ai_jobs (novel_id, chapter_id, lang, style, glossary, created_at)
-         select c.novel_id, c.id, ?3, ?4, ?5, ?6 from chapters c
-         where c.novel_id = ?1
-           and c.number >= (select number from chapters where novel_id = ?1 order by number limit 1 offset ?2)
-           and exists (select 1 from chapter_translations t where t.chapter_id = c.id and t.source <> 'ai'
-                       and {has_text})
-           and not exists (select 1 from chapter_translations t where t.chapter_id = c.id
-                           and t.lang = ?3 and t.style = ?4 and t.source = 'ai'
-                             and t.state = 'published')", has_text = super::segments::HAS_TEXT),
-        params![novel_id, from_index as i64, lang, style, glossary, db::now_ms()],
-    )
+) -> Result<usize, AiError> {
+    let (lang, style) = (lang.to_string(), style.to_string());
+    with_queue(conn, |q| async move {
+        q.enqueue(novel_id, from_index, &lang, &style, glossary)
+            .await
+    })
 }
 
-/// Marks the next queued chapter running and returns it: requests in the order they
-/// came, chapters in reading order.
-pub fn claim(conn: &Connection) -> rusqlite::Result<Option<Job>> {
-    conn.query_row(
-        "update ai_jobs set status = 'running' where id = (
-           select j.id from ai_jobs j join chapters c on c.id = j.chapter_id
-           where j.status = 'queued' order by j.created_at, c.number limit 1)
-         returning id, novel_id, chapter_id, lang, style, glossary",
-        [],
-        |r| {
-            Ok(Job {
-                id: r.get(0)?,
-                novel_id: r.get(1)?,
-                chapter_id: r.get(2)?,
-                lang: r.get(3)?,
-                style: r.get(4)?,
-                glossary: r.get(5)?,
-            })
-        },
-    )
-    .optional()
+/// Marks the next queued chapter running and returns it.
+pub fn claim(conn: &Connection) -> Result<Option<Job>, AiError> {
+    with_queue(conn, |q| async move { q.claim().await })
 }
 
-pub fn finish(conn: &Connection, id: i64, error: Option<&str>) -> rusqlite::Result<()> {
-    conn.execute(
-        "update ai_jobs set status = ?2, error = ?3 where id = ?1",
-        params![id, if error.is_some() { "failed" } else { "done" }, error],
-    )?;
-    Ok(())
+pub fn finish(conn: &Connection, id: i64, error: Option<&str>) -> Result<(), AiError> {
+    let error = error.map(str::to_string);
+    with_queue(
+        conn,
+        |q| async move { q.finish(id, error.as_deref()).await },
+    )
 }
 
 /// The LLM can't be used right now: the chapter and everything queued after it wait,
 /// with the reason, until the app starts again or the user carries on.
-fn hold(conn: &Connection, id: i64, error: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "update ai_jobs set status = 'paused', error = ?2 where id = ?1 or status = 'queued'",
-        params![id, error],
-    )?;
-    Ok(())
+fn hold(conn: &Connection, id: i64, error: &str) -> Result<(), AiError> {
+    let error = error.to_string();
+    with_queue(conn, |q| async move { q.hold(id, &error).await })
 }
 
-/// A chapter the user paused half way waits with its book (its parts are kept). Left
-/// alone when the book's queue was stopped meanwhile (the row is gone).
-fn set_paused(conn: &Connection, id: i64) -> rusqlite::Result<()> {
-    conn.execute(
-        "update ai_jobs set status = 'paused', error = null where id = ?1 and status = 'running'",
-        [id],
-    )?;
-    Ok(())
+/// A chapter the user paused half way waits with its book (its parts are kept).
+fn set_paused(conn: &Connection, id: i64) -> Result<(), AiError> {
+    with_queue(conn, |q| async move { q.set_paused(id).await })
 }
 
 /// Chapters left running when the app closed go back in the queue, and so do the ones
-/// the LLM could not be used for (paused with an error); the ones the user paused wait.
-pub fn recover(conn: &Connection) -> rusqlite::Result<usize> {
-    conn.execute(
-        "update ai_jobs set status = 'queued', error = null
-         where status = 'running' or (status = 'paused' and error is not null)",
-        [],
-    )
+/// the LLM could not be used for; the ones the user paused wait.
+pub fn recover(conn: &Connection) -> Result<usize, AiError> {
+    with_queue(conn, |q| async move { q.recover().await })
 }
 
-/// Pauses a book's queue: its waiting chapters wait as `paused`. The chapter being
-/// translated stops too, through the queue's stop flag (`Queue::stop`).
-pub fn pause(conn: &Connection, novel_id: i64) -> rusqlite::Result<usize> {
-    conn.execute(
-        "update ai_jobs set status = 'paused', error = null where novel_id = ?1 and status = 'queued'",
-        [novel_id],
-    )
+/// Pauses a book's queue; the chapter being translated stops through `Queue::stop`.
+pub fn pause(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
+    with_queue(conn, |q| async move { q.pause(novel_id).await })
 }
 
 /// Carries on a book's paused chapters.
-pub fn resume(conn: &Connection, novel_id: i64) -> rusqlite::Result<usize> {
-    conn.execute(
-        "update ai_jobs set status = 'queued', error = null where novel_id = ?1 and status = 'paused'",
-        [novel_id],
-    )
+pub fn resume(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
+    with_queue(conn, |q| async move { q.resume(novel_id).await })
 }
 
 /// Tries a book's failed chapters again; each starts from the parts it has.
-pub fn retry(conn: &Connection, novel_id: i64) -> rusqlite::Result<usize> {
-    conn.execute(
-        "update ai_jobs set status = 'queued', error = null where novel_id = ?1 and status = 'failed'",
-        [novel_id],
-    )
+pub fn retry(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
+    with_queue(conn, |q| async move { q.retry(novel_id).await })
 }
 
-/// Stops a book's queue: chapters waiting or paused are taken out, and the one being
-/// translated stops through the queue's stop flag. Chapters done so far stay, and so
-/// do the parts of the unfinished ones, for when the book is asked again.
-pub fn cancel(conn: &Connection, novel_id: i64) -> rusqlite::Result<usize> {
-    conn.execute(
-        "delete from ai_jobs where novel_id = ?1 and status in ('queued', 'paused', 'running')",
-        [novel_id],
-    )
+/// Stops a book's queue; chapters done so far stay, and so do the unfinished ones' parts.
+pub fn cancel(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
+    with_queue(conn, |q| async move { q.cancel(novel_id).await })
 }
 
-/// One request's state: per book, language and style.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Progress {
-    pub novel_id: i64,
-    pub lang: String,
-    pub style: String,
-    pub total: i64,
-    pub done: i64,
-    pub failed: i64,
-    pub queued: i64,
-    pub running: i64,
-    pub paused: i64,
-    /// Why the queue is waiting, when the LLM could not be used (an `AiError` text).
-    pub error: Option<String>,
+pub fn progress(conn: &Connection, novel_id: i64) -> Result<Vec<Progress>, AiError> {
+    with_queue(conn, |q| async move { q.progress(novel_id).await })
 }
 
-pub fn progress(conn: &Connection, novel_id: i64) -> rusqlite::Result<Vec<Progress>> {
-    let mut stmt = conn.prepare(
-        "select novel_id, lang, style, count(*), sum(status = 'done'), sum(status = 'failed'),
-           sum(status = 'queued'), sum(status = 'running'), sum(status = 'paused'),
-           coalesce(max(case when status = 'paused' then error end),
-                    max(case when status = 'failed' then error end))
-         from ai_jobs where novel_id = ?1 group by lang, style order by min(created_at) desc",
-    )?;
-    let rows = stmt.query_map([novel_id], progress_row)?;
-    rows.collect()
+/// Every request with chapters left, with its book's title (the pipeline panel).
+pub fn progress_all(conn: &Connection) -> Result<Vec<BookProgress>, AiError> {
+    with_queue(conn, |q| async move { q.progress_all().await })
 }
 
-fn progress_row(r: &rusqlite::Row) -> rusqlite::Result<Progress> {
-    Ok(Progress {
-        novel_id: r.get(0)?,
-        lang: r.get(1)?,
-        style: r.get(2)?,
-        total: r.get(3)?,
-        done: r.get(4)?,
-        failed: r.get(5)?,
-        queued: r.get(6)?,
-        running: r.get(7)?,
-        paused: r.get(8)?,
-        error: r.get(9)?,
-    })
+/// Takes a book's request out of the queue altogether; its translations stay.
+pub fn clear(conn: &Connection, novel_id: i64) -> Result<usize, AiError> {
+    with_queue(conn, |q| async move { q.clear(novel_id).await })
 }
 
-/// A request of any book that still has chapters to do, paused or failed, with the
-/// book's title: what the app's pipeline panel lists.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct BookProgress {
-    #[serde(flatten)]
-    pub progress: Progress,
-    pub title: String,
-}
-
-pub fn progress_all(conn: &Connection) -> rusqlite::Result<Vec<BookProgress>> {
-    let mut stmt = conn.prepare(
-        "select novel_id, lang, style, count(*), sum(status = 'done'), sum(status = 'failed'),
-           sum(status = 'queued'), sum(status = 'running'), sum(status = 'paused'),
-           coalesce(max(case when status = 'paused' then error end),
-                    max(case when status = 'failed' then error end))
-         from ai_jobs group by novel_id, lang, style
-         having sum(status <> 'done') > 0 order by min(created_at)",
-    )?;
-    let rows = stmt
-        .query_map([], progress_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    rows.into_iter()
-        .map(|p| {
-            let title = book_title(conn, p.novel_id)?.unwrap_or_default();
-            Ok(BookProgress { progress: p, title })
-        })
-        .collect()
-}
-
-/// Takes a book's request out of the queue altogether: every row, done and failed ones
-/// too, so nothing of it shows any more. The chapters translated so far stay.
-pub fn clear(conn: &Connection, novel_id: i64) -> rusqlite::Result<usize> {
-    conn.execute("delete from ai_jobs where novel_id = ?1", [novel_id])
-}
-
-fn progress_of(conn: &Connection, job: &Job) -> rusqlite::Result<Option<Progress>> {
-    Ok(progress(conn, job.novel_id)?
-        .into_iter()
-        .find(|p| p.lang == job.lang && p.style == job.style))
+fn progress_of(conn: &Connection, job: &Job) -> Result<Option<Progress>, AiError> {
+    let job = job.clone();
+    with_queue(conn, |q| async move { q.progress_of(&job).await })
 }
 
 /// Errors that stop the whole queue instead of one chapter: they would fail every
@@ -866,14 +732,8 @@ fn step(
 }
 
 /// The book's title in its own language, for the notifications.
-pub fn book_title(conn: &Connection, novel_id: i64) -> rusqlite::Result<Option<String>> {
-    conn.query_row(
-        "select t.title from novels n join novel_translations t
-           on t.novel_id = n.id and t.lang = n.original_lang where n.id = ?1",
-        [novel_id],
-        |r| r.get(0),
-    )
-    .optional()
+pub fn book_title(conn: &Connection, novel_id: i64) -> Result<Option<String>, AiError> {
+    with_queue(conn, |q| async move { q.book_title(novel_id).await })
 }
 
 /// Which notification to show.
@@ -935,6 +795,7 @@ fn notify<R: Runtime>(app: &AppHandle<R>, db: &PathBuf, note: Note, title: &str,
 
 #[cfg(test)]
 mod tests {
+    use super::translate::Request;
     use super::*;
     use crate::library::translate::tests::{book, Fake};
 
