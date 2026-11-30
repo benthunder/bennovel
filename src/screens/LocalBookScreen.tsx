@@ -992,7 +992,7 @@ function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout
           </span>
           {isAi && <button style={link} onClick={() => onShowOriginal(true)}>{t('ai.showOriginal')}</button>}
           {!isAi && ai && <button style={link} onClick={() => onShowOriginal(false)}>{t('ai.showAi')}</button>}
-          {onTranslate && missing && (
+          {onTranslate && missing && !(viewLang === lang && lang !== 'vi') && (
             <button onClick={onTranslate}
               style={{ display: 'inline-flex', alignItems: 'center', gap: 6, height: 30, padding: '0 12px', borderRadius: 999, border: 'none', background: st.accent, color: 'var(--color-bg)', font: 'inherit', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>
               <SparklesIcon size={13} />{t(viewLang === lang ? 'ai.rewriteInto' : 'ai.translateInto', { lang: langName(viewLang) })}

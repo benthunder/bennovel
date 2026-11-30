@@ -464,6 +464,7 @@ export const en = {
   'pipe.resume': 'Carry on',
   'pipe.remove': 'Remove',
   'ai.err.stopped': 'Translation stopped.',
+  'ai.err.rewriteViOnly': 'The text is already in this language. Rewriting is only offered for Vietnamese.',
   'pipe.collapse': 'Collapse',
   'pipe.draftEmpty': 'No part is back yet. The first one shows here as soon as it is.',
   'pipe.draftOver': 'This chapter is done. Open it in the reader for the full text.',
