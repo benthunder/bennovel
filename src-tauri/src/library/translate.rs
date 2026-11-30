@@ -578,17 +578,7 @@ pub fn detect(_conn: &Connection, _llm: &dyn Chat, _novel_id: i64) -> Result<Str
     Ok(AUTO.to_string())
 }
 
-pub(crate) fn lang_name(code: &str) -> &str {
-    match code {
-        "en" => "English",
-        "vi" => "Vietnamese",
-        "zh" => "Chinese",
-        "ko" => "Korean",
-        "ja" => "Japanese",
-        "auto" => "the source language",
-        other => other,
-    }
-}
+pub(crate) use bennovel_core::shared::lang_name;
 
 fn style_rule(style: &str) -> &'static str {
     match style {

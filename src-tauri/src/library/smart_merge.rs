@@ -13,7 +13,7 @@ use super::rules::Rule;
 use super::wiki::{self, Entry, WIKI_LANG};
 pub(crate) use bennovel_core::modules::wiki::merge_rules::{key, rule_ok, rules_for, safe_find};
 pub use bennovel_core::modules::wiki::{
-    merge_sets, EntryMerge, MergeApplied as Applied, MergePick as Pick, MergeReason as Reason,
+    merge_sets, EntryMerge, MergeApplied as Applied, MergePick as Pick,
     MergeSuggestion as Suggestion,
 };
 use bennovel_core::shared::replace_words;

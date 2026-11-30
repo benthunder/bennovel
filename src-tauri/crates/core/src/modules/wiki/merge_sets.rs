@@ -277,17 +277,7 @@ pub fn for_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn entry(uid: &str, kind: &str, raw: &str, vi: &str) -> WikiEntry {
-        WikiEntry {
-            uid: uid.into(),
-            kind: kind.into(),
-            name: raw.into(),
-            names: BTreeMap::from([("vi".to_string(), vi.to_string())]),
-            source: "ai".into(),
-            ..Default::default()
-        }
-    }
+    use crate::testing::wiki_entry as entry;
 
     fn pairs(s: &[MergeSuggestion]) -> Vec<(&str, &str, MergeReason)> {
         s.iter()

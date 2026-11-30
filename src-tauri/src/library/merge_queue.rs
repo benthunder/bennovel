@@ -194,7 +194,7 @@ pub fn status(conn: &Connection, novel_id: i64) -> rusqlite::Result<Status> {
     if s.done == 0 {
         return Ok(s);
     }
-    let rec = Records::load(conn, novel_id)?;
+    let rec = smart_merge_ai::records(conn, novel_id)?;
     let mut stmt = conn.prepare(
         "select groups from wiki_merge_blocks where novel_id = ?1 and status = 'done' order by idx",
     )?;
@@ -301,7 +301,7 @@ pub fn run(db_file: &Path, llm: &(dyn Chat + Sync), told: &(dyn Fn(Status) + Syn
                 while let Ok(Some((novel_id, idx, uids))) = claim(&conn) {
                     let rec = match books.get(&novel_id) {
                         Some(r) => r,
-                        None => match Records::load(&conn, novel_id) {
+                        None => match smart_merge_ai::records(&conn, novel_id) {
                             Ok(r) => books.entry(novel_id).or_insert(r),
                             Err(e) => {
                                 let _ = finish(&conn, novel_id, idx, Err(&e.to_string()));
