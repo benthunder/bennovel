@@ -901,7 +901,7 @@ pub async fn ai_translate_passage<R: Runtime>(
         let model = llm_for(&conn)?;
         translate::passage(
             &conn,
-            &model,
+            std::sync::Arc::new(model),
             &translate::PassageRequest {
                 novel_id,
                 chapter_id,
@@ -1029,6 +1029,11 @@ pub async fn ai_translate_book<R: Runtime>(
             return Err(AiError::Other(format!("unsupported {lang} / {style}")));
         }
         let model = llm_for(&conn)?;
+        // Rewriting is for Vietnamese only: a book already in another language asked
+        // for is not queued.
+        if let Ok(first) = chapter_id(&conn, novel_id, from_index) {
+            translate::check_rewrite_chapter(&conn, first, &lang)?;
+        }
         let source = translate::detect(&conn, &model, novel_id)?;
         let queued = queue::enqueue(&conn, novel_id, from_index, &lang, &style, glossary)?;
         Ok((queued, source))
@@ -1250,6 +1255,37 @@ pub async fn wiki_search<R: Runtime>(
 ) -> Result<Vec<wiki::Entry>, AiError> {
     let path = db_path(&app, &user)?;
     ai_blocking(move || wiki::search(&db::open(&path)?, novel_id, &query, 50)).await
+}
+
+/// The user's global wiki, for every book (global_wiki.rs).
+#[tauri::command]
+pub async fn global_wiki_list<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+) -> Result<Vec<super::global_wiki::GlobalEntry>, AiError> {
+    let path = db_path(&app, &user)?;
+    ai_blocking(move || Ok(super::global_wiki::list(&db::open(&path)?)?)).await
+}
+
+#[tauri::command]
+pub async fn global_wiki_save<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    entry: super::global_wiki::GlobalInput,
+) -> Result<super::global_wiki::GlobalEntry, AiError> {
+    let path = db_path(&app, &user)?;
+    ai_blocking(move || super::global_wiki::save(&db::open(&path)?, entry).map_err(AiError::Other))
+        .await
+}
+
+#[tauri::command]
+pub async fn global_wiki_remove<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    uid: String,
+) -> Result<(), AiError> {
+    let path = db_path(&app, &user)?;
+    ai_blocking(move || Ok(super::global_wiki::remove(&db::open(&path)?, &uid)?)).await
 }
 
 /// Adds or edits an entry (the user's from now on).

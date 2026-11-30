@@ -33,6 +33,11 @@ pub enum AiError {
     /// are kept.
     #[error("llm-stopped")]
     Stopped,
+    /// The text is already in the language asked for and that language is not
+    /// Vietnamese: rewriting (polishing a text in its own language) is offered for
+    /// Vietnamese only.
+    #[error("llm-rewrite-vi-only")]
+    RewriteViOnly,
     /// The reply stopped at the model's length limit (`finish_reason: length`); what
     /// came before it. Not tried again as it is: the caller asks for less instead.
     #[error("llm-other: the reply was cut off at the model's length limit")]

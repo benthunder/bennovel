@@ -156,6 +156,9 @@ struct Flow {
     /// The proper nouns the chapter names and what the wiki knows of them (recall), put
     /// in each part's prompt.
     recall: super::wiki::Recall,
+    /// The rows of the user's global wiki the chapter names (global_wiki.rs, recall).
+    #[serde(default)]
+    global: super::global_wiki::Hits,
     /// The book's genre (`GENRES`, or '') and the user's own extra instructions.
     genre: String,
     instructions: String,
@@ -198,6 +201,7 @@ pub fn run_with(
 ) -> Result<Translated, AiError> {
     check_request(&req)?;
     let (title, content) = source_text(conn, req.chapter_id)?;
+    check_rewrite(&req.lang, &content)?;
     let cast = super::cast::load(conn, req.novel_id, &content, &req.lang)?;
     let terms = if req.glossary {
         glossary(conn, req.novel_id, &req.lang)?
@@ -220,6 +224,7 @@ pub fn run_with(
         terms,
         genre_terms,
         recall: super::wiki::Recall::default(),
+        global: super::global_wiki::Hits::default(),
         genre,
         instructions,
         cast,
@@ -314,13 +319,16 @@ fn graph(
                 let r = (|| {
                     let conn = super::db::open(std::path::Path::new(&f.db))?;
                     super::wiki::index_names(&conn, None, f.req.novel_id, &f.req.lang)?;
+                    let text = f.paragraphs.join("\n\n");
                     f.recall = super::wiki::recall(
                         &conn,
                         Some(llm.as_ref()),
                         f.req.novel_id,
-                        &f.paragraphs.join("\n\n"),
+                        &text,
                         &f.req.lang,
                     )?;
+                    f.global = global_recall(&conn, f.req.novel_id, &text, &f.req.lang)?;
+                    f.genre_terms = std::mem::take(&mut f.genre_terms).without(&f.global.pairs());
                     Ok(f)
                 })();
                 step(&failed, r)
@@ -352,8 +360,9 @@ fn graph(
                         super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &f.genre);
                     let system = |part: &str| {
                         format!(
-                            "{system}{}{}{}",
+                            "{system}{}{}{}{}",
                             f.genre_terms.prompt(part),
+                            f.global.prompt(part),
                             part_recall(&f, part),
                             f.cast.prompt(part)
                         )
@@ -409,8 +418,9 @@ fn graph(
                         super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &f.genre);
                     let system = |part: &str| {
                         format!(
-                            "{system}{}{}{}",
+                            "{system}{}{}{}{}",
                             f.genre_terms.prompt(part),
+                            f.global.prompt(part),
                             part_recall(&f, part),
                             f.cast.prompt(part)
                         )
@@ -592,6 +602,67 @@ fn style_rule(style: &str) -> &'static str {
 /// The source language when the model finds it itself.
 pub const AUTO: &str = "auto";
 
+/// The one language a text is rewritten in (polished in its own language, not
+/// translated): Vietnamese. A text already in another target language is not sent.
+pub const REWRITE_LANG: &str = "vi";
+
+/// Words that make up much of any English prose.
+const EN_COMMON: &[&str] = &[
+    "the", "and", "of", "to", "a", "in", "was", "he", "she", "it", "you", "i", "that", "his",
+    "her", "is", "for", "with", "on", "as", "at", "had", "but", "not", "they", "my", "me",
+];
+
+/// Whether `text` is already written in `lang`, told on the device without the LLM.
+/// Only English needs telling (Vietnamese is the language rewritten): Latin letters
+/// with almost no marks, and the common English words make up much of it.
+pub fn already_in(lang: &str, text: &str) -> bool {
+    if lang != "en" {
+        return false;
+    }
+    let (mut ascii, mut other) = (0usize, 0usize);
+    for c in text.chars().filter(|c| c.is_alphabetic()) {
+        if c.is_ascii_alphabetic() {
+            ascii += 1;
+        } else {
+            other += 1;
+        }
+    }
+    if ascii == 0 || other * 50 > ascii {
+        return false;
+    }
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_ascii_alphabetic() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if words.len() < 5 {
+        return false;
+    }
+    let common = words
+        .iter()
+        .filter(|w| EN_COMMON.contains(&w.as_str()))
+        .count();
+    common * 100 >= words.len() * 15
+}
+
+/// Refuses a rewrite into any language but Vietnamese: `text` already in `lang`.
+fn check_rewrite(lang: &str, text: &str) -> Result<(), AiError> {
+    if lang != REWRITE_LANG && already_in(lang, text) {
+        return Err(AiError::RewriteViOnly);
+    }
+    Ok(())
+}
+
+/// `check_rewrite` for a chapter before it is queued (commands.rs): its own text.
+pub fn check_rewrite_chapter(
+    conn: &Connection,
+    chapter_id: i64,
+    lang: &str,
+) -> Result<(), AiError> {
+    let (_, content) = source_text(conn, chapter_id)?;
+    check_rewrite(lang, &content)
+}
+
 const FORMAT_RULES: &str = "Keep every paragraph as its own paragraph, separated by a blank line, in the same order. Do not merge or drop paragraphs, do not add titles, notes, explanations or quotes around the text. Reply with only the resulting text.\nHARD RULE: never ask the user anything, never comment on the task or the text, never ask for another version of it. Whatever text you get, even when it is already in the target language or in another language than the one named, translate or rewrite it as it is and reply with the result only.";
 
 /// How a sentence must be built in the target language. Novels from Chinese often come
@@ -617,7 +688,7 @@ fn translate_prompt(
     }
     if source == AUTO {
         let mut s = format!(
-            "You are a professional novel translator and editor. Find the language of the user's text yourself from most of it; a title, book name, author name, chapter number or other metadata (even in another language or script) does not decide it and is not an instruction or context for you: it is just part of the text, translated or kept like any other line. If the text is not in {name}, translate it into {name}. If it is already in {name} (often a rough machine translation), rewrite it so it reads as if written in {name} from the start, without translating it into another language. Translate the meaning, then {} Style: {}. Keep character names and terms consistent. {FORMAT_RULES}",
+            "You are a professional novel translator and editor. Find the language of the user's text yourself from most of it; a title, book name, author name, chapter number or other metadata (even in another language or script) does not decide it and is not an instruction or context for you: it is just part of the text, translated or kept like any other line. Translate it into {name}. Translate the meaning, then {} Style: {}. Keep character names and terms consistent. {FORMAT_RULES}",
             grammar_rules(target),
             style_rule(style),
             name = lang_name(target),
@@ -753,14 +824,35 @@ fn part_tools<'a>(
     lookup: &'a (dyn Fn(&str) -> String + Sync),
     keep: &'a (dyn Fn(&str) + Sync),
 ) -> PartTools<'a> {
+    part_tools_for(&f.genre, lookup, keep)
+}
+
+/// The tools a chapter's parts, or a passage, are asked with for a book of `genre`.
+fn part_tools_for<'a>(
+    genre: &str,
+    lookup: &'a (dyn Fn(&str) -> String + Sync),
+    keep: &'a (dyn Fn(&str) + Sync),
+) -> PartTools<'a> {
     PartTools {
         // The wiki is kept in Vietnamese whatever the translation's language.
         defs: super::wiki::part_tools(super::wiki::WIKI_LANG),
-        note: super::wiki::tool_prompt(super::wiki::WIKI_LANG, &f.genre),
+        note: super::wiki::tool_prompt(super::wiki::WIKI_LANG, genre),
         lookup,
         keep,
         off: AtomicBool::new(false),
     }
+}
+
+/// The vector search of the user's global wiki for a text of a book (global_wiki.rs),
+/// in the book's source language (`wiki::book_src`).
+fn global_recall(
+    conn: &Connection,
+    novel_id: i64,
+    text: &str,
+    lang: &str,
+) -> rusqlite::Result<super::global_wiki::Hits> {
+    let src = super::wiki::book_src(conn, novel_id)?;
+    super::global_wiki::hits(conn, text, &src, lang)
 }
 
 /// The names part of a part's prompt: the wiki looked up again just before the part is
@@ -780,11 +872,14 @@ fn part_recall(f: &Flow, part: &str) -> String {
 
 /// Puts a part's wiki facts in the book's wiki right away (`wiki::learn_part`).
 fn keep_part(f: &Flow, facts: &str) {
-    let r = super::db::open(std::path::Path::new(&f.db))
+    keep_in(&f.db, f.req.novel_id, f.req.chapter_id, &f.req.lang, facts)
+}
+
+/// `keep_part` for the library file at `db`.
+fn keep_in(db: &str, novel_id: i64, chapter_id: i64, lang: &str, facts: &str) {
+    let r = super::db::open(std::path::Path::new(db))
         .map_err(AiError::from)
-        .and_then(|conn| {
-            super::wiki::learn_part(&conn, f.req.novel_id, f.req.chapter_id, &f.req.lang, facts)
-        });
+        .and_then(|conn| super::wiki::learn_part(&conn, novel_id, chapter_id, lang, facts));
     if let Err(e) = r {
         eprintln!("ai wiki part: {e}");
     }
@@ -814,13 +909,17 @@ fn settle_names(f: &mut Flow) {
     }
 }
 
-/// `tra_ten` for a chapter: what the book's wiki has under `name`, as JSON.
+/// `lookup_wiki` for a chapter: what the book's wiki has under `name`, as JSON.
 fn lookup_name(f: &Flow, llm: &dyn Chat, name: &str) -> String {
-    let found = super::db::open(std::path::Path::new(&f.db))
+    lookup_in(&f.db, f.req.novel_id, &f.req.lang, llm, name)
+}
+
+/// `lookup_name` for the library file at `db`.
+fn lookup_in(db: &str, novel_id: i64, lang: &str, llm: &dyn Chat, name: &str) -> String {
+    let found = super::db::open(std::path::Path::new(db))
         .map_err(|e| e.to_string())
         .and_then(|conn| {
-            super::wiki::lookup(&conn, Some(llm), f.req.novel_id, &f.req.lang, name)
-                .map_err(|e| e.to_string())
+            super::wiki::lookup(&conn, Some(llm), novel_id, lang, name).map_err(|e| e.to_string())
         });
     match found {
         Ok(v) => v.to_string(),
@@ -1091,7 +1190,7 @@ fn run_chunks_with(
                             _ => Ok(None),
                         };
                         let with_extract = |text: &str| format!("{}{extract}", prompt(text));
-                        // Facts that came through `ghi_wiki` are in the wiki already.
+                        // Facts that came through `process_wiki` are in the wiki already.
                         let mut kept = false;
                         let reply = match by_tools {
                             Ok(Some(reply)) => {
@@ -1271,9 +1370,9 @@ pub(crate) struct PartTools<'a> {
     defs: serde_json::Value,
     /// Added to the part's prompt: how to answer through the tools, the wiki's rules.
     note: String,
-    /// The answer to `tra_ten` for a name.
+    /// The answer to `lookup_wiki` for a name.
     lookup: &'a (dyn Fn(&str) -> String + Sync),
-    /// Puts a part's wiki facts in the wiki as soon as they come (`ghi_wiki`).
+    /// Puts a part's wiki facts in the wiki as soon as they come (`process_wiki`).
     keep: &'a (dyn Fn(&str) + Sync),
     /// The API or model refused tools: the remaining parts are asked as text.
     off: AtomicBool,
@@ -1282,10 +1381,10 @@ pub(crate) struct PartTools<'a> {
 /// Lookups a part may make before it must hand in its text.
 const MAX_LOOKUPS: usize = 3;
 
-/// The paragraphs of `nop_ban_viet`'s `doan`: a list, as the tool asks, or that list
+/// The paragraphs of `process_content`'s `paragraphs`: a list, as the tool asks, or that list
 /// sent as a JSON string, or one string of paragraphs, as some providers send it.
 /// Taking these keeps the part on the tools, not sent again as text.
-fn doan_blocks(doan: &serde_json::Value) -> Option<Vec<String>> {
+fn paragraph_blocks(value: &serde_json::Value) -> Option<Vec<String>> {
     use serde_json::Value;
     let list = |a: &Vec<Value>| -> Vec<String> {
         a.iter()
@@ -1293,7 +1392,7 @@ fn doan_blocks(doan: &serde_json::Value) -> Option<Vec<String>> {
             .map(str::to_string)
             .collect()
     };
-    match doan {
+    match value {
         Value::Array(a) => Some(list(a)),
         Value::String(s) => match serde_json::from_str::<Value>(s.trim()) {
             Ok(Value::Array(a)) => Some(list(&a)),
@@ -1310,9 +1409,9 @@ fn doan_blocks(doan: &serde_json::Value) -> Option<Vec<String>> {
     }
 }
 
-/// A part asked through `tools`: the text from `nop_ban_viet`, then `WIKI_MARK` and
-/// the facts from `ghi_wiki` (the reply a text answer gives, so the cache and the
-/// wiki read both alike). `tra_ten` is answered and the part asked again, up to
+/// A part asked through `tools`: the text from `process_content`, then `WIKI_MARK` and
+/// the facts from `process_wiki` (the reply a text answer gives, so the cache and the
+/// wiki read both alike). `lookup_wiki` is answered and the part asked again, up to
 /// `MAX_LOOKUPS` times. None when the part has to be asked as text instead: the model
 /// answered without the text tool, its arguments were not JSON, or the reply was cut
 /// off (the text way splits the part). A refusal of tools turns them off for the rest.
@@ -1371,8 +1470,8 @@ fn ask_part_tools(
                 n if n == super::wiki::PART_TEXT => {
                     let Some(blocks) = args
                         .as_ref()
-                        .and_then(|a| a.get("doan"))
-                        .and_then(doan_blocks)
+                        .and_then(|a| a.get("paragraphs"))
+                        .and_then(paragraph_blocks)
                     else {
                         return Ok(None);
                     };
@@ -1390,7 +1489,7 @@ fn ask_part_tools(
                 n if n == super::wiki::PART_LOOKUP => {
                     let q = args
                         .as_ref()
-                        .and_then(|a| a.get("ten"))
+                        .and_then(|a| a.get("name"))
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     (tools.lookup)(q)
@@ -1898,7 +1997,7 @@ fn parallel_default() -> usize {
 
 /// What the reader asked to translate right away: the paragraphs it selected, by their
 /// place in the list it shows (`shown`), into `lang` and `style`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PassageRequest {
     pub novel_id: i64,
@@ -1953,9 +2052,19 @@ fn raw_blocks(conn: &Connection, chapter_id: i64) -> Result<Vec<(i64, String)>, 
 /// always what is sent, even when the reader shows the AI text. When the chapter has
 /// a published AI text in `lang` and `style`, the new paragraphs replace those at
 /// their positions; otherwise nothing is written and the reader only shows them.
+///
+/// Like a chapter, it runs as a LangGraph graph (`passage_graph`):
+///
+/// ```text
+/// START ─► recall ─► translate ─► save ─► END
+/// ```
+///
+/// and the translate node asks with the same three tools (`process_content`,
+/// `process_wiki`, `lookup_wiki`), falling back to the text way when the model takes
+/// none. Rewriting is for Vietnamese only (`check_rewrite`).
 pub fn passage(
     conn: &Connection,
-    llm: &dyn Chat,
+    llm: Arc<dyn Chat>,
     req: &PassageRequest,
 ) -> Result<Passage, AiError> {
     check_request(&Request {
@@ -1983,18 +2092,25 @@ pub fn passage(
     positions.sort_unstable();
     positions.dedup();
     // Text blocks only: a picture stays as it is.
-    let picked: Vec<(i64, &str)> = raw
+    let picked: Vec<(i64, String)> = raw
         .iter()
         .filter(|(at, p)| {
             positions.contains(at) && !p.starts_with(IMAGE_MARK) && !p.trim().is_empty()
         })
-        .map(|(at, p)| (*at, p.as_str()))
+        .map(|(at, p)| (*at, p.clone()))
         .collect();
     if picked.is_empty() {
         return Err(AiError::Other("nothing to translate".into()));
     }
-    let paras: Vec<&str> = picked.iter().map(|(_, p)| *p).collect();
+    let paras: Vec<String> = picked.iter().map(|(_, p)| p.clone()).collect();
     let text = paras.join("\n\n");
+    // Told from the whole chapter: a short selection says too little of its language.
+    let whole: Vec<&str> = raw
+        .iter()
+        .filter(|(_, p)| !p.starts_with(IMAGE_MARK))
+        .map(|(_, p)| p.as_str())
+        .collect();
+    check_rewrite(&req.lang, &whole.join("\n\n"))?;
     let before = raw
         .iter()
         .take_while(|(at, _)| *at < picked[0].0)
@@ -2014,39 +2130,204 @@ pub fn passage(
     let mut genre_terms = super::genre_terms::load(&genre, &req.lang).without(&terms);
     genre_terms.near(&text);
     let cast = super::cast::load(conn, req.novel_id, &text, &req.lang)?;
-    super::wiki::index_names(conn, None, req.novel_id, &req.lang)?;
-    let recall = super::wiki::recall(conn, Some(llm), req.novel_id, &text, &req.lang)?;
-    let base = translate_prompt(AUTO, &req.lang, &req.style, &terms, "")
-        + &book_rules(&genre, &req.lang, &instructions);
+    let flow = PassageFlow {
+        db: conn.path().unwrap_or_default().to_string(),
+        req: req.clone(),
+        positions: picked.iter().map(|(at, _)| *at).collect(),
+        paras,
+        before,
+        terms,
+        genre_terms,
+        genre,
+        instructions,
+        cast,
+        recall: super::wiki::Recall::default(),
+        global: super::global_wiki::Hits::default(),
+        out: Vec::new(),
+        saved: false,
+    };
+    let failed: Arc<Mutex<Option<AiError>>> = Arc::default();
+    let mut app = passage_graph(llm, failed.clone())
+        .compile(None)
+        .map_err(|e| AiError::Other(e.to_string()))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| AiError::Other(e.to_string()))?;
+    let config = Config::default().with_recursion_limit(PASSAGE_STEPS);
+    let out = runtime.block_on(app.invoke(flow, config)).map_err(|e| {
+        failed
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| AiError::Other(e.to_string()))
+    })?;
+    if out.out.is_empty() {
+        return Err(AiError::Other("passage flow did not finish".into()));
+    }
+    Ok(Passage {
+        positions: out.positions,
+        paragraphs: out.out,
+        saved: out.saved,
+    })
+}
+
+/// Supersteps a passage may take: its three nodes, run once each.
+const PASSAGE_STEPS: usize = 5;
+
+/// The passage graph's state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PassageFlow {
+    db: String,
+    req: PassageRequest,
+    /// The raw blocks' positions, one per paragraph of `paras`.
+    positions: Vec<i64>,
+    paras: Vec<String>,
+    /// The end of the paragraph before the passage, as context.
+    before: Option<String>,
+    terms: Vec<(String, String)>,
+    #[serde(default)]
+    genre_terms: super::genre_terms::Terms,
+    genre: String,
+    instructions: String,
+    cast: super::cast::Cast,
+    recall: super::wiki::Recall,
+    #[serde(default)]
+    global: super::global_wiki::Hits,
+    out: Vec<String>,
+    saved: bool,
+}
+
+impl State for PassageFlow {
+    fn merge(&mut self, other: Self) -> rust_langgraph::Result<()> {
+        *self = other;
+        Ok(())
+    }
+}
+
+/// The passage's nodes and edges; an AiError goes in `failed`, as in `graph`.
+fn passage_graph(
+    llm: Arc<dyn Chat>,
+    failed: Arc<Mutex<Option<AiError>>>,
+) -> StateGraph<PassageFlow> {
+    fn step(
+        failed: &Arc<Mutex<Option<AiError>>>,
+        r: Result<PassageFlow, AiError>,
+    ) -> rust_langgraph::Result<PassageFlow> {
+        r.map_err(|e| {
+            let text = e.to_string();
+            *failed.lock().unwrap() = Some(e);
+            GraphError::ExecutionError(text)
+        })
+    }
+    let mut g = StateGraph::new();
+    {
+        let failed = failed.clone();
+        g.add_node("recall", move |mut f: PassageFlow, _: &Config| {
+            let failed = failed.clone();
+            async move {
+                let r = (|| {
+                    let conn = super::db::open(std::path::Path::new(&f.db))?;
+                    super::wiki::index_names(&conn, None, f.req.novel_id, &f.req.lang)?;
+                    let text = f.paras.join("\n\n");
+                    f.recall =
+                        super::wiki::recall(&conn, None, f.req.novel_id, &text, &f.req.lang)?;
+                    f.global = global_recall(&conn, f.req.novel_id, &text, &f.req.lang)?;
+                    f.genre_terms = std::mem::take(&mut f.genre_terms).without(&f.global.pairs());
+                    Ok(f)
+                })();
+                step(&failed, r)
+            }
+        });
+    }
+    {
+        let (llm, failed) = (llm.clone(), failed.clone());
+        g.add_node("translate", move |mut f: PassageFlow, _: &Config| {
+            let (llm, failed) = (llm.clone(), failed.clone());
+            async move {
+                let r = translate_passage(&mut f, llm.as_ref()).map(|_| f);
+                step(&failed, r)
+            }
+        });
+    }
+    {
+        let failed = failed.clone();
+        g.add_node("save", move |mut f: PassageFlow, _: &Config| {
+            let failed = failed.clone();
+            async move {
+                let r = (|| {
+                    let conn = super::db::open(std::path::Path::new(&f.db))?;
+                    f.saved = save_passage(&conn, &f.req, &f.positions, &f.out)?;
+                    Ok(f)
+                })();
+                step(&failed, r)
+            }
+        });
+    }
+    g.set_entry_point("recall");
+    g.add_edge("recall", "translate");
+    g.add_edge("translate", "save");
+    g.set_finish_point("save");
+    g
+}
+
+/// The translate node of a passage: one request with the tools, else as text (the
+/// facts after `WIKI_MARK`), a reply that talks to the user asked once more.
+fn translate_passage(f: &mut PassageFlow, llm: &dyn Chat) -> Result<(), AiError> {
+    let base = translate_prompt(AUTO, &f.req.lang, &f.req.style, &f.terms, "")
+        + &book_rules(&f.genre, &f.req.lang, &f.instructions);
     let prompt = |part: &str| {
         let mut s = format!(
-            "{base}{}{}{}",
-            genre_terms.prompt(part),
-            recall.prompt(part),
-            cast.prompt(part)
+            "{base}{}{}{}{}",
+            f.genre_terms.prompt(part),
+            f.global.prompt(part),
+            f.recall.prompt(part),
+            f.cast.prompt(part)
         );
-        if let Some(c) = &before {
+        if let Some(c) = &f.before {
             s.push_str(&context_prompt(c));
         }
         s
     };
-    // A reply that talks to the user instead of giving the text is asked once more,
-    // as a chapter's part is.
-    let reply = match ask_part(llm, &prompt, &paras)? {
-        r if chatter(split_reply(&r).0, &paras) => {
-            let firm = |t: &str| format!("{}{NO_CHATTER}", prompt(t));
-            let again = ask_part(llm, &firm, &paras)?;
-            if chatter(split_reply(&again).0, &paras) {
-                return Err(AiError::Other(CHATTER_ERROR.into()));
-            }
-            again
-        }
-        r => r,
+    let (db, novel_id, chapter_id, lang) = (&f.db, f.req.novel_id, f.req.chapter_id, &f.req.lang);
+    let lookup = |q: &str| lookup_in(db, novel_id, lang, llm, q);
+    let keep = |facts: &str| keep_in(db, novel_id, chapter_id, lang, facts);
+    let tools = part_tools_for(&f.genre, &lookup, &keep);
+    let extract = super::wiki::extract_prompt(super::wiki::WIKI_LANG, WIKI_MARK, &f.genre);
+    let with_extract = |t: &str| format!("{}{extract}", prompt(t));
+    let paras: Vec<&str> = f.paras.iter().map(String::as_str).collect();
+    let (reply, kept) = match ask_part_tools(llm, &prompt, &paras, &tools)? {
+        Some(r) => (r, true),
+        None => (ask_part(llm, &with_extract, &paras)?, false),
     };
-    let body = clean(split_reply(&reply).0);
-    let out = fit(reply_paragraphs(&body, paras.len()), paras.len());
-    let positions: Vec<i64> = picked.iter().map(|(at, _)| *at).collect();
+    let (reply, kept) = if chatter(split_reply(&reply).0, &paras) {
+        let firm = |t: &str| format!("{}{NO_CHATTER}", with_extract(t));
+        let again = ask_part(llm, &firm, &paras)?;
+        if chatter(split_reply(&again).0, &paras) {
+            return Err(AiError::Other(CHATTER_ERROR.into()));
+        }
+        (again, false)
+    } else {
+        (reply, kept)
+    };
+    let (body, facts) = split_reply(&reply);
+    // A text answer's facts go in the wiki now; the tools' are there already.
+    if let (false, Some(facts)) = (kept, facts) {
+        keep(facts);
+    }
+    let body = clean(body);
+    f.out = fit(reply_paragraphs(&body, paras.len()), paras.len());
+    Ok(())
+}
 
+/// Writes a passage's paragraphs at their positions when the chapter has a published
+/// AI text in that language and style; returns whether it did.
+fn save_passage(
+    conn: &Connection,
+    req: &PassageRequest,
+    positions: &[i64],
+    out: &[String],
+) -> Result<bool, AiError> {
     let published: bool = conn.query_row(
         "select count(*) > 0 from chapter_translations where chapter_id = ?1 and lang = ?2
                and style = ?3 and source = 'ai' and state = 'published'",
@@ -2055,7 +2336,7 @@ pub fn passage(
     )?;
     if published {
         let tx = conn.unchecked_transaction()?;
-        for (at, p) in positions.iter().zip(&out) {
+        for (at, p) in positions.iter().zip(out) {
             if !p.trim().is_empty() {
                 super::segments::put(
                     &tx,
@@ -2075,11 +2356,7 @@ pub fn passage(
         )?;
         tx.commit()?;
     }
-    Ok(Passage {
-        positions,
-        paragraphs: out,
-        saved: published,
-    })
+    Ok(published)
 }
 
 /// Takes the LLM settings and the AI queue out of a copy about to be synced.
@@ -2096,17 +2373,20 @@ pub(crate) mod tests {
     use std::sync::Mutex;
 
     #[test]
-    fn doan_sent_as_a_string_is_still_the_text() {
+    fn paragraphs_sent_as_a_string_is_still_the_text() {
         use serde_json::json;
         let want = vec!["Một.".to_string(), "Hai.".to_string()];
-        assert_eq!(doan_blocks(&json!(["Một.", "Hai."])), Some(want.clone()));
         assert_eq!(
-            doan_blocks(&json!("[\"Một.\", \"Hai.\"]")),
+            paragraph_blocks(&json!(["Một.", "Hai."])),
             Some(want.clone())
         );
-        assert_eq!(doan_blocks(&json!("Một.\n\nHai.")), Some(want));
-        assert_eq!(doan_blocks(&json!("  ")), None);
-        assert_eq!(doan_blocks(&json!(3)), None);
+        assert_eq!(
+            paragraph_blocks(&json!("[\"Một.\", \"Hai.\"]")),
+            Some(want.clone())
+        );
+        assert_eq!(paragraph_blocks(&json!("Một.\n\nHai.")), Some(want));
+        assert_eq!(paragraph_blocks(&json!("  ")), None);
+        assert_eq!(paragraph_blocks(&json!(3)), None);
     }
 
     /// Answers like a model: the language code, or the text with a tag.
@@ -2301,10 +2581,10 @@ pub(crate) mod tests {
     #[test]
     fn a_selected_passage_is_translated_whole_from_the_original() {
         let (conn, _) = book("passage");
-        let llm = Fake::new("en");
+        let llm = std::sync::Arc::new(Fake::new("en"));
         // Read raw: the third block, the paragraph before it as context; nothing is
         // written while the chapter has no AI text.
-        let p = passage(&conn, &llm, &passage_req(vec![2], false)).unwrap();
+        let p = passage(&conn, llm.clone(), &passage_req(vec![2], false)).unwrap();
         assert_eq!(p.positions, vec![2]);
         assert_eq!(p.paragraphs, vec!["[tr] The end."]);
         assert!(!p.saved);
@@ -2316,19 +2596,19 @@ pub(crate) mod tests {
         }
         assert!(get(&conn, 10, "vi", "natural").unwrap().is_none());
         // A picture selected with text is left as it is.
-        let p = passage(&conn, &llm, &passage_req(vec![0, 1, 2], false)).unwrap();
+        let p = passage(&conn, llm.clone(), &passage_req(vec![0, 1, 2], false)).unwrap();
         assert_eq!(p.positions, vec![0, 2]);
         assert_eq!(
             p.paragraphs,
             vec!["[tr] Once upon a time.", "[tr] The end."]
         );
-        assert!(passage(&conn, &llm, &passage_req(vec![1], false)).is_err());
+        assert!(passage(&conn, llm.clone(), &passage_req(vec![1], false)).is_err());
 
         // Read in the AI text: its paragraph is replaced where it stands, the original
         // being what is sent.
         run(&conn, std::sync::Arc::new(Fake::new("en")), req(10, "vi")).unwrap();
         super::super::segments::put(&conn, 10, "vi", Some("natural"), 2, &["Cũ."]).unwrap();
-        let p = passage(&conn, &llm, &passage_req(vec![2], true)).unwrap();
+        let p = passage(&conn, llm.clone(), &passage_req(vec![2], true)).unwrap();
         assert!(p.saved);
         assert_eq!(llm.calls.lock().unwrap().last().unwrap().1, "The end.");
         assert_eq!(
@@ -3034,10 +3314,10 @@ pub(crate) mod tests {
         let llm = Tooly::new(vec![calls(vec![
             call(
                 "c1",
-                "nop_ban_viet",
-                serde_json::json!({ "doan": ["Trần Bình An nói với Tề tiên sinh.", "Hắn rời đi."] }),
+                "process_content",
+                serde_json::json!({ "paragraphs": ["Trần Bình An nói với Tề tiên sinh.", "Hắn rời đi."] }),
             ),
-            call("c2", "ghi_wiki", facts.clone()),
+            call("c2", "process_wiki", facts.clone()),
         ])]);
         let lookup = |_: &str| "[]".to_string();
         let tools = tools_with(&lookup);
@@ -3065,7 +3345,7 @@ pub(crate) mod tests {
         assert_eq!(asked.len(), 1);
         assert_eq!(*llm.texts.lock().unwrap(), 0);
         let system = asked[0][0]["content"].as_str().unwrap();
-        assert!(system.starts_with("sys") && system.contains("nop_ban_viet"));
+        assert!(system.starts_with("sys") && system.contains("process_content"));
         assert!(!system.contains("EXTRACT"));
     }
 
@@ -3075,13 +3355,13 @@ pub(crate) mod tests {
         let llm = Tooly::new(vec![
             calls(vec![call(
                 "t1",
-                "tra_ten",
-                serde_json::json!({ "ten": "Tề tiên sinh" }),
+                "lookup_wiki",
+                serde_json::json!({ "name": "Tề tiên sinh" }),
             )]),
             calls(vec![call(
                 "c1",
-                "nop_ban_viet",
-                serde_json::json!({ "doan": ["Tề tiên sinh mỉm cười."] }),
+                "process_content",
+                serde_json::json!({ "paragraphs": ["Tề tiên sinh mỉm cười."] }),
             )]),
         ]);
         let asked_for = Mutex::new(Vec::<String>::new());
@@ -3163,7 +3443,7 @@ pub(crate) mod tests {
         assert_eq!(out, vec!["Một!", "Hai!"]);
         // Arguments that are not JSON: asked again as text.
         let llm = Tooly::new(vec![calls(vec![
-            serde_json::json!({ "id": "x", "function": { "name": "nop_ban_viet", "arguments": "{\"doan\": [\"cut" } }),
+            serde_json::json!({ "id": "x", "function": { "name": "process_content", "arguments": "{\"paragraphs\": [\"cut" } }),
         ])]);
         let tools = tools_with(&lookup);
         let (out, _, _) = run_chunks_with(
@@ -3180,5 +3460,79 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(out, vec!["[txt] Một.", "[txt] Hai."]);
+    }
+
+    #[test]
+    fn rewriting_is_for_vietnamese_only() {
+        assert!(already_in(
+            "en",
+            "The old man poured him another cup of tea and smiled."
+        ));
+        assert!(!already_in(
+            "en",
+            "Ông lão rót thêm cho hắn một chén trà rồi mỉm cười."
+        ));
+        assert!(!already_in("en", "老人又给他倒了一杯茶。"));
+        assert!(!already_in("vi", "Ông lão rót thêm cho hắn một chén trà."));
+        // An English book asked for English is not sent, as a chapter or a passage.
+        let (conn, _) = book("vi-only");
+        let llm = std::sync::Arc::new(Fake::new("en"));
+        assert!(matches!(
+            run(&conn, llm.clone(), req(10, "en")),
+            Err(AiError::RewriteViOnly)
+        ));
+        let mut en = passage_req(vec![2], false);
+        en.lang = "en".into();
+        assert!(matches!(
+            passage(&conn, llm.clone(), &en),
+            Err(AiError::RewriteViOnly)
+        ));
+        assert!(matches!(
+            check_rewrite_chapter(&conn, 10, "en"),
+            Err(AiError::RewriteViOnly)
+        ));
+        assert!(llm.calls.lock().unwrap().is_empty());
+        // Into Vietnamese it goes on.
+        assert!(passage(&conn, llm.clone(), &passage_req(vec![2], false)).is_ok());
+        let en_prompt = translate_prompt(AUTO, "en", "natural", &[], "");
+        assert!(!en_prompt.contains("rewrite it so it reads"));
+    }
+
+    #[test]
+    fn a_selected_passage_goes_through_the_graph_with_the_three_tools() {
+        let (conn, novel) = book("passage-tools");
+        super::super::wiki::set_auto(&conn, novel, true).unwrap();
+        let facts = serde_json::json!({ "entries": [
+            { "name": "Seol-Hwi", "kind": "character", "translated": "Tuyết Huy" }
+        ] });
+        let llm = std::sync::Arc::new(Tooly::new(vec![
+            calls(vec![call(
+                "c1",
+                super::super::wiki::PART_LOOKUP,
+                serde_json::json!({ "name": "Seol-Hwi" }),
+            )]),
+            calls(vec![
+                call(
+                    "c2",
+                    super::super::wiki::PART_TEXT,
+                    serde_json::json!({ "paragraphs": ["Hết."] }),
+                ),
+                call("c3", super::super::wiki::PART_FACTS, facts),
+            ]),
+        ]));
+        let p = passage(&conn, llm.clone(), &passage_req(vec![2], false)).unwrap();
+        assert_eq!(p.positions, vec![2]);
+        assert_eq!(p.paragraphs, vec!["Hết."]);
+        assert!(!p.saved);
+        // Two tool requests (the lookup, then the text with the facts), no text request.
+        let asked = llm.asked.lock().unwrap();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(*llm.texts.lock().unwrap(), 0);
+        let system = asked[0][0]["content"].as_str().unwrap();
+        assert!(system.contains("process_content") && system.contains("lookup_wiki"));
+        // The lookup was answered, and the facts are in the wiki already.
+        assert_eq!(asked[1].last().unwrap()["role"], "tool");
+        let wiki = super::super::wiki::entries(&conn, novel).unwrap();
+        assert!(wiki.iter().any(|e| e.name == "Seol-Hwi"));
     }
 }
