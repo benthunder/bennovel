@@ -5,6 +5,7 @@ pub mod ai_book_pref;
 pub mod author;
 pub mod chapter;
 pub mod chapter_image;
+pub mod chapter_translation;
 pub mod chapter_wiki_fact;
 pub mod global_wiki;
 pub mod novel;

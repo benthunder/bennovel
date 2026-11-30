@@ -1,8 +1,8 @@
 //! Inbound adapter: Tauri commands of the translation settings.
 
-use super::settings_service;
+use super::{settings_service, translation_service};
 use crate::shared::user_db;
-use bennovel_core::modules::translate::{AiParallel, Prefs};
+use bennovel_core::modules::translate::{AiDraft, AiParallel, Mark, Prefs, Translated, Version};
 use bennovel_core::shared::AppError;
 use tauri::{AppHandle, Runtime};
 
@@ -50,5 +50,59 @@ pub async fn ai_prefs_set<R: Runtime>(
 ) -> Result<(), AppError> {
     settings_service(user_db(&app, &user).await?)
         .set_prefs(novel_id, &prefs)
+        .await
+}
+
+/// The AI text of a chapter, if it was made.
+#[tauri::command]
+pub async fn ai_chapter<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    index: usize,
+    lang: String,
+    style: String,
+) -> Result<Option<Translated>, AppError> {
+    translation_service(user_db(&app, &user).await?)
+        .chapter(novel_id, index, &lang, &style)
+        .await
+}
+
+/// The draft of a chapter being translated: the parts back so far.
+#[tauri::command]
+pub async fn ai_chapter_draft<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    index: usize,
+    lang: String,
+    style: String,
+) -> Result<Option<AiDraft>, AppError> {
+    translation_service(user_db(&app, &user).await?)
+        .draft(novel_id, index, &lang, &style)
+        .await
+}
+
+/// Which chapters have an AI version, and in which languages and styles.
+#[tauri::command]
+pub async fn ai_marks<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+) -> Result<Vec<Mark>, AppError> {
+    translation_service(user_db(&app, &user).await?)
+        .marks(novel_id)
+        .await
+}
+
+/// The AI versions of a book (language, style, chapters done).
+#[tauri::command]
+pub async fn ai_versions<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+) -> Result<Vec<Version>, AppError> {
+    translation_service(user_db(&app, &user).await?)
+        .versions(novel_id)
         .await
 }

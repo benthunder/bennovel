@@ -2,6 +2,7 @@
 //! the core's ports. No Tauri: any app (Tauri, server) can reuse it.
 
 mod begin_write;
+mod chapter_order;
 mod db_connect;
 mod db_err;
 pub mod entities;
@@ -11,6 +12,7 @@ mod new_uid;
 pub mod testing;
 
 pub use begin_write::begin_write;
+pub use chapter_order::{chapter_at, chapter_ids};
 pub use db_connect::{connect, BUSY_TIMEOUT};
 pub use db_err::db_err;
 pub use new_uid::new_uid;

@@ -18,6 +18,69 @@ pub struct AiParallel {
     pub max: usize,
 }
 
+/// Whether the AI translated a chapter or rewrote a text already in its language.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Translate,
+    Rewrite,
+}
+
+/// A chapter as the reader shows it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Translated {
+    pub title: String,
+    pub paragraphs: Vec<String>,
+    pub mode: Mode,
+    pub model: Option<String>,
+}
+
+/// A published AI text as stored, with the language the book is written in.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PublishedText {
+    pub title: String,
+    pub paragraphs: Vec<String>,
+    pub model: Option<String>,
+    pub source_lang: String,
+}
+
+/// A draft as stored: its title, and each paragraph back with the position of the raw
+/// block it translates.
+pub type DraftText = (String, Vec<(i64, String)>);
+
+/// The draft of a chapter being translated: the parts back so far, to read while the
+/// rest comes.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiDraft {
+    pub title: String,
+    pub paragraphs: Vec<String>,
+    /// Where each paragraph goes in the chapter: the position of the raw block it
+    /// translates, so the reader can put each one in place as it comes.
+    pub positions: Vec<i64>,
+}
+
+/// AI versions of a book: per language and style, how many chapters have one.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Version {
+    pub lang: String,
+    pub style: String,
+    pub chapters: i64,
+}
+
+/// One AI version of a chapter, for the marks in the reader and the chapter lists.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Mark {
+    /// The chapter's place in reading order (0-based).
+    pub index: i64,
+    pub lang: String,
+    pub style: String,
+    pub model: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -34,5 +97,10 @@ mod tests {
         assert_eq!(v["default"], 3);
         let prefs: Prefs = serde_json::from_str(r#"{"genre":"","instructions":"x"}"#).unwrap();
         assert_eq!(prefs.instructions, "x");
+    }
+
+    #[test]
+    fn a_mode_goes_out_in_lowercase() {
+        assert_eq!(serde_json::to_value(Mode::Rewrite).unwrap(), "rewrite");
     }
 }

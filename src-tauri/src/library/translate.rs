@@ -48,6 +48,7 @@ use bennovel_core::modules::translate::reply_text::{
     reply_paragraphs, split_paragraphs, split_reply, split_sentences_half, CHATTER_ERROR,
     IMAGE_MARK, NO_CHATTER, WIKI_MARK,
 };
+pub use bennovel_core::modules::translate::{Mode, Translated};
 use bennovel_core::modules::translate::{Prefs, PARALLEL_DEFAULT};
 use bennovel_core::shared::AppError;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -101,23 +102,6 @@ pub struct Request {
     pub style: String,
     /// Keep the book's glossary names.
     pub glossary: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    Translate,
-    Rewrite,
-}
-
-/// A chapter as the reader shows it.
-#[derive(Debug, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Translated {
-    pub title: String,
-    pub paragraphs: Vec<String>,
-    pub mode: Mode,
-    pub model: Option<String>,
 }
 
 /// The flow's state: everything the steps read and write. Loaded from the library
@@ -1197,33 +1181,6 @@ fn save(
     tx.commit()
 }
 
-/// A draft: its title, and each paragraph back with the position of the raw block it
-/// translates.
-pub type DraftText = (String, Vec<(i64, String)>);
-
-/// What a chapter being translated has so far: the draft's title and the paragraphs
-/// of the parts back from the LLM, in the original's order. None when there is no
-/// draft (nothing back yet, or a published chapter being made again).
-pub fn draft(
-    conn: &Connection,
-    chapter_id: i64,
-    lang: &str,
-    style: &str,
-) -> rusqlite::Result<Option<DraftText>> {
-    let title: Option<String> = conn
-        .query_row(
-            "select title from chapter_translations
-             where chapter_id = ?1 and lang = ?2 and style = ?3 and source = 'ai'
-               and state = 'draft'",
-            params![chapter_id, lang, style],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(title) = title else { return Ok(None) };
-    let blocks = super::segments::placed(conn, chapter_id, lang, Some(style))?;
-    Ok(Some((title, blocks)))
-}
-
 /// The AI text of a chapter in `lang` and `style`, if it was made.
 pub fn get(
     conn: &Connection,
@@ -1274,64 +1231,6 @@ pub fn chapter_at(conn: &Connection, novel_id: i64, index: usize) -> rusqlite::R
         |r| r.get(0),
     )
     .optional()
-}
-
-/// AI versions of a book: per language and style, how many chapters have one.
-#[derive(Debug, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Version {
-    pub lang: String,
-    pub style: String,
-    pub chapters: i64,
-}
-
-pub fn versions(conn: &Connection, novel_id: i64) -> rusqlite::Result<Vec<Version>> {
-    let mut stmt = conn.prepare(
-        "select t.lang, t.style, count(*) from chapter_translations t
-         join chapters c on c.id = t.chapter_id
-         where c.novel_id = ?1 and t.source = 'ai' and t.style is not null
-           and t.state = 'published'
-         group by t.lang, t.style order by max(t.updated_at) desc",
-    )?;
-    let rows = stmt.query_map([novel_id], |r| {
-        Ok(Version {
-            lang: r.get(0)?,
-            style: r.get(1)?,
-            chapters: r.get(2)?,
-        })
-    })?;
-    rows.collect()
-}
-
-/// One AI version of a chapter, for the marks in the reader and the chapter lists.
-#[derive(Debug, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Mark {
-    /// The chapter's place in reading order (0-based).
-    pub index: i64,
-    pub lang: String,
-    pub style: String,
-    pub model: Option<String>,
-}
-
-/// Every chapter's AI versions, newest first within a chapter.
-pub fn marks(conn: &Connection, novel_id: i64) -> rusqlite::Result<Vec<Mark>> {
-    let mut stmt = conn.prepare(
-        "with c as (select id, row_number() over (order by number) - 1 as idx
-                    from chapters where novel_id = ?1)
-         select c.idx, t.lang, t.style, t.model from chapter_translations t join c on c.id = t.chapter_id
-         where t.source = 'ai' and t.style is not null and t.state = 'published'
-         order by c.idx, t.updated_at desc",
-    )?;
-    let rows = stmt.query_map([novel_id], |r| {
-        Ok(Mark {
-            index: r.get(0)?,
-            lang: r.get(1)?,
-            style: r.get(2)?,
-            model: r.get(3)?,
-        })
-    })?;
-    rows.collect()
 }
 
 fn parallel_default() -> usize {
@@ -1661,6 +1560,17 @@ pub fn strip(conn: &Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use bennovel_core::modules::translate::{TranslationRepo, Version};
+    use bennovel_infra::modules::translate::SeaOrmTranslationRepo;
+
+    /// What the core translation repo reads from the library file `conn` is on.
+    fn from_core<T: Send, Fut: std::future::Future<Output = Result<T, AppError>>>(
+        conn: &Connection,
+        read: impl FnOnce(SeaOrmTranslationRepo) -> Fut + Send,
+    ) -> T {
+        let path = std::path::Path::new(conn.path().unwrap());
+        crate::shared::block_on_library(path, |db| read(SeaOrmTranslationRepo::new(db))).unwrap()
+    }
     use bennovel_core::modules::translate::flows::prompts::genre_rules;
     use bennovel_core::modules::translate::langs::already_in;
     use bennovel_core::modules::translate::reply_text::CONTEXT_CHARS;
@@ -1877,15 +1787,14 @@ pub(crate) mod tests {
         assert_eq!(llm.count(), 5);
         // Each chapter carries its own mark.
         assert_eq!(
-            marks(&conn, 1)
-                .unwrap()
+            from_core(&conn, |r| async move { r.marks(1).await })
                 .iter()
                 .map(|m| (m.index, m.lang.as_str()))
                 .collect::<Vec<_>>(),
             vec![(0, "vi"), (1, "vi")]
         );
         assert_eq!(
-            versions(&conn, 1).unwrap(),
+            from_core(&conn, |r| async move { r.versions(1).await }),
             vec![Version {
                 lang: "vi".into(),
                 style: "natural".into(),
@@ -1978,7 +1887,10 @@ pub(crate) mod tests {
                 .unwrap();
             assert!(out.paragraphs[0].starts_with("[tr] "));
         }
-        assert_eq!(marks(&conn, 1).unwrap().len(), 2);
+        assert_eq!(
+            from_core(&conn, |r| async move { r.marks(1).await }).len(),
+            2
+        );
     }
 
     #[test]
@@ -2256,9 +2168,13 @@ pub(crate) mod tests {
                 "{content}"
             );
         }
-        assert!(versions(&conn, 1).unwrap().is_empty());
+        assert!(from_core(&conn, |r| async move { r.versions(1).await }).is_empty());
         // What the reader reads live: the paragraphs back so far, each with its place.
-        let (_, so_far) = draft(&conn, chapter, "vi", "natural").unwrap().unwrap();
+        let (_, so_far) = from_core(
+            &conn,
+            |r| async move { r.draft(chapter, "vi", "natural").await },
+        )
+        .unwrap();
         assert_eq!(so_far.len(), 4);
         assert_eq!(so_far[0].0, 0);
         assert!(so_far[0].1.starts_with("[tr] p0 "), "{so_far:?}");
