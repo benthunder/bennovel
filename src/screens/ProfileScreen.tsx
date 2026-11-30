@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { BookIcon, CloudIcon, GlobeIcon, LanguagesIcon, LogOutIcon, SlidersIcon, SparklesIcon } from '../components/Icons';
 import { Modal } from '../components/Modal';
+import { GlobalWikiDialog } from '../components/GlobalWikiDialog';
+import { listGlobalWiki } from '../lib/globalWiki';
 import { NovelCover, type Cover } from '../components/NovelCover';
 import { UiLangDialog, uiLangLabel } from '../components/UiLangDialog';
 import { Spinner } from '../components/ui';
@@ -27,6 +29,10 @@ export function ProfileScreen() {
   const parQ = useAsync(() => (canOpenLocalBooks() ? getAiParallel(app.libKey) : Promise.resolve(null)), [app.libKey, advRev]);
   const parallel = parQ.status === 'ready' ? parQ.data : null;
   const [uiLangOpen, setUiLangOpen] = useState(false);
+  const [gwOpen, setGwOpen] = useState(false);
+  const [gwRev, setGwRev] = useState(0);
+  const gwQ = useAsync(() => (canOpenLocalBooks() ? listGlobalWiki(app.libKey) : Promise.resolve(null)), [app.libKey, gwRev]);
+  const gwCount = gwQ.status === 'ready' && gwQ.data ? gwQ.data.length : null;
   const [offlineAsk, setOfflineAsk] = useState(false);
   const langLabel = CONTENT_LANG_INFO.find(l => l.code === app.contentLang)?.native ?? t('lang.askEach');
   const rows = useHistoryRows();
@@ -89,6 +95,13 @@ export function ProfileScreen() {
             </button>
           )}
           {canOpenLocalBooks() && (
+            <button className="menu-row" data-setting-global-wiki onClick={() => setGwOpen(true)}>
+              <BookIcon style={{ color: 'var(--color-accent-2-700)' }} />
+              <span style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>{t('gw.title')}</span>
+              <span className="muted" style={{ fontSize: 13 }}>{gwCount !== null ? t('gw.rowHint', { n: gwCount }) : ''} ›</span>
+            </button>
+          )}
+          {canOpenLocalBooks() && (
             <button className="menu-row" role="switch" aria-checked={app.wikiUnknownRels} data-setting-wiki-unknown-rels onClick={() => app.setWikiUnknownRels(v => !v)}>
               <BookIcon style={{ color: 'var(--color-accent-2-700)' }} />
               <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -117,6 +130,7 @@ export function ProfileScreen() {
         </div>
       </div>
       {uiLangOpen && <UiLangDialog onClose={() => setUiLangOpen(false)} />}
+      {gwOpen && <GlobalWikiDialog onClose={() => setGwOpen(false)} onChanged={() => setGwRev(n => n + 1)} />}
       {offlineAsk && (
         <Modal onClose={() => setOfflineAsk(false)}>
           <div className="dialog dialog--sheet" role="dialog" aria-modal="true" aria-label={t('mode.offTitle')} onClick={e => e.stopPropagation()}>
