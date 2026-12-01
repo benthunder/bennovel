@@ -71,27 +71,7 @@ pub fn encode_jpeg(width: u32, height: u32, rgba: &[u8]) -> Result<Image, BookEr
     })
 }
 
-/// Decodes `%XX` escapes (URLs in documents, file names in Android URIs).
-pub fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if let Some(b) = s
-                .get(i + 1..i + 3)
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
-            {
-                out.push(b);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
+pub use bennovel_core::shared::percent_decode;
 
 /// Resolves a link found in document `base` (a path inside an archive, `/`-separated)
 /// to an archive path: drops `#fragment`/`?query`, handles `..` and `./`.

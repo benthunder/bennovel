@@ -13,7 +13,7 @@ pub mod segments;
 pub mod sync;
 pub mod wiki;
 
-use crate::book::image::{self, Image};
+use crate::book::image::Image;
 use crate::book::{BookError, BookFormat, BookSource, Section, SectionMeta};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -22,248 +22,8 @@ use std::path::Path;
 use bennovel_core::modules::books::LastRead;
 pub use bennovel_core::modules::books::LibraryBook;
 
-pub use bennovel_core::shared::detect_lang;
-
+#[cfg(test)]
 use bennovel_core::shared::unique_slug as slug;
-pub(super) use bennovel_core::shared::word_count;
-
-/// Copies a book into the library. `on_progress(done, total)` is called after each
-/// chapter. Returns the new novel id.
-///
-/// Reading a book (a PDF above all) is slow, and the translation queues write to the
-/// same file meanwhile, so the write lock is never held while the book is read:
-/// chapters are read a batch at a time, outside any transaction, and each batch is
-/// written in a short one. The book stays out of the library (`list` needs its title
-/// row, written last) until every chapter is in; a failed import deletes what it
-/// wrote.
-pub fn import(
-    conn: &mut Connection,
-    format: BookFormat,
-    source: &mut dyn BookSource,
-    file_name: &str,
-    mut on_progress: impl FnMut(usize, usize),
-) -> Result<i64, BookError> {
-    let sections = source.sections();
-    let total = sections.len();
-
-    // The language is decided from the first chapters before anything is written.
-    let mut sample = String::new();
-    let mut first = Vec::new();
-    for i in 0..total.min(3) {
-        let s = source.load(i)?;
-        for p in &s.paragraphs {
-            if sample.len() < 20_000 {
-                sample.push_str(p);
-                sample.push('\n');
-            }
-        }
-        first.push(s);
-    }
-    let lang = detect_lang(&sample);
-    let title = source
-        .title()
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| file_stem(file_name));
-    let format_name = serde_json::to_value(format)
-        .ok()
-        .and_then(|v| v.as_str().map(String::from));
-
-    let author = source.author().unwrap_or_default();
-    let cover = source.cover();
-    let description = source.description().unwrap_or_default();
-
-    let novel_id = {
-        let tx = write_tx(conn)?;
-        let author_id = author_id(&tx, &author)?;
-        tx.execute(
-            "insert into novels (slug, author_id, original_lang, chapter_count, source_format, source_name, book_key)
-             values (?1, ?2, ?3, ?4, ?5, ?6, lower(hex(randomblob(16))))",
-            params![slug(&title), author_id, lang, total as i64, format_name, file_name],
-        )?;
-        let novel_id = tx.last_insert_rowid();
-        if let Some(img) = &cover {
-            tx.execute(
-                "insert into chapter_images (novel_id, key, mime, data) values (?1, ?2, ?3, ?4)",
-                params![novel_id, COVER_KEY, img.mime, img.bytes],
-            )?;
-        }
-        tx.commit()?;
-        novel_id
-    };
-
-    let result = (|| -> Result<(), BookError> {
-        let mut stored = std::collections::HashSet::new();
-        let mut first = first.into_iter();
-        let mut batch: Vec<ImportChapter> = Vec::new();
-        let mut batch_bytes = 0usize;
-        for (i, meta) in sections.iter().enumerate() {
-            let section = match first.next() {
-                Some(s) => s,
-                None => source.load(i)?,
-            };
-            // Pictures are copied in as they are met, one at a time; a picture the
-            // book can't produce is skipped (the reader hides a missing one).
-            let mut pictures = Vec::new();
-            for key in section.paragraphs.iter().filter_map(|p| image::key_of(p)) {
-                if stored.insert(key.to_string()) {
-                    if let Ok(img) = source.image(key) {
-                        batch_bytes += img.bytes.len();
-                        pictures.push((key.to_string(), img));
-                    }
-                }
-            }
-            let words: i64 = section
-                .paragraphs
-                .iter()
-                .filter(|p| image::key_of(p).is_none())
-                .map(|p| word_count(p))
-                .sum();
-            // Titles and numbers are stored as the book gives them (its table of
-            // contents, or a folder's file names); nothing is guessed from the text.
-            let title = meta.label.clone().or_else(|| source.section_title(i));
-            batch_bytes += section.paragraphs.iter().map(|p| p.len()).sum::<usize>();
-            batch.push(ImportChapter {
-                index: i,
-                number: meta.number,
-                pages: meta.pages,
-                title: title.unwrap_or_default(),
-                words,
-                paragraphs: section.paragraphs,
-                pictures,
-            });
-            if batch.len() >= IMPORT_BATCH || batch_bytes >= IMPORT_BATCH_BYTES {
-                write_chapters(conn, novel_id, lang, &mut batch)?;
-                batch_bytes = 0;
-            }
-            // The last chapter is reported once the book is in the library.
-            if i + 1 < total {
-                on_progress(i + 1, total);
-            }
-        }
-        write_chapters(conn, novel_id, lang, &mut batch)?;
-        // Last: this row puts the book in the library.
-        let tx = write_tx(conn)?;
-        tx.execute(
-            "insert into novel_translations (novel_id, lang, title, description) values (?1, ?2, ?3, ?4)",
-            params![novel_id, lang, title, description],
-        )?;
-        tx.commit()?;
-        if total > 0 {
-            on_progress(total, total);
-        }
-        Ok(())
-    })();
-    if let Err(e) = result {
-        if let Ok(tx) = write_tx(conn) {
-            let _ = tx.execute("delete from novels where id = ?1", [novel_id]);
-            let _ = tx.commit();
-        }
-        return Err(e);
-    }
-    Ok(novel_id)
-}
-
-/// Chapters read before each write of an import; see `import`.
-const IMPORT_BATCH: usize = 20;
-const IMPORT_BATCH_BYTES: usize = 8 * 1024 * 1024;
-
-struct ImportChapter {
-    index: usize,
-    number: Option<f64>,
-    pages: Option<[u32; 2]>,
-    title: String,
-    words: i64,
-    paragraphs: Vec<String>,
-    pictures: Vec<(String, Image)>,
-}
-
-/// A write transaction that takes the lock at once (`BEGIN IMMEDIATE`), waiting out
-/// another writer, instead of failing with "database is locked" when it writes
-/// after a read.
-fn write_tx(conn: &mut Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
-    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-}
-
-fn write_chapters(
-    conn: &mut Connection,
-    novel_id: i64,
-    lang: &str,
-    batch: &mut Vec<ImportChapter>,
-) -> Result<(), BookError> {
-    if batch.is_empty() {
-        return Ok(());
-    }
-    let tx = write_tx(conn)?;
-    {
-        let mut chapter = tx.prepare(
-            "insert into chapters (novel_id, number, display_number, page_from, page_to, published_at)
-             values (?1, ?2, ?3, ?4, ?5, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-        )?;
-        let mut text = tx.prepare(
-            "insert into chapter_translations (chapter_id, lang, source, state, title, content, word_count)
-             values (?1, ?2, 'original', 'published', ?3, ?4, ?5)",
-        )?;
-        let mut picture = tx.prepare(
-            "insert or ignore into chapter_images (novel_id, key, mime, data) values (?1, ?2, ?3, ?4)",
-        )?;
-        for c in batch.iter() {
-            for (key, img) in &c.pictures {
-                picture.execute(params![novel_id, key, img.mime, img.bytes])?;
-            }
-            chapter.execute(params![
-                novel_id,
-                c.index as i64 + 1,
-                c.number,
-                c.pages.map(|p| p[0]),
-                c.pages.map(|p| p[1])
-            ])?;
-            let chapter_id = tx.last_insert_rowid();
-            text.execute(params![
-                chapter_id, lang, c.title,
-                // The text itself goes in `segments`, one row per block.
-                "", c.words
-            ])?;
-            segments::write(&tx, chapter_id, lang, None, &c.paragraphs)?;
-        }
-    }
-    tx.commit()?;
-    batch.clear();
-    Ok(())
-}
-
-fn file_stem(name: &str) -> String {
-    // `name` can be a path or a content:// URI; keep the last segment, minus extension.
-    // Android document ids encode the folders too ("primary%3ANovels%2FChuong%201.txt").
-    let decoded = urlish_decode(name);
-    let last = decoded
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(&decoded)
-        .to_string();
-    match last.rsplit_once('.') {
-        Some((stem, _)) if !stem.is_empty() => stem.to_string(),
-        _ => last,
-    }
-}
-
-/// Decodes %XX escapes (Android document URIs encode the file name).
-fn urlish_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(b);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 // why: legacy rusqlite twin of `modules::books`, kept for legacy tests until sync moves.
 #[cfg(test)]
@@ -355,6 +115,7 @@ pub fn cover(conn: &Connection, novel_id: i64) -> Result<Image, BookError> {
     .ok_or_else(|| BookError::NoImage(COVER_KEY.into()))
 }
 
+#[cfg(test)]
 /// The id of author `name` (the shared "Unknown" row when empty), added if new.
 fn author_id(conn: &Connection, name: &str) -> rusqlite::Result<i64> {
     let name = name.trim();
@@ -627,6 +388,9 @@ impl BookSource for DbBook {
 mod tests {
     use super::*;
 
+    /// Chapters the import writes at a time.
+    const BATCH: usize = 20;
+
     struct Fake(Vec<(Option<&'static str>, Vec<&'static str>)>);
 
     impl BookSource for Fake {
@@ -716,9 +480,9 @@ mod tests {
     #[test]
     fn import_leaves_the_library_writable_while_it_reads() {
         let path = temp_db("import-busy");
-        let mut conn = db::open(&path).unwrap();
-        let mut book = busy_book(&path, IMPORT_BATCH * 2 + 5, None);
-        let id = import(&mut conn, BookFormat::Pdf, &mut book, "a.pdf", |_, _| {}).unwrap();
+        let conn = db::open(&path).unwrap();
+        let mut book = busy_book(&path, BATCH * 2 + 5, None);
+        let id = crate::testing::import(&conn, BookFormat::Pdf, &mut book, "a.pdf");
         let chapters: i64 = conn
             .query_row(
                 "select count(*) from chapters where novel_id = ?1",
@@ -726,21 +490,23 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(chapters, (IMPORT_BATCH * 2 + 5) as i64);
+        assert_eq!(chapters, (BATCH * 2 + 5) as i64);
         assert_eq!(list(&conn).unwrap()[0].title, "Sách bận");
     }
 
     #[test]
     fn a_failed_import_leaves_nothing() {
         let path = temp_db("import-fail");
-        let mut conn = db::open(&path).unwrap();
-        let mut book = busy_book(&path, IMPORT_BATCH + 5, Some(IMPORT_BATCH + 2));
-        let mut seen = Vec::new();
-        assert!(
-            import(&mut conn, BookFormat::Pdf, &mut book, "a.pdf", |d, _| seen
-                .push(d))
-            .is_err()
+        let conn = db::open(&path).unwrap();
+        let mut book = busy_book(&path, BATCH + 5, Some(BATCH + 2));
+        let got = crate::modules::books::import_book(
+            &path,
+            BookFormat::Pdf,
+            &mut book,
+            "a.pdf",
+            |_, _| {},
         );
+        assert!(got.is_err());
         assert!(list(&conn).unwrap().is_empty());
         let left: i64 = conn
             .query_row(
@@ -786,8 +552,8 @@ mod tests {
             (Some("Chương 2"), vec![]),
         ]);
         let mut seen = Vec::new();
-        let id = import(
-            &mut conn,
+        let id = crate::modules::books::import_book(
+            &path,
             BookFormat::Epub,
             &mut book,
             "content://x/document/T%E1%BA%A5m%20C%C3%A1m.epub",
@@ -868,8 +634,8 @@ mod tests {
         assert!(sections > 1);
 
         let path = temp_db("txt");
-        let mut conn = db::open(&path).unwrap();
-        let id = import(&mut conn, format, source.as_mut(), &ctx.name, |_, _| {}).unwrap();
+        let conn = db::open(&path).unwrap();
+        let id = crate::testing::import(&conn, format, source.as_mut(), &ctx.name);
         let book = get(&conn, id).unwrap().unwrap();
         assert_eq!(
             (book.lang.as_str(), book.chapter_count),
@@ -911,10 +677,10 @@ mod tests {
     #[test]
     fn imports_author_and_description() {
         let path = temp_db("details");
-        let mut conn = db::open(&path).unwrap();
+        let conn = db::open(&path).unwrap();
         let mut book = WithDetails(Fake(vec![(None, vec!["Trăm năm trong cõi người ta"])]));
-        let a = import(&mut conn, BookFormat::Epub, &mut book, "a.epub", |_, _| {}).unwrap();
-        let b = import(&mut conn, BookFormat::Epub, &mut book, "b.epub", |_, _| {}).unwrap();
+        let a = crate::testing::import(&conn, BookFormat::Epub, &mut book, "a.epub");
+        let b = crate::testing::import(&conn, BookFormat::Epub, &mut book, "b.epub");
         let got = get(&conn, a).unwrap().unwrap();
         assert_eq!(got.author.as_deref(), Some("Nguyễn Du"));
         assert_eq!(got.description, "Truyện thơ.");
@@ -940,12 +706,12 @@ mod tests {
     #[test]
     fn imports_pictures_into_the_database() {
         let path = temp_db("pictures");
-        let mut conn = db::open(&path).unwrap();
+        let conn = db::open(&path).unwrap();
         let mut book = Fake(vec![
             (None, vec!["Mở đầu", "\u{FFFC}a.png", "\u{FFFC}missing.png"]),
             (None, vec!["\u{FFFC}a.png", "Hết"]),
         ]);
-        let id = import(&mut conn, BookFormat::Epub, &mut book, "a.epub", |_, _| {}).unwrap();
+        let id = crate::testing::import(&conn, BookFormat::Epub, &mut book, "a.epub");
         let (_, mut db_book) = DbBook::open(&path, id, None).unwrap();
         assert_eq!(db_book.load(0).unwrap().paragraphs[1], "\u{FFFC}a.png");
         assert_eq!(db_book.image("a.png").unwrap().mime, "image/png");

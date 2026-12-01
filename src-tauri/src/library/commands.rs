@@ -1,9 +1,10 @@
 use super::folder::{self, FolderBook, Opener};
-use super::{db, DbBook, LibraryBook};
+use super::{DbBook, LibraryBook};
 use crate::book::commands::{open_picked, pdfium_dirs, Books, Reopen};
 use crate::book::{
     detect, open_source, BookError, BookFormat, BookInfo, BookSource, OpenCtx, SectionMeta,
 };
+use crate::modules::books::import_book;
 use crate::modules::books::tauri_commands::books_service;
 use bennovel_core::shared::AppError;
 use serde::Serialize;
@@ -90,9 +91,8 @@ pub async fn library_import<R: Runtime>(
         let (file, ctx, kept) = keep_original(file, ctx, &db_file)?;
         let result = (|| {
             let (format, mut source) = open_source(file, &ctx)?;
-            let mut conn = db::open(&db_file)?;
             let name = ctx.name.clone();
-            let id = super::import(&mut conn, format, source.as_mut(), &name, |done, total| {
+            let id = import_book(&db_file, format, source.as_mut(), &name, |done, total| {
                 let _ = app.emit(
                     "library-import",
                     ImportProgress {
@@ -102,18 +102,17 @@ pub async fn library_import<R: Runtime>(
                     },
                 );
             })?;
-            Ok((conn, id))
+            Ok::<_, BookError>(id)
         })();
         // The book (and its file handle) is closed by now, so the copy can be renamed.
         match (result, kept) {
-            (Ok((conn, id)), kept) => {
+            (Ok(id), kept) => {
                 if let Some((tmp, ext)) = kept {
                     std::fs::rename(
                         &tmp,
                         super::originals_dir(&db_file).join(format!("{id}.{ext}")),
                     )?;
                 }
-                drop(conn);
                 Ok(id)
             }
             (Err(e), kept) => {
@@ -236,8 +235,7 @@ fn import_files<R: Runtime>(
         open_source(file, &ctx)
     });
     let (format, mut book) = FolderBook::new(title.clone(), &names, open)?;
-    let mut conn = db::open(db_file)?;
-    let id = super::import(&mut conn, format, &mut book, &title, |done, total| {
+    let id = import_book(db_file, format, &mut book, &title, |done, total| {
         let _ = app.emit(
             "library-import",
             ImportProgress {

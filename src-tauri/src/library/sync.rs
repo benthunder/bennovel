@@ -584,8 +584,7 @@ mod tests {
         };
         let (mut a, pa) = device("rules-a");
         let (mut b, pb) = device("rules-b");
-        let book =
-            super::super::import(&mut a, BookFormat::Txt, &mut Book, "thu.txt", |_, _| {}).unwrap();
+        let book = crate::testing::import(&a, BookFormat::Txt, &mut Book, "thu.txt");
         set_rules(&a, book, "vi", &r("book"));
         send(&a, &pa, &mut b, &pb);
         // The book has another id on B; its rules came along by book_key.
@@ -618,8 +617,7 @@ mod tests {
     fn copies_books_and_keeps_deletions() {
         let (mut a, pa) = device("book-a");
         let (mut b, pb) = device("book-b");
-        let id =
-            super::super::import(&mut a, BookFormat::Txt, &mut Book, "thu.txt", |_, _| {}).unwrap();
+        let id = crate::testing::import(&a, BookFormat::Txt, &mut Book, "thu.txt");
         super::super::save_progress(&a, id, 1, 0.5).unwrap();
         send(&a, &pa, &mut b, &pb);
 
@@ -687,8 +685,7 @@ mod tests {
         use super::super::segments;
         let (mut a, pa) = device("seg-a");
         let (mut b, pb) = device("seg-b");
-        let id =
-            super::super::import(&mut a, BookFormat::Txt, &mut Book, "thu.txt", |_, _| {}).unwrap();
+        let id = crate::testing::import(&a, BookFormat::Txt, &mut Book, "thu.txt");
         let chapter = |conn: &Connection| {
             conn.query_row(
                 "select id from chapters where novel_id = ?1 order by number limit 1",
@@ -744,8 +741,7 @@ mod tests {
     fn ai_translations_made_later_reach_the_other_device() {
         let (mut a, pa) = device("ai-a");
         let (mut b, pb) = device("ai-b");
-        let id =
-            super::super::import(&mut a, BookFormat::Txt, &mut Book, "thu.txt", |_, _| {}).unwrap();
+        let id = crate::testing::import(&a, BookFormat::Txt, &mut Book, "thu.txt");
         send(&a, &pa, &mut b, &pb);
         // Both have the book; A translates a chapter afterwards.
         ai_text(&a, id, 1, "Bản dịch 1");
@@ -762,8 +758,7 @@ mod tests {
     #[test]
     fn a_restore_puts_the_library_back_exactly_as_backed_up() {
         let (mut a, pa) = device("bak-a");
-        let id =
-            super::super::import(&mut a, BookFormat::Txt, &mut Book, "thu.txt", |_, _| {}).unwrap();
+        let id = crate::testing::import(&a, BookFormat::Txt, &mut Book, "thu.txt");
         ai_text(&a, id, 2, "Bản dịch 2");
         super::super::save_progress(&a, id, 1, 0.5).unwrap();
         let backup = pa.with_extension("bak.gz");
@@ -791,7 +786,7 @@ mod tests {
             [id],
         )
         .unwrap();
-        super::super::import(&mut a, BookFormat::Txt, &mut Book, "khac.txt", |_, _| {}).unwrap();
+        crate::testing::import(&a, BookFormat::Txt, &mut Book, "khac.txt");
         super::super::delete(&a, id).unwrap();
 
         let restored = restore_from(
@@ -877,7 +872,7 @@ mod tests {
 
     #[test]
     fn a_restored_pdf_keeps_its_original_and_its_chapters() {
-        let (mut a, pa) = device("pdf-a");
+        let (a, pa) = device("pdf-a");
         let (mut c, pc) = device("pdf-c");
         let (dir_a, dir_c) = (pa.with_extension("files"), pc.with_extension("files"));
         for d in [&dir_a, &dir_c] {
@@ -885,12 +880,11 @@ mod tests {
             std::fs::create_dir_all(d).unwrap();
         }
         // C has a book of its own, with an original.
-        super::super::import(&mut c, BookFormat::Txt, &mut Book, "khac.txt", |_, _| {}).unwrap();
+        crate::testing::import(&c, BookFormat::Txt, &mut Book, "khac.txt");
         std::fs::write(dir_c.join("1.pdf"), b"other").unwrap();
 
-        super::super::import(&mut a, BookFormat::Txt, &mut Book, "thu.txt", |_, _| {}).unwrap();
-        let id =
-            super::super::import(&mut a, BookFormat::Pdf, &mut Pdf, "sach.pdf", |_, _| {}).unwrap();
+        crate::testing::import(&a, BookFormat::Txt, &mut Book, "thu.txt");
+        let id = crate::testing::import(&a, BookFormat::Pdf, &mut Pdf, "sach.pdf");
         let pdf: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(dir_a.join(format!("{id}.pdf")), &pdf).unwrap();
         let backup = pa.with_extension("pdf.gz");
@@ -935,9 +929,8 @@ mod tests {
 
     #[test]
     fn a_book_imported_before_page_ranges_takes_them_from_its_original() {
-        let (mut a, pa) = device("pdf-old");
-        let id =
-            super::super::import(&mut a, BookFormat::Pdf, &mut Pdf, "sach.pdf", |_, _| {}).unwrap();
+        let (a, pa) = device("pdf-old");
+        let id = crate::testing::import(&a, BookFormat::Pdf, &mut Pdf, "sach.pdf");
         a.execute("update chapters set page_from = null, page_to = null", [])
             .unwrap();
         assert_eq!(pages_of(&pa, id), vec![None, None, None]);
