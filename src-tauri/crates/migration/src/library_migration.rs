@@ -174,8 +174,8 @@ mod tests {
         db.execute_unprepared("pragma user_version = 6")
             .await
             .unwrap();
-        // The last step only cleans data (no table), so it runs again.
-        assert_eq!(migrate_library(&db).await.unwrap(), LEGACY_SQL.len() - 1);
+        // The last step's columns are there, so every step counts as run.
+        assert_eq!(migrate_library(&db).await.unwrap(), LEGACY_SQL.len());
         assert_eq!(user_version(&db).await.unwrap(), LEGACY_SQL.len());
     }
 

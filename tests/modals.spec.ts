@@ -87,6 +87,21 @@ test('chapter list and details open on top of a scrolled book page', async ({ pa
   await expect(edit.getByRole('button', { name: 'Save' })).toBeInViewport();
 });
 
+test('adding a chapter checks its number before asking for the file', async ({ page }) => {
+  await page.getByText('Long Diary').filter({ visible: true }).first().click();
+  await page.getByRole('button', { name: 'Add chapter' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a chapter' });
+  await expectOnTop(page, dialog);
+  const number = dialog.getByLabel('Chapter number');
+  await number.fill('1.2.3');
+  await expect(dialog.getByRole('alert')).toHaveText('Use digits, with at most one dot (1.2).');
+  await number.fill('1.2');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await shot(page, 'book-add-chapter');
+  // No file picked yet: nothing can be added.
+  await expect(dialog.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
+});
+
 test('Profile sheets open on top when Profile is scrolled down', async ({ page }) => {
   await page.setViewportSize({ width: page.viewportSize()!.width, height: 560 });
   await page.getByRole('button', { name: 'Profile' }).filter({ visible: true }).first().click();

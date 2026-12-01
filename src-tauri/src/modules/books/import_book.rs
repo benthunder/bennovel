@@ -1,7 +1,7 @@
 use super::{BookImportSource, FsOriginalFiles};
 use crate::shared::block_on_library;
 use bennovel_book_files::{BookFormat, BookSource};
-use bennovel_core::modules::books::{ImportService, StagedOriginal};
+use bennovel_core::modules::books::{ChapterNo, ImportService, StagedOriginal};
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::books::SeaOrmImportRepo;
 use std::path::Path;
@@ -47,6 +47,23 @@ pub fn import_file(
     })
 }
 
+/// Adds an opened file to library book `novel_id` as one chapter, numbered `number`
+/// (`ImportService::add_chapter`). Returns the chapter's id.
+pub fn add_chapter_file(
+    db_file: &Path,
+    novel_id: i64,
+    number: ChapterNo,
+    title: Option<String>,
+    source: Box<dyn BookSource + '_>,
+) -> Result<i64, AppError> {
+    let mut source = BookImportSource(source);
+    block_on_library(db_file, |db| async move {
+        ImportService::new(SeaOrmImportRepo::new(db))
+            .add_chapter(novel_id, number, title, &mut source)
+            .await
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +97,23 @@ mod tests {
             )
             .unwrap();
         assert_eq!((format.as_str(), name.as_str()), ("pdf", "sach.pdf"));
+    }
+
+    #[test]
+    fn an_added_file_shows_as_its_numbered_chapter() {
+        let path = crate::testing::temp_library("add-chapter");
+        let conn = crate::testing::library_conn(&path);
+        let mut whole = FakeSections(vec![(Some("Một"), vec!["1"]), (Some("Hai"), vec!["2"])]);
+        let id = crate::testing::import(&conn, BookFormat::Txt, &mut whole, "a.txt");
+        let file = FakeSections(vec![(None, vec!["Một chấm hai.", "\u{FFFC}a.png"])]);
+        let no = ChapterNo::parse("1.2").unwrap();
+        add_chapter_file(&path, id, no, Some("Ngoại truyện".into()), Box::new(file)).unwrap();
+        let (_, mut book) = DbBook::open(&path, id, None).unwrap();
+        let sections = book.sections();
+        assert_eq!(sections.len(), 3);
+        assert_eq!(sections[1].number, Some(no));
+        assert_eq!(sections[1].label.as_deref(), Some("Ngoại truyện"));
+        assert_eq!(book.load(1).unwrap().paragraphs[0], "Một chấm hai.");
     }
 
     #[test]

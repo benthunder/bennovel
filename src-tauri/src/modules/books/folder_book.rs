@@ -6,7 +6,7 @@
 
 use bennovel_book_files::image::{self, Image};
 use bennovel_book_files::{BookError, BookFormat, BookSource, Section, SectionMeta};
-use bennovel_core::modules::books::chapter_title;
+use bennovel_core::modules::books::{chapter_title, ChapterNo};
 use bennovel_core::shared::{file_stem, natural_cmp, percent_decode};
 
 /// Opens file `i` (in the order given to `FolderBook::new`) as a book.
@@ -105,7 +105,7 @@ impl BookSource for FolderBook {
             .map(|(i, c)| SectionMeta {
                 label: chapter_title(&c.name),
                 pages: None,
-                number: Some(i as f64 + 1.0),
+                number: Some(ChapterNo::new(i as i64 + 1, 0)),
             })
             .collect()
     }
@@ -143,6 +143,7 @@ impl BookSource for FolderBook {
 mod tests {
     use super::super::walk_book_files;
     use crate::testing::fake_folder;
+    use bennovel_core::modules::books::ChapterNo;
 
     #[test]
     fn orders_files_by_name_without_reading_them() {
@@ -164,7 +165,7 @@ mod tests {
         use bennovel_book_files::BookSource;
         let sections = book.sections();
         let numbers: Vec<_> = sections.iter().map(|s| s.number).collect();
-        assert_eq!(numbers, [Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
+        assert_eq!(numbers, [1, 2, 3, 4].map(|n| Some(ChapterNo::new(n, 0))));
         let labels: Vec<_> = sections.iter().map(|s| s.label.clone().unwrap()).collect();
         assert_eq!(labels, ["Chương 1", "Chương 2", "Chương 10", "Lời bạt"]);
         assert_eq!(book.load(0).unwrap().paragraphs, ["Một", "hết"]);
@@ -204,7 +205,7 @@ mod tests {
         let sections = db_book.sections();
         assert_eq!(
             sections.iter().map(|s| s.number).collect::<Vec<_>>(),
-            [Some(1.0), Some(2.0)]
+            [1, 2].map(|n| Some(ChapterNo::new(n, 0)))
         );
         // Titles are the file names, never guessed from the text.
         assert_eq!(sections[0].label.as_deref(), Some("Chương 1"));

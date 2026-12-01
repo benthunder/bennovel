@@ -20,7 +20,7 @@ pub use folder_book::{FolderBook, Opener};
 pub use folder_import::import_picked_tree;
 pub use folder_import::{folder_files, import_files};
 pub use fs_original_files::FsOriginalFiles;
-pub use import_book::{import_book, import_file};
+pub use import_book::{add_chapter_file, import_book, import_file};
 pub use import_progress::ImportProgress;
 pub use library_detail::LibraryDetail;
 pub use open_original::open_original;

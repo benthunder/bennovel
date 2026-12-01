@@ -12,7 +12,7 @@ mod service;
 pub use book_extensions::{is_book_file, BOOK_EXTENSIONS};
 pub use cover_key::COVER_KEY;
 pub use dto::{
-    BookEdit, ImportChapter, ImportSection, LastRead, LibraryBook, NewBook, Picture,
+    BookEdit, ChapterNo, ImportChapter, ImportSection, LastRead, LibraryBook, NewBook, Picture,
     StagedOriginal, StoredBook, StoredChapter,
 };
 pub use folder_names::{chapter_title, common_parent, common_title, folder_title};

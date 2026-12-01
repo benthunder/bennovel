@@ -1,4 +1,4 @@
-use crate::modules::books::{ImportChapter, NewBook};
+use crate::modules::books::{ChapterNo, ImportChapter, NewBook};
 use crate::shared::AppError;
 use std::future::Future;
 
@@ -24,6 +24,28 @@ pub trait ImportRepo: Send + Sync {
         title: &str,
         description: &str,
     ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// The book's language, None when there is no such book.
+    fn book_lang(
+        &self,
+        novel_id: i64,
+    ) -> impl Future<Output = Result<Option<String>, AppError>> + Send;
+
+    /// The number each chapter of the book shows, in reading order.
+    fn chapter_numbers(
+        &self,
+        novel_id: i64,
+    ) -> impl Future<Output = Result<Vec<Option<ChapterNo>>, AppError>> + Send;
+
+    /// Adds one chapter at its `index` in reading order, in one write: the chapters from
+    /// there on, and what points at them by place (wiki, cast, last read), move one down.
+    /// Returns its id.
+    fn insert_chapter(
+        &self,
+        novel_id: i64,
+        lang: &str,
+        chapter: &ImportChapter,
+    ) -> impl Future<Output = Result<i64, AppError>> + Send;
 
     /// Removes what a failed import wrote.
     fn discard(&self, novel_id: i64) -> impl Future<Output = Result<(), AppError>> + Send;

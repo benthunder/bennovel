@@ -1,5 +1,10 @@
-use super::{ImportChapter, ImportRepo, ImportSource, NewBook, OriginalFiles, StagedOriginal};
-use crate::shared::{detect_lang, file_stem, image_key, word_count, AppError};
+use super::{
+    ChapterNo, ImportChapter, ImportRepo, ImportSource, NewBook, OriginalFiles, Picture,
+    StagedOriginal,
+};
+use crate::shared::{
+    detect_lang, file_stem, image_key, image_paragraph, now_ms, word_count, AppError,
+};
 use std::collections::HashSet;
 
 /// Chapters read before each write of an import.
@@ -131,22 +136,9 @@ impl<R: ImportRepo> ImportService<R> {
                 Some(p) => p,
                 None => source.load(index)?,
             };
-            // Pictures are copied in as they are met; one the book can't produce is
-            // skipped (the reader hides a missing one).
-            let mut pictures = Vec::new();
-            for key in paragraphs.iter().filter_map(|p| image_key(p)) {
-                if stored.insert(key.to_string()) {
-                    if let Some(picture) = source.picture(key) {
-                        bytes += picture.bytes.len();
-                        pictures.push((key.to_string(), picture));
-                    }
-                }
-            }
-            let words = paragraphs
-                .iter()
-                .filter(|p| image_key(p).is_none())
-                .map(|p| word_count(p))
-                .sum();
+            let pictures = new_pictures(source, &paragraphs, &mut stored);
+            bytes += pictures.iter().map(|(_, p)| p.bytes.len()).sum::<usize>();
+            let words = text_words(&paragraphs);
             // Titles and numbers are stored as the book gives them; nothing is guessed
             // from the text.
             let title = meta.label.or_else(|| source.section_title(index));
@@ -175,6 +167,94 @@ impl<R: ImportRepo> ImportService<R> {
         }
         Ok(())
     }
+
+    /// Adds `source` (every section of the file, as one chapter) to a library book as
+    /// chapter `number`, after the last chapter numbered below it; the chapters after
+    /// it move one down. A number the book already has is refused. Returns its id.
+    pub async fn add_chapter(
+        &self,
+        novel_id: i64,
+        number: ChapterNo,
+        title: Option<String>,
+        source: &mut dyn ImportSource,
+    ) -> Result<i64, AppError> {
+        let lang = self
+            .repo
+            .book_lang(novel_id)
+            .await?
+            .ok_or_else(|| AppError::Invalid("book-not-found".into()))?;
+        let numbers = self.repo.chapter_numbers(novel_id).await?;
+        if numbers.contains(&Some(number)) {
+            return Err(AppError::Invalid("chapter-number-taken".into()));
+        }
+        let index = numbers
+            .iter()
+            .enumerate()
+            .filter(|(i, n)| n.unwrap_or(ChapterNo::new(*i as i64 + 1, 0)) < number)
+            .map(|(i, _)| i + 1)
+            .max()
+            .unwrap_or(0);
+        let mut paragraphs = Vec::new();
+        for i in 0..source.sections().len() {
+            paragraphs.extend(source.load(i)?);
+        }
+        let pictures = new_pictures(source, &paragraphs, &mut HashSet::new());
+        // why: the file's picture names ("a.png") may already be the book's own.
+        let prefix = format!("add-{}-", now_ms());
+        let paragraphs: Vec<String> = paragraphs
+            .into_iter()
+            .map(|p| match image_key(&p) {
+                Some(key) => image_paragraph(&format!("{prefix}{key}")),
+                None => p,
+            })
+            .collect();
+        let title = title
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| source.sections().into_iter().next().and_then(|s| s.label))
+            .or_else(|| source.section_title(0))
+            .or_else(|| source.title())
+            .unwrap_or_default();
+        let chapter = ImportChapter {
+            index,
+            number: Some(number),
+            pages: None,
+            title: title.trim().to_string(),
+            words: text_words(&paragraphs),
+            paragraphs,
+            pictures: pictures
+                .into_iter()
+                .map(|(k, p)| (format!("{prefix}{k}"), p))
+                .collect(),
+        };
+        self.repo.insert_chapter(novel_id, &lang, &chapter).await
+    }
+}
+
+/// The pictures `paragraphs` show that are not `stored` yet, read from `source`; one the
+/// book can't produce is skipped (the reader hides a missing one).
+fn new_pictures(
+    source: &mut dyn ImportSource,
+    paragraphs: &[String],
+    stored: &mut HashSet<String>,
+) -> Vec<(String, Picture)> {
+    let mut out = Vec::new();
+    for key in paragraphs.iter().filter_map(|p| image_key(p)) {
+        if stored.insert(key.to_string()) {
+            if let Some(picture) = source.picture(key) {
+                out.push((key.to_string(), picture));
+            }
+        }
+    }
+    out
+}
+
+/// Words of the text paragraphs, pictures left out.
+fn text_words(paragraphs: &[String]) -> i64 {
+    paragraphs
+        .iter()
+        .filter(|p| image_key(p).is_none())
+        .map(|p| word_count(p))
+        .sum()
 }
 
 #[cfg(test)]
@@ -204,6 +284,69 @@ mod tests {
         assert!(service.repo.listed(id));
         assert_eq!(seen.len(), BATCH + 5);
         assert_eq!(seen.last(), Some(&(BATCH + 5, BATCH + 5)));
+    }
+
+    #[tokio::test]
+    async fn an_added_chapter_goes_after_the_last_lower_number() {
+        let service = ImportService::new(FakeImportRepo::default());
+        let mut book = FakeImportSource::new(&[
+            (Some("Chương 1"), &["Một."][..]),
+            (Some("Chương 2"), &["Hai."][..]),
+        ]);
+        let id = service
+            .import(&mut book, None, "Truyện.txt", &mut |_, _| {})
+            .await
+            .unwrap();
+        let add = |no: &str, text: &'static str| {
+            let no = ChapterNo::parse(no).unwrap();
+            let s = &service;
+            async move {
+                let mut file = FakeImportSource::new(&[(Some("Ngoại truyện"), &[text][..])]);
+                s.add_chapter(id, no, None, &mut file).await
+            }
+        };
+        add("1.2", "Một chấm hai.").await.unwrap();
+        add("1.10", "Một chấm mười.").await.unwrap();
+        let chapters = service.repo.chapters(id);
+        let numbers: Vec<String> = chapters
+            .iter()
+            .map(|c| c.number.map_or("-".into(), |n| n.to_string()))
+            .collect();
+        // The imported chapters had no number: their place stands for it.
+        assert_eq!(numbers, ["-", "1.2", "1.10", "-"]);
+        assert_eq!(chapters[1].paragraphs, ["Một chấm hai."]);
+        assert_eq!(chapters[1].title, "Ngoại truyện");
+        let taken = add("1.2", "Lại.").await.unwrap_err();
+        assert!(matches!(taken, AppError::Invalid(e) if e == "chapter-number-taken"));
+    }
+
+    #[tokio::test]
+    async fn an_added_chapter_s_pictures_get_their_own_names() {
+        let service = ImportService::new(FakeImportRepo::default());
+        let mut book = FakeImportSource::new(&[(None, &["Một."][..])]);
+        let id = service
+            .import(&mut book, None, "a.txt", &mut |_, _| {})
+            .await
+            .unwrap();
+        let mut file =
+            FakeImportSource::new(&[(None, &["\u{FFFC}a.png"][..])]).with_picture("a.png");
+        let no = ChapterNo::new(5, 0);
+        service
+            .add_chapter(id, no, Some("Thêm".into()), &mut file)
+            .await
+            .unwrap();
+        let added = &service.repo.chapters(id)[1];
+        let key = image_key(&added.paragraphs[0]).unwrap();
+        assert!(key.starts_with("add-") && key.ends_with("a.png"), "{key}");
+        assert_eq!(
+            added
+                .pictures
+                .iter()
+                .map(|(k, _)| k.as_str())
+                .collect::<Vec<_>>(),
+            [key]
+        );
+        assert_eq!(added.title, "Thêm");
     }
 
     #[tokio::test]

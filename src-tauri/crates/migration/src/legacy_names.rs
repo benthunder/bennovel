@@ -1,5 +1,5 @@
 /// Migration names of `LEGACY_SQL`, as `seaql_migrations` records them.
-pub const LEGACY_NAMES: [&str; 28] = [
+pub const LEGACY_NAMES: [&str; 29] = [
     "m0001_legacy",
     "m0002_legacy",
     "m0003_legacy",
@@ -28,4 +28,5 @@ pub const LEGACY_NAMES: [&str; 28] = [
     "m0026_legacy",
     "m0027_legacy",
     "m0028_legacy",
+    "m0029_legacy",
 ];

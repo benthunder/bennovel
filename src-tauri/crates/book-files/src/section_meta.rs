@@ -1,3 +1,4 @@
+use bennovel_core::modules::books::ChapterNo;
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize)]
@@ -8,5 +9,5 @@ pub struct SectionMeta {
     pub pages: Option<[u32; 2]>,
     /// Chapter number to show ("Chương 12"), when the book knows it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub number: Option<f64>,
+    pub number: Option<ChapterNo>,
 }
