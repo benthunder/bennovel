@@ -63,7 +63,7 @@ impl ShelfRepo for SeaOrmShelfRepo {
             .map(|c| StoredChapter {
                 id: c.id,
                 title: titles.remove(&c.id).unwrap_or_default(),
-                number: c.display_number,
+                number: c.shown(),
                 pages: match (c.page_from, c.page_to) {
                     (Some(a), Some(b)) => Some([a as u32, b as u32]),
                     _ => None,

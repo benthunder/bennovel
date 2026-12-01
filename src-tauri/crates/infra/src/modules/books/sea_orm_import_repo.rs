@@ -1,13 +1,21 @@
 use super::sea_orm_books_repo::SeaOrmBooksRepo;
 use crate::entities::{
-    chapter, chapter_image, chapter_translation as text, novel, novel_translation,
+    cast_address, cast_address_raw, cast_person, chapter, chapter_image,
+    chapter_translation as text, novel, novel_translation, reading_history, wiki_entry, wiki_note,
+    wiki_relation,
 };
 use crate::{begin_write, db_err, new_uid, write_blocks};
-use bennovel_core::modules::books::{ImportChapter, ImportRepo, NewBook, Picture, COVER_KEY};
+use bennovel_core::modules::books::{
+    ChapterNo, ImportChapter, ImportRepo, NewBook, Picture, COVER_KEY,
+};
 use bennovel_core::modules::translate::ChapterVersion;
 use bennovel_core::shared::{now_iso, unique_slug, AppError};
+use sea_orm::sea_query::{Expr, ExprTrait, Query};
 use sea_orm::ActiveValue::Set;
-use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder,
+    QuerySelect,
+};
 
 /// `ImportRepo` on the library file through SeaORM.
 pub struct SeaOrmImportRepo {
@@ -42,13 +50,105 @@ async fn add_picture(
     Ok(())
 }
 
-/// Adds one chapter: its row, its original text row and its blocks.
+/// Every chapter of `novel_id` from place `from` on, and what points at it by place,
+/// moves one place down.
+async fn shift_from(db: &impl ConnectionTrait, novel_id: i64, from: i64) -> Result<(), AppError> {
+    // why: `unique (novel_id, number)` is checked per row and `number > 0`, so the moved
+    // chapters go out of the way first.
+    const AWAY: i64 = 1_000_000_000;
+    chapter::Entity::update_many()
+        .col_expr(
+            chapter::Column::Number,
+            Expr::col(chapter::Column::Number).add(AWAY + 1),
+        )
+        .filter(chapter::Column::NovelId.eq(novel_id))
+        .filter(chapter::Column::Number.gte(from))
+        .exec(db)
+        .await
+        .map_err(db_err)?;
+    chapter::Entity::update_many()
+        .col_expr(
+            chapter::Column::Number,
+            Expr::col(chapter::Column::Number).sub(AWAY),
+        )
+        .filter(chapter::Column::NovelId.eq(novel_id))
+        .filter(chapter::Column::Number.gt(AWAY))
+        .exec(db)
+        .await
+        .map_err(db_err)?;
+    macro_rules! shift {
+        ($entity:ident, $col:ident, $novel:expr) => {
+            $entity::Entity::update_many()
+                .col_expr(
+                    $entity::Column::$col,
+                    Expr::col($entity::Column::$col).add(1),
+                )
+                .filter($novel)
+                .filter($entity::Column::$col.gte(from))
+                .exec(db)
+                .await
+                .map_err(db_err)?;
+        };
+    }
+    shift!(
+        wiki_entry,
+        FirstChapter,
+        wiki_entry::Column::NovelId.eq(novel_id)
+    );
+    shift!(
+        wiki_relation,
+        FirstChapter,
+        wiki_relation::Column::NovelId.eq(novel_id)
+    );
+    shift!(
+        cast_person,
+        Chapter,
+        cast_person::Column::NovelId.eq(novel_id)
+    );
+    shift!(
+        cast_address,
+        Chapter,
+        cast_address::Column::NovelId.eq(novel_id)
+    );
+    shift!(
+        cast_address_raw,
+        Chapter,
+        cast_address_raw::Column::NovelId.eq(novel_id)
+    );
+    shift!(
+        reading_history,
+        ChapterNumber,
+        reading_history::Column::NovelId.eq(novel_id)
+    );
+    let entries = Query::select()
+        .column(wiki_entry::Column::Uid)
+        .from(wiki_entry::Entity)
+        .and_where(wiki_entry::Column::NovelId.eq(novel_id))
+        .to_owned();
+    shift!(
+        wiki_note,
+        Chapter,
+        wiki_note::Column::EntryUid.in_subquery(entries)
+    );
+    novel::Entity::update_many()
+        .col_expr(
+            novel::Column::ChapterCount,
+            Expr::col(novel::Column::ChapterCount).add(1),
+        )
+        .filter(novel::Column::Id.eq(novel_id))
+        .exec(db)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// Adds one chapter at its `index`: its row, its original text row and its blocks.
 async fn add_chapter(
     db: &impl ConnectionTrait,
     novel_id: i64,
     lang: &str,
     c: &ImportChapter,
-) -> Result<(), AppError> {
+) -> Result<i64, AppError> {
     let now = now_iso();
     let row = chapter::ActiveModel {
         novel_id: Set(novel_id),
@@ -56,7 +156,8 @@ async fn add_chapter(
         published_at: Set(Some(now.clone())),
         created_at: Set(now.clone()),
         updated_at: Set(now.clone()),
-        display_number: Set(c.number),
+        number_major: Set(c.number.map(|n| n.major)),
+        number_minor: Set(c.number.map_or(0, |n| n.minor)),
         page_from: Set(c.pages.map(|p| p[0] as i64)),
         page_to: Set(c.pages.map(|p| p[1] as i64)),
         ..Default::default()
@@ -90,7 +191,8 @@ async fn add_chapter(
         lang: lang.into(),
         style: String::new(),
     };
-    write_blocks(db, &at, &c.paragraphs).await
+    write_blocks(db, &at, &c.paragraphs).await?;
+    Ok(chapter_id)
 }
 
 impl ImportRepo for SeaOrmImportRepo {
@@ -166,6 +268,44 @@ impl ImportRepo for SeaOrmImportRepo {
         Ok(())
     }
 
+    async fn book_lang(&self, novel_id: i64) -> Result<Option<String>, AppError> {
+        novel::Entity::find_by_id(novel_id)
+            .select_only()
+            .column(novel::Column::OriginalLang)
+            .into_tuple()
+            .one(&self.db)
+            .await
+            .map_err(db_err)
+    }
+
+    async fn chapter_numbers(&self, novel_id: i64) -> Result<Vec<Option<ChapterNo>>, AppError> {
+        Ok(chapter::Entity::find()
+            .filter(chapter::Column::NovelId.eq(novel_id))
+            .order_by_asc(chapter::Column::Number)
+            .all(&self.db)
+            .await
+            .map_err(db_err)?
+            .iter()
+            .map(chapter::Model::shown)
+            .collect())
+    }
+
+    async fn insert_chapter(
+        &self,
+        novel_id: i64,
+        lang: &str,
+        c: &ImportChapter,
+    ) -> Result<i64, AppError> {
+        let tx = begin_write(&self.db).await?;
+        shift_from(&tx, novel_id, c.index as i64 + 1).await?;
+        for (key, picture) in &c.pictures {
+            add_picture(&tx, novel_id, key, picture).await?;
+        }
+        let id = add_chapter(&tx, novel_id, lang, c).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(id)
+    }
+
     async fn discard(&self, novel_id: i64) -> Result<(), AppError> {
         novel::Entity::delete_by_id(novel_id)
             .exec(&self.db)
@@ -226,6 +366,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_added_chapter_moves_the_later_ones_and_what_points_at_them() {
+        let db = test_db().await;
+        let service = ImportService::new(SeaOrmImportRepo::new(db.clone()));
+        let mut book = FakeImportSource::new(&[
+            (Some("Chương 1"), &["Một."][..]),
+            (Some("Chương 2"), &["Hai."][..]),
+        ]);
+        let id = service
+            .import(&mut book, None, "Truyện.txt", &mut |_, _| {})
+            .await
+            .unwrap();
+        crate::testing::seed_wiki_entry(&db, id, "e", "林动", Some(2)).await;
+        let mut file = FakeImportSource::new(&[(Some("Ngoại truyện"), &["Thêm."][..])]);
+        let no = ChapterNo::parse("1.2").unwrap();
+        let added = service.add_chapter(id, no, None, &mut file).await.unwrap();
+        let repo = SeaOrmImportRepo::new(db.clone());
+        let shown: Vec<_> = repo.chapter_numbers(id).await.unwrap();
+        assert_eq!(shown, vec![None, Some(no), None]);
+        let row = chapter::Entity::find_by_id(added)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.number, 2);
+        let entry = wiki_entry::Entity::find().one(&db).await.unwrap().unwrap();
+        assert_eq!(entry.first_chapter, Some(3));
+        let book = SeaOrmBooksRepo::new(db.clone())
+            .get(id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(book.chapter_count, 3);
+        let taken = service.add_chapter(id, no, None, &mut file).await;
+        assert!(taken.is_err());
+    }
+
+    #[tokio::test]
     async fn a_discarded_book_leaves_nothing() {
         let db = test_db().await;
         let repo = SeaOrmImportRepo::new(db.clone());
@@ -244,7 +421,7 @@ mod tests {
         let id = repo.start(&book).await.unwrap();
         let chapter = ImportChapter {
             index: 0,
-            number: Some(1.0),
+            number: Some(ChapterNo::new(1, 0)),
             pages: Some([1, 2]),
             title: "Một".into(),
             words: 1,

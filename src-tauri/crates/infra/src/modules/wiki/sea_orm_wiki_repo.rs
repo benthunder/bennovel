@@ -814,15 +814,16 @@ mod tests {
         let db = seeded().await;
         seed_chapters(&db, 1, 1).await;
         chapter::Entity::update_many()
-            .col_expr(chapter::Column::DisplayNumber, Expr::value(629.0))
+            .col_expr(chapter::Column::NumberMajor, Expr::value(629))
+            .col_expr(chapter::Column::NumberMinor, Expr::value(2))
             .exec(&db)
             .await
             .unwrap();
         let repo = SeaOrmWikiRepo::new(db);
         let a = repo.entries(1).await.unwrap().remove(1);
-        assert_eq!((a.uid.as_str(), a.first_chapter_shown), ("a", Some(629.0)));
+        assert_eq!((a.uid.as_str(), a.first_chapter_shown), ("a", Some(629.2)));
         let ab = repo.relations(1).await.unwrap().remove(0);
-        assert_eq!(ab.first_chapter_shown, Some(629.0));
+        assert_eq!(ab.first_chapter_shown, Some(629.2));
     }
 
     #[tokio::test]

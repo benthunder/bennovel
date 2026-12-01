@@ -1,3 +1,4 @@
+use bennovel_core::modules::books::ChapterNo;
 use sea_orm::entity::prelude::*;
 
 /// A chapter of a book (`chapters`); `number` is the reading order, 1-based.
@@ -11,8 +12,9 @@ pub struct Model {
     pub published_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
-    /// The number to show ("Chương 12"), when it differs from `number`.
-    pub display_number: Option<f64>,
+    /// The number to show ("Chương 1.2" is 1 and 2), when the book has one.
+    pub number_major: Option<i64>,
+    pub number_minor: i64,
     pub page_from: Option<i64>,
     pub page_to: Option<i64>,
 }
@@ -36,6 +38,14 @@ impl Related<super::novel::Entity> for Entity {
 
 impl ActiveModelBehavior for ActiveModel {}
 
+impl Model {
+    /// The number the book shows for it.
+    pub fn shown(&self) -> Option<ChapterNo> {
+        self.number_major
+            .map(|m| ChapterNo::new(m, self.number_minor))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,5 +65,30 @@ mod tests {
             .map(|c| c.number)
             .collect();
         assert_eq!(numbers, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn shows_major_and_minor() {
+        let c = Model {
+            id: 1,
+            novel_id: 1,
+            number: 2,
+            published_at: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            number_major: Some(1),
+            number_minor: 2,
+            page_from: None,
+            page_to: None,
+        };
+        assert_eq!(c.shown().map(|n| n.to_string()).as_deref(), Some("1.2"));
+        assert_eq!(
+            Model {
+                number_major: None,
+                ..c
+            }
+            .shown(),
+            None
+        );
     }
 }

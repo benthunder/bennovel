@@ -1,11 +1,11 @@
-use super::Picture;
+use super::{ChapterNo, Picture};
 
 /// One chapter read from a book file, ready to store.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportChapter {
     /// 0-based place in the book.
     pub index: usize,
-    pub number: Option<f64>,
+    pub number: Option<ChapterNo>,
     pub pages: Option<[u32; 2]>,
     pub title: String,
     pub words: i64,
