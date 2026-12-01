@@ -64,9 +64,8 @@ Rules:
   with `.map_err(db_err)` (the core's `AppError` doesn't know SeaORM). No raw SQL strings
   unless SeaORM cannot express it (then use `Statement` inside the adapter, with a short comment why).
 - Schema changes = a new migration in `src-tauri/crates/migration/`. Never edit an applied migration.
-  Until the SeaORM baseline migration lands, the schema is still owned by `library/db.rs`
-  (the app's `shared::open_library` runs it, then `bennovel_infra::connect`). An app test checks
-  every entity reads from a migrated library.
+  `migrate_library` runs them on a library file (the app's `shared::open_library` calls it,
+  then `bennovel_infra::connect`). An app test checks every entity reads from a migrated library.
 - Transactions are opened in the service through a port method; adapters accept `&impl ConnectionTrait`.
 
 ```rust
