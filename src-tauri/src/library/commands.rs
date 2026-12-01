@@ -1,4 +1,3 @@
-use super::folder::{self, FolderBook, Opener};
 use super::LibraryBook;
 use crate::book::commands::{open_picked, pdfium_dirs, Books, Reopen};
 use crate::book::{
@@ -6,7 +5,9 @@ use crate::book::{
 };
 use crate::modules::books::tauri_commands::books_service;
 use crate::modules::books::{import_book, library_picture, DbBook};
+use crate::modules::books::{walk_book_files, FolderBook, Opener};
 use bennovel_core::modules::books::COVER_KEY;
+use bennovel_core::modules::books::{common_parent, common_title};
 use bennovel_core::shared::AppError;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -176,7 +177,7 @@ pub async fn library_import_android_folder<R: Runtime>(
             }
             let title = if root.name.is_empty() {
                 let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
-                folder::common_title(&names)
+                common_title(&names)
             } else {
                 root.name.clone()
             };
@@ -214,7 +215,7 @@ fn walk_tree<R: Runtime>(
         let name = format!("{path}/{}", entry.name);
         if entry.dir {
             walk_tree(picker, tree, &entry.id, &name, out)?;
-        } else if folder::is_book_file(&entry.name) {
+        } else if bennovel_core::modules::books::is_book_file(&entry.name) {
             // Parsing a path never fails (its error type is `Infallible`).
             let Ok(uri) = entry.uri.parse::<FilePath>();
             out.push((name, uri));
@@ -260,7 +261,7 @@ fn folder_files(paths: Vec<FilePath>) -> Result<(String, Vec<FilePath>), BookErr
             FilePath::Path(dir) if dir.is_dir() => {
                 title = dir.file_name().map(|n| n.to_string_lossy().into_owned());
                 let mut found = Vec::new();
-                folder::walk(dir, &mut found)?;
+                walk_book_files(dir, &mut found)?;
                 files.extend(found.into_iter().map(FilePath::Path));
             }
             _ => files.push(path),
@@ -271,8 +272,8 @@ fn folder_files(paths: Vec<FilePath>) -> Result<(String, Vec<FilePath>), BookErr
     }
     let names: Vec<String> = files.iter().map(|f| f.to_string()).collect();
     let title = title
-        .or_else(|| folder::common_parent(&names))
-        .unwrap_or_else(|| folder::common_title(&names));
+        .or_else(|| common_parent(&names))
+        .unwrap_or_else(|| common_title(&names));
     Ok((title, files))
 }
 

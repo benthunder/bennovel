@@ -6,7 +6,6 @@
 pub mod blocks;
 pub mod commands;
 pub mod db;
-pub mod folder;
 pub mod segments;
 pub mod sync;
 pub mod wiki;

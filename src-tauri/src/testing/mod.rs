@@ -1,6 +1,7 @@
 //! Test helpers of the app: a library file with a book, and runs through the app's
 //! adapters. Never define a helper like these inside one test file.
 
+mod fake_file_book;
 mod import;
 mod scanned_book;
 mod test_book;
@@ -9,6 +10,7 @@ mod test_rules;
 mod translate_runs;
 mod wiki_prompt;
 
+pub use fake_file_book::fake_folder;
 pub use import::import;
 pub use scanned_book::ScannedBook;
 pub use test_book::book;
