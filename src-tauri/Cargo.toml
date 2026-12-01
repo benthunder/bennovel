@@ -1,6 +1,6 @@
 [package]
 name = "bennovel"
-version = "0.34.18"
+version = "0.34.19"
 description = "BenNovel — novel reader"
 edition = "2021"
 
@@ -9,40 +9,56 @@ edition = "2021"
 name = "bennovel_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[workspace]
+members = ["crates/book-files", "crates/core", "crates/infra", "crates/migration"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2.0.21"
+rusqlite = { version = "0.40.2", features = ["bundled", "blob", "backup"] }
+tokio = { version = "1", features = ["sync", "rt", "time", "macros"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+sea-orm = { version = "2.0.4", default-features = false, features = ["macros", "with-json", "sqlx-sqlite", "runtime-tokio", "sqlite-use-returning-for-3_35"] }
+bennovel-book-files = { path = "crates/book-files" }
+bennovel-core = { path = "crates/core" }
+aho-corasick = "1"
+bennovel-infra = { path = "crates/infra" }
+bennovel-migration = { path = "crates/migration" }
+ureq = { version = "2", default-features = false, features = ["tls"] }
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-epub = "2.1.5"
+serde = { workspace = true }
+serde_json = { workspace = true }
 tauri-plugin-dialog = "2.8.1"
 tauri-plugin-fs = "2.6.0"
-pdfium-render = { version = "0.9.4", default-features = false, features = ["thread_safe", "pdfium_latest"] }
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
-thiserror = "2.0.21"
-encoding_rs = "0.8.42"
-chardetng = "0.1.17"
-quick-xml = { version = "0.42.0", features = ["encoding"] }
-zip = { version = "3", default-features = false, features = ["deflate"] }
-libchm = "0.3.0"
-djvu-rs = { version = "0.41.0", features = ["mmap"] }
-rusqlite = { version = "0.40.2", features = ["bundled", "blob", "backup"] }
+thiserror = { workspace = true }
+rusqlite = { workspace = true }
 flate2 = "1"
 tauri-plugin-folder-picker = { path = "plugins/folder-picker" }
 tauri-plugin-system-bars = { path = "plugins/system-bars" }
 tauri-plugin-background-work = { path = "plugins/background-work" }
 tauri-plugin-deep-link = "2"
 tauri-plugin-opener = "2"
-ureq = { version = "2", default-features = false, features = ["tls"] }
-tokio = { version = "1", features = ["sync", "rt", "time", "macros"] }
-rust-langgraph = { version = "0.1.1", default-features = false }
+tokio = { workspace = true }
 tauri-plugin-notification = "2"
-aho-corasick = "1"
+aho-corasick = { workspace = true }
 sqlite-vec = "0.1.9"
+bennovel-book-files = { workspace = true }
+bennovel-core = { workspace = true }
+bennovel-infra = { workspace = true }
+bennovel-migration = { workspace = true }
 
 # Sends a second launch (a sign-in link, a file to open) to the running app.
+[dev-dependencies]
+sea-orm = { workspace = true }
+bennovel-core = { workspace = true, features = ["testing"] }
+bennovel-book-files = { workspace = true, features = ["testing"] }
+
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 

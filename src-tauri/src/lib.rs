@@ -1,6 +1,8 @@
-mod book;
-mod library;
+mod modules;
 mod opened;
+mod shared;
+#[cfg(test)]
+mod testing;
 
 /// Full-screen reading: on Android the status and navigation bars hide (a swipe from the
 /// edge shows them for a moment); elsewhere the window goes full screen. Async, so the
@@ -55,25 +57,28 @@ pub fn run() {
         .plugin(tauri_plugin_system_bars::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_background_work::init())
-        .manage(book::commands::Books::default())
+        .manage(bennovel_book_files::OpenBooks::default())
         .manage(opened::OpenedFiles::from_args())
         .setup(|_app| {
             use tauri::Manager;
             // The genre terms the translation uses: built into their own file once
             // per version of the data.
             if let Ok(dir) = _app.path().app_data_dir() {
-                library::genre_terms::init(&dir);
+                modules::genre_terms::init(&dir);
             }
             // AI translation runs in the background, one chapter at a time.
-            _app.manage(library::queue::Queue::start(_app.handle().clone()));
-            // Smart merge's AI step, in the background too.
-            _app.manage(library::merge_queue::MergeQueue::start(
+            let learn = modules::wiki::LearnQueue::start(_app.handle().clone());
+            _app.manage(bennovel_core::modules::translate::RunBoard::default());
+            _app.manage(modules::translate::TranslationQueue::start(
                 _app.handle().clone(),
+                learn,
             ));
+            // Smart merge's AI step, in the background too.
+            _app.manage(modules::wiki::MergeQueue::start(_app.handle().clone()));
             // Android: a foreground service with the progress keeps it going with the
             // screen off.
             #[cfg(target_os = "android")]
-            library::background::start(_app.handle().clone());
+            modules::translate::background_notice::start(_app.handle().clone());
             // Android: the WebView starts without view focus, so the first tap on a text
             // field only focuses the WebView itself and the keyboard stays hidden. Give it
             // focus up front so that first tap opens the keyboard.
@@ -127,88 +132,90 @@ pub fn run() {
             // Decoding and drawing pages is slow; keep it off the webview's thread.
             std::thread::spawn(move || {
                 let response = if path.starts_with("/cover/") {
-                    library::commands::serve_cover(&app, &path)
+                    modules::books::library_commands::serve_cover(&app, &path)
                 } else {
-                    book::commands::serve_image(&app, &path)
+                    modules::reader::tauri_commands::serve_image(&app, &path)
                 };
                 responder.respond(response);
             });
         })
         .invoke_handler(tauri::generate_handler![
-            book::commands::book_open,
-            book::commands::book_section,
-            book::commands::book_close,
-            library::commands::library_list,
-            library::commands::library_import,
-            library::commands::library_import_folder,
-            library::commands::library_import_android_folder,
-            library::commands::library_open,
-            library::commands::library_ocr_next,
-            library::commands::library_ocr_page,
-            library::commands::library_ocr_save,
-            library::commands::library_detail,
-            library::commands::library_save_progress,
-            library::commands::library_update,
-            library::commands::library_delete,
-            library::commands::replace_rules_get,
-            library::commands::replace_rules_set,
-            library::commands::library_backup,
-            library::commands::library_restore,
-            library::commands::llm_config_get,
-            library::commands::llm_config_set,
-            library::commands::ai_parallel_get,
-            library::commands::ai_parallel_set,
-            library::commands::ai_translate_chapter,
-            library::commands::ai_marks,
-            library::commands::ai_chapter,
-            library::commands::ai_versions,
-            library::commands::ai_translate_book,
-            library::commands::ai_progress,
-            library::commands::ai_live,
-            library::commands::ai_status,
-            library::commands::ai_chapter_stop,
-            library::commands::ai_chapter_remove,
-            library::commands::ai_clear,
-            library::commands::ai_chapter_draft,
-            library::commands::ai_translate_passage,
-            library::commands::ai_cancel,
-            library::commands::ai_resume,
-            library::commands::ai_pause,
-            library::commands::ai_resume_book,
-            library::commands::wiki_get,
-            library::commands::wiki_at,
-            library::commands::wiki_merge,
-            library::commands::wiki_merge_suggest,
-            library::commands::wiki_merge_suggest_ai,
-            library::commands::wiki_merge_ai_start,
-            library::commands::wiki_merge_ai_status,
-            library::commands::wiki_merge_ai_control,
-            library::commands::wiki_merge_entry,
-            library::commands::wiki_merge_entry_ai,
-            library::commands::wiki_merge_entry_allow,
-            library::commands::wiki_retranslate_ask,
-            library::commands::wiki_retranslate_apply,
-            library::commands::wiki_levels_set,
-            library::commands::wiki_levels_ai,
-            library::commands::wiki_merge_apply,
-            library::commands::ai_prefs_get,
-            library::commands::ai_prefs_set,
-            library::commands::wiki_search,
-            library::commands::wiki_save,
-            library::commands::global_wiki_list,
-            library::commands::global_wiki_save,
-            library::commands::global_wiki_remove,
-            library::commands::wiki_remove,
-            library::commands::wiki_unlink,
-            library::commands::wiki_unblock,
-            library::commands::wiki_remove_many,
-            library::commands::wiki_apply_to_text,
-            library::commands::wiki_merge_skip,
-            library::commands::wiki_relate,
-            library::commands::wiki_unrelate,
-            library::commands::wiki_set_auto,
-            library::commands::wiki_missing,
-            library::commands::wiki_translate,
+            modules::reader::tauri_commands::book_open,
+            modules::reader::tauri_commands::book_section,
+            modules::reader::tauri_commands::book_close,
+            modules::books::tauri_commands::library_list,
+            modules::books::library_commands::library_import,
+            modules::books::library_commands::library_add_chapter,
+            modules::books::library_commands::library_import_folder,
+            modules::books::library_commands::library_import_android_folder,
+            modules::books::library_commands::library_open,
+            modules::ocr::tauri_commands::library_ocr_next,
+            modules::ocr::tauri_commands::library_ocr_page,
+            modules::ocr::tauri_commands::library_ocr_save,
+            modules::books::library_commands::library_detail,
+            modules::books::tauri_commands::library_save_progress,
+            modules::books::tauri_commands::library_update,
+            modules::books::tauri_commands::library_delete,
+            modules::replace_rules::tauri_commands::replace_rules_get,
+            modules::replace_rules::tauri_commands::replace_rules_set,
+            modules::backup::tauri_commands::library_backup,
+            modules::backup::tauri_commands::library_restore,
+            modules::llm::tauri_commands::llm_config_get,
+            modules::llm::tauri_commands::llm_config_set,
+            modules::translate::tauri_commands::ai_parallel_get,
+            modules::translate::tauri_commands::ai_parallel_set,
+            modules::translate::tauri_commands::ai_translate_chapter,
+            modules::translate::tauri_commands::ai_marks,
+            modules::translate::tauri_commands::ai_chapter,
+            modules::translate::tauri_commands::ai_versions,
+            modules::translate::tauri_commands::ai_translate_book,
+            modules::translate::tauri_commands::ai_progress,
+            modules::translate::tauri_commands::ai_live,
+            modules::translate::tauri_commands::ai_status,
+            modules::translate::tauri_commands::ai_chapter_stop,
+            modules::translate::tauri_commands::ai_chapter_remove,
+            modules::translate::tauri_commands::ai_clear,
+            modules::translate::tauri_commands::ai_chapter_draft,
+            modules::translate::tauri_commands::ai_translate_passage,
+            modules::translate::tauri_commands::ai_cancel,
+            modules::translate::tauri_commands::ai_resume,
+            modules::translate::tauri_commands::ai_pause,
+            modules::translate::tauri_commands::ai_resume_book,
+            modules::wiki::tauri_commands::wiki_get,
+            modules::wiki::tauri_commands::wiki_set_auto,
+            modules::wiki::tauri_commands::wiki_merge,
+            modules::wiki::tauri_commands::wiki_merge_entry,
+            modules::wiki::tauri_commands::wiki_merge_entry_allow,
+            modules::wiki::tauri_commands::wiki_merge_suggest,
+            modules::wiki::tauri_commands::wiki_at,
+            modules::wiki::tauri_commands::wiki_merge_ai_start,
+            modules::wiki::tauri_commands::wiki_merge_ai_status,
+            modules::wiki::tauri_commands::wiki_merge_ai_control,
+            modules::wiki::tauri_commands::wiki_merge_entry_ai,
+            modules::wiki::tauri_commands::wiki_retranslate_ask,
+            modules::wiki::tauri_commands::wiki_entry_passages,
+            modules::wiki::tauri_commands::wiki_merge_junk,
+            modules::wiki::tauri_commands::wiki_retranslate_apply,
+            modules::wiki::tauri_commands::wiki_levels_set,
+            modules::wiki::tauri_commands::wiki_levels_ai,
+            modules::wiki::tauri_commands::wiki_merge_apply,
+            modules::translate::tauri_commands::ai_prefs_get,
+            modules::translate::tauri_commands::ai_prefs_set,
+            modules::wiki::tauri_commands::wiki_search,
+            modules::wiki::tauri_commands::wiki_save,
+            modules::global_wiki::tauri_commands::global_wiki_list,
+            modules::global_wiki::tauri_commands::global_wiki_save,
+            modules::global_wiki::tauri_commands::global_wiki_remove,
+            modules::wiki::tauri_commands::wiki_remove,
+            modules::wiki::tauri_commands::wiki_unlink,
+            modules::wiki::tauri_commands::wiki_unblock,
+            modules::wiki::tauri_commands::wiki_remove_many,
+            modules::wiki::tauri_commands::wiki_apply_to_text,
+            modules::wiki::tauri_commands::wiki_merge_skip,
+            modules::wiki::tauri_commands::wiki_relate,
+            modules::wiki::tauri_commands::wiki_unrelate,
+            modules::wiki::tauri_commands::wiki_missing,
+            modules::wiki::tauri_commands::wiki_translate,
             opened::take_opened_files,
             set_fullscreen,
         ])

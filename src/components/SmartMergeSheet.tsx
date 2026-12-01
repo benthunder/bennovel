@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal } from './Modal';
 import { Checkbox, Spinner } from './ui';
 import { SparklesIcon } from './Icons';
+import { MergePassages } from './MergePassages';
+import { WikiJunkSection } from './WikiJunkSection';
 import { useI18n } from '../i18n';
 import { AiFailure, aiErrorDetail, aiErrorKey } from '../lib/ai';
 import { useAsync } from '../lib/useAsync';
@@ -272,6 +274,7 @@ export function SmartMergeSheet({ novelId, lang, entry, onClose, onMerged }: {
                         {t('wiki.smartMergeRules')}: {g.rules.filter(r => r.find !== name.trim()).map(r => `${r.find} → ${name.trim()}`).join(', ')}
                       </span>
                     )}
+                    <MergePassages user={user} novelId={novelId} entries={[g.into, ...g.members]} label={label} />
                     {skipButton([g.into.uid, ...g.members.map(m => m.uid)], k)}
                   </div>
                 </div>
@@ -303,7 +306,10 @@ export function SmartMergeSheet({ novelId, lang, entry, onClose, onMerged }: {
                           )}
                         </span>
                       </Checkbox>
-                      <div style={{ paddingLeft: 30, marginTop: 4 }}>{skipButton([s.from.uid, s.into.uid], pid(s))}</div>
+                      <div style={{ paddingLeft: 30, marginTop: 4, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <MergePassages user={user} novelId={novelId} entries={[s.from, s.into]} label={label} />
+                        {skipButton([s.from.uid, s.into.uid], pid(s))}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -311,6 +317,7 @@ export function SmartMergeSheet({ novelId, lang, entry, onClose, onMerged }: {
             })}
           </div>
         )}
+        {!entry && pairs && <WikiJunkSection novelId={novelId} label={label} onRemoved={onMerged} />}
         <div className="dialog-actions">
           <button type="button" className="btn btn-secondary" style={{ height: 44, padding: '0 18px' }} disabled={busy} onClick={onClose}>{t('common.cancel')}</button>
           {pickedAny > 0 && (

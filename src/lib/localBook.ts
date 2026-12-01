@@ -10,8 +10,9 @@ export interface LocalSectionMeta {
   label: string | null;
   /** First and last page (1-based) for PDF sections. */
   pages: [number, number] | null;
-  /** Chapter number to show ("Chương 12"), as stored: its place in a folder import. Never read off the text. */
-  number?: number;
+  /** Chapter number to show ("Chương 12", "Chương 1.2"), as stored: its place in a folder import or the
+   *  number given when the chapter was added. Never read off the text. */
+  number?: string;
 }
 
 export interface LocalBook {
@@ -171,6 +172,16 @@ async function withProgress<T>(onProgress: ImportProgress | undefined, run: () =
 /** Copies a book file into the library chapter by chapter. */
 export const importBookPath = (user: string, path: string, onProgress?: ImportProgress) =>
   withProgress(onProgress, () => invoke<LibraryBook>('library_import', { user, path }));
+
+/** A chapter number the app takes: "12", "1.2" or "1.10". */
+export const isChapterNumber = (s: string) => /^\d+(\.\d+)?$/.test(s.trim());
+
+/** Asks for the file of one chapter. Resolves to null when the user cancels. */
+export const pickChapterFile = async () => (await pickBookFile()) as string | null;
+
+/** Adds a file to a library book as chapter `number`, after the chapters numbered below it. */
+export const addLibraryChapter = (user: string, novelId: number, number: string, title: string, path: string) =>
+  invoke<LibraryBook>('library_add_chapter', { user, novelId, number, title: title.trim() || null, path });
 
 /** Asks for a book file and imports it. Resolves to null when the user cancels. */
 export async function importLocalBook(user: string, onProgress?: ImportProgress): Promise<LibraryBook | null> {

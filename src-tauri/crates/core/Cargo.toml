@@ -1,0 +1,21 @@
+[package]
+name = "bennovel-core"
+version = "0.1.0"
+edition = "2021"
+description = "BenNovel domain: services, ports and the ai_kit engine; no Tauri, HTTP or SQL."
+
+[features]
+# Shared fakes for other crates' tests.
+testing = []
+
+[dependencies]
+aho-corasick = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# why: `Chat` is blocking, so wiki batches run on scoped threads, each driving its flow.
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+chrono = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

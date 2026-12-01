@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useLayout } from '../lib/useLayout';
 import type { ReaderThemeStyle } from '../store/AppStore';
 
@@ -41,13 +41,47 @@ export function useImmersive(pinned: boolean) {
 }
 
 /**
+ * How far into the chapter, as a whole percent. Set on each scroll frame without
+ * re-rendering the reader: only the bar listens, and only when the percent changes.
+ */
+export type ReadPct = { get: () => number; set: (progress: number) => void; subscribe: (fn: () => void) => () => void };
+
+export function useReadPct(): ReadPct {
+  const [store] = useState<ReadPct>(() => {
+    let pct = 0;
+    const subs = new Set<() => void>();
+    return {
+      get: () => pct,
+      set: progress => {
+        const next = Math.round(Math.min(1, Math.max(0, progress)) * 100);
+        if (next === pct) return;
+        pct = next;
+        subs.forEach(fn => fn());
+      },
+      subscribe: fn => { subs.add(fn); return () => { subs.delete(fn); }; }
+    };
+  });
+  return store;
+}
+
+function ProgressBar({ readPct, line }: { readPct: ReadPct; line: string }) {
+  const pct = useSyncExternalStore(readPct.subscribe, readPct.get);
+  return (
+    <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}
+      style={{ height: 5, borderRadius: 999, background: line, overflow: 'hidden' }}>
+      <div style={{ height: '100%', width: `${pct}%`, background: 'var(--color-accent)', borderRadius: 999 }} />
+    </div>
+  );
+}
+
+/**
  * The reader's header over the page, with the chapter progress bar under it.
  * When hidden only the bar stays, at the top of the screen.
  */
 export function ReaderChrome({ hidden, theme, readPct, line, onHeight, children }: {
   hidden: boolean;
   theme: ReaderThemeStyle;
-  readPct: number;
+  readPct: ReadPct;
   line: string;
   onHeight: (h: number) => void;
   children: React.ReactNode;
@@ -79,10 +113,7 @@ export function ReaderChrome({ hidden, theme, readPct, line, onHeight, children 
         {children}
       </div>
       <div style={{ padding: `4px ${lay.readerBarPx}px 8px` }}>
-        <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(readPct * 100)}
-          style={{ height: 5, borderRadius: 999, background: line, overflow: 'hidden' }}>
-          <div style={{ height: '100%', width: `${Math.round(readPct * 100)}%`, background: 'var(--color-accent)', borderRadius: 999 }} />
-        </div>
+        <ProgressBar readPct={readPct} line={line} />
       </div>
     </div>
   );

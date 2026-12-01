@@ -4,8 +4,8 @@ name: Build & Release
 # manually with a version, to build Linux + Android and publish a GitHub Release.
 # A merge into main releases as `v<version in src-tauri/tauri.conf.json>`; if that
 # release already exists it is left alone (bump the version to release again).
-# Pull requests that touch the app or this workflow build everything (no release)
-# so problems show up before tagging.
+# Pull requests that touch the app or this workflow build Linux only (no release);
+# run this workflow by hand to build Android too before tagging.
 on:
   push:
     branches: [main]
@@ -87,6 +87,9 @@ jobs:
 
   android:
     name: Android (APK)
+    # why: one shared build server; pull requests build Linux only, Android builds on
+    # release (push to main, tags) or when run by hand.
+    if: github.event_name != 'pull_request'
     runs-on: ${{ (vars.SELF_HOSTED_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","bennovel-build"]') || 'ubuntu-latest' }}
     env:
       NDK_VERSION: 27.0.12077973

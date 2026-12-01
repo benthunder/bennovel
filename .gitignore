@@ -10,3 +10,7 @@ test-results
 playwright-report
 src-tauri/pdfium
 public/tesseract
+
+# Local Docker build (docker/build.sh)
+build-output
+src-tauri/gen/android

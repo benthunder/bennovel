@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ChapterSheet, useSectionName } from '../components/ChapterSheet';
 import { BookOpenIcon, ChevronLeftIcon, DownloadIcon, ListIcon, MaximizeIcon, MinimizeIcon, SlidersIcon, SparklesIcon } from '../components/Icons';
-import { ReaderChrome, ReaderStatusBar, useImmersive } from '../components/ReaderChrome';
+import { ReaderChrome, ReaderStatusBar, useImmersive, useReadPct } from '../components/ReaderChrome';
 import { ReaderTools, type ToolsTab, type Translation } from '../components/ReaderTools';
 import { Spinner } from '../components/ui';
 import { WikiPopup, markWikiTerms, wikiTerms, type WikiTerms } from '../components/WikiPopup';
@@ -35,15 +35,36 @@ const NO_RULES: ReplaceRule[] = [];
 /** Parts kept on screen at once; the reader adds the next one as you near the end. */
 const MAX_PARTS = 6;
 /**
- * How near the end (in screen heights) the next part is added. Far enough ahead that it
- * has loaded and laid out its text before the reader gets there.
+ * The next part is added only once the reader is nearly through the last one: its end
+ * within this many screen heights of the view (the previous part, the same at the top).
+ * Watched by an IntersectionObserver on a marker at each end, never on each scroll event.
+ * Scrolled past it before it is in, the reader sees a loader in its place.
  */
-const AHEAD = 3;
+const NEAR_END = 1;
 /**
- * Paragraphs a part lays out per frame when it comes in. A whole chapter at once (hundreds
+ * Paragraphs a part lays out per step when it comes in. A whole chapter at once (hundreds
  * of paragraphs) took one long frame (~130 ms on a mid-range phone) and the scroll froze.
+ * The steps run when the browser is idle between frames, so they don't hold up the scroll.
  */
 const CHUNK = 20;
+
+/** A function that keeps its identity across renders and always calls the latest `fn`. */
+function useStable<A extends unknown[], R>(fn: (...a: A) => R): (...a: A) => R {
+  const latest = useRef(fn);
+  latest.current = fn;
+  return useCallback((...a: A) => latest.current(...a), []);
+}
+
+/** Runs `fn` when the browser is idle (or soon, where it can't tell); returns a cancel. */
+function whenIdle(fn: () => void): () => void {
+  const w = window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void };
+  if (w.requestIdleCallback && w.cancelIdleCallback) {
+    const id = w.requestIdleCallback(fn, { timeout: 120 });
+    return () => w.cancelIdleCallback!(id);
+  }
+  const id = window.setTimeout(fn, 16);
+  return () => window.clearTimeout(id);
+}
 
 /**
  * Reads a book file opened from the device, or a book from the on-device library
@@ -80,7 +101,8 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   const [tools, setTools] = useState<ToolsTab | null>(null);
   const [toc, setToc] = useState(false);
   const sectionName = useSectionName();
-  const [readPct, setReadPct] = useState(0);
+  // The bar's percent: set on each scroll frame without re-rendering the reader.
+  const readPct = useReadPct();
   const [chromeH, setChromeH] = useState(0);
   const immersive = useImmersive(!!tools || toc);
   // Full screen: the system bars (or the window frame) go away and so does the header; a
@@ -415,21 +437,21 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
     if (part.dataset.ready) reAnchor();
   };
 
-  /** Adds the next part when the end is near, the previous one near the top. */
+  /** Adds the next part when the reader is nearly through the last one, the previous one near the top. */
   const grow = () => {
     const el = scrollRef.current;
     if (!el || landing.current) return;
     const [a, b] = spanRef.current;
     let next: [number, number] | null = null;
     const first = partEl(a);
-    if (b < total - 1 && partEl(b)?.dataset.ready && el.scrollHeight - el.scrollTop - el.clientHeight < el.clientHeight * AHEAD) {
+    if (b < total - 1 && partEl(b)?.dataset.ready && partEl(b)!.offsetTop + partEl(b)!.offsetHeight - el.scrollTop - el.clientHeight < el.clientHeight * NEAR_END) {
       next = [Math.max(a, b + 2 - MAX_PARTS), b + 1];
       // The parts dropped above leave their height behind.
       for (let i = a; i < next[0]; i++) {
         const cur = partEl(i), after = partEl(i + 1);
         if (cur && after) dropped.current.set(i, after.offsetTop - cur.offsetTop);
       }
-    } else if (a > 0 && first?.dataset.ready && el.scrollTop < first.offsetTop + el.clientHeight) {
+    } else if (a > 0 && first?.dataset.ready && el.scrollTop < first.offsetTop + el.clientHeight * NEAR_END) {
       next = [a - 1, Math.min(b, a - 2 + MAX_PARTS)];
     }
     if (next) {
@@ -438,17 +460,17 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
     }
   };
 
-  const onPartReady = (i: number) => {
+  const onPartReady = useStable((i: number) => {
     const el = scrollRef.current, l = landing.current, part = partEl(i);
     if (el && l && l.target === i && part) {
       landing.current = null;
       scrollTo(el, part.offsetTop + l.progress * Math.max(0, part.offsetHeight - el.clientHeight));
       reAnchor();
-      setReadPct(l.progress);
+      readPct.set(l.progress);
       save(i, l.progress);
     }
     grow();
-  };
+  });
 
   /** Opens part `i` on its own, at its top (chapter list). */
   const jump = (i: number) => {
@@ -569,6 +591,22 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
     if (lay.isPhone) setTools(null);
     void translatePassage(at, paras);
   };
+  // The markers before the first part and after the last: crossing into NEAR_END screens of
+  // the view asks for the next part. A part that comes in moves its marker, and `onPartReady`
+  // checks again, so a reader at the end of a short part still gets the one after.
+  const topEnd = useRef<HTMLDivElement>(null);
+  const bottomEnd = useRef<HTMLDivElement>(null);
+  const growRef = useRef(() => {});
+  growRef.current = () => grow();
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !topEnd.current || !bottomEnd.current) return;
+    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) growRef.current(); },
+      { root, rootMargin: `${NEAR_END * 100}% 0px ${NEAR_END * 100}% 0px` });
+    io.observe(topEnd.current);
+    io.observe(bottomEnd.current);
+    return () => io.disconnect();
+  }, []);
   const onResize = useRef(() => {});
   onResize.current = () => { if (!landing.current) keep(); grow(); };
   useEffect(() => {
@@ -588,7 +626,10 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
     window.clearTimeout(saveTimer.current);
     const p = pending.current;
     pending.current = null;
-    if (place && p) saveLibraryProgress(place.user, place.novelId, p.index, p.progress).catch(console.error);
+    if (place && p) {
+      saveLibraryProgress(place.user, place.novelId, p.index, p.progress).catch(console.error);
+      markRead(p.index);
+    }
   };
   const save = (index: number, progress: number) => {
     if (!place) return;
@@ -596,10 +637,16 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
     window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(flush, 600);
   };
-  // Continue (bottom bar / sidebar) reopens the library book read last.
-  useEffect(() => {
-    if (place) app.markLocalRead({ user: place.user, novelId: place.novelId, title: book.title ?? t('book.untitled'), index, total });
-  }, [index]);
+  // Continue (bottom bar / sidebar) reopens the library book read last. It re-renders the
+  // whole app, so it is told when the book opens and then with the saved place (once the
+  // scroll stops), not on each chapter change while scrolling.
+  const marked = useRef(-1);
+  const markRead = (i: number) => {
+    if (!place || marked.current === i) return;
+    marked.current = i;
+    app.markLocalRead({ user: place.user, novelId: place.novelId, title: book.title ?? t('book.untitled'), index: i, total });
+  };
+  useEffect(() => markRead(start), []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => flush(), []);
 
   // The bar shows how far into the part at the top. Scroll events come faster than
@@ -618,10 +665,10 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
     const m = measure();
     if (!m) return;
     if (m.i !== index) setIndex(m.i);
-    // A tenth of a percent is finer than the bar can show.
-    setReadPct(r => (Math.abs(r - m.progress) < 0.001 ? r : m.progress));
+    // Only the bar and the saved place follow the scroll; the reader re-renders when the
+    // chapter at the top changes. New parts come from the end markers (`grow`).
+    readPct.set(m.progress);
     save(m.i, m.progress);
-    grow();
   };
   const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
     immersive.onScroll(e.currentTarget);
@@ -652,6 +699,15 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
 
   const name = sectionName(meta, index, total);
   const accent = night ? 'var(--color-accent-400)' : 'var(--color-accent-700)';
+  // Kept the same across renders, so a part re-renders only when what it shows changes
+  // (not when the chapter in the header does, or another part comes in).
+  const onShowOriginalAt = useStable(showOriginal);
+  const onWikiAt = useStable((i: number, wiki: Wiki, entry: WikiEntry, l: string, word: string) => setWikiPop({ wiki, entry, lang: l, at: i, word }));
+  const onTranslateAt = useStable((i: number) => {
+    const v = versionOf(i);
+    const c = v && !original.has(i) ? { lang: v.lang, style: styleOf(v.style), dict: ai?.dict ?? true } : lastChoice();
+    void translateChapter(c, i);
+  });
   const partStyle = useMemo<PartStyle>(() => ({
     accent, headingSize: lay.readerH, gap: GAP_PX[p.gap], fontSize: p.fontSize, lineH: p.lineH, align: p.align,
   }), [accent, lay.readerH, p.gap, p.fontSize, p.lineH, p.align]);
@@ -703,6 +759,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
         <div ref={contentRef} style={{ maxWidth: lay.readerMax, margin: '0 auto' }}>
           {/* Stands in for the parts dropped above, at their height. */}
           <div aria-hidden style={{ height: [...dropped.current].reduce((sum, [i, h]) => (i < span[0] ? sum + h : sum), 0) }} />
+          <div ref={topEnd} aria-hidden data-end="top" />
           {Array.from({ length: span[1] - span[0] + 1 }, (_, k) => span[0] + k).map(i => (
             <BookPart key={`${gen}-${i}`} bookId={book.id} index={i} meta={book.sections[i]} name={sectionName(book.sections[i], i, total)}
               fix={fix} st={partStyle} color={theme.fg} onReady={onPartReady} onLayout={partLayout} lastH={dropped.current.get(i)}
@@ -711,22 +768,20 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
                 const v = versionOf(i);
                 return v && place ? { user: place.user, novelId: place.novelId, lang: v.lang, style: styleOf(v.style), others: (marks?.get(i)?.length ?? 1) - 1 } : null;
               })()}
-              original={original.has(i)} onShowOriginal={on => showOriginal(i, on)}
+              original={original.has(i)} onShowOriginal={onShowOriginalAt}
               passage={(() => {
                 const p = passages[i];
                 return p && p.tag === passageTag(i) && p.rev === (aiRev[i] ?? 0) && p.at.size ? p.at : undefined;
               })()}
               live={liveOf(i)}
               wiki={wiki} termsFor={termsFor} eager={landing.current?.target === i}
-              onWiki={(wiki, entry, l, word) => setWikiPop({ wiki, entry, lang: l, at: i, word })}
-              onTranslate={place && (versionOf(i) || !rawIsView) ? () => {
-                const v = versionOf(i);
-                const c = v && !original.has(i) ? { lang: v.lang, style: styleOf(v.style), dict: ai?.dict ?? true } : lastChoice();
-                void translateChapter(c, i);
-              } : undefined} />
+              onWiki={onWikiAt}
+              onTranslate={place && (versionOf(i) || !rawIsView) ? onTranslateAt : undefined} />
           ))}
+          <div ref={bottomEnd} aria-hidden data-end="bottom" />
+          {/* Scrolled past the last part before the next one is in: a loader where it goes. */}
           {span[1] < total - 1 && (
-            <div role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, padding: '24px 0', opacity: .6 }}><Spinner size={16} /></div>
+            <div role="status" data-next-loading style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, padding: '24px 0', opacity: .6 }}><Spinner size={16} /></div>
           )}
         </div>
       </div>
@@ -794,7 +849,19 @@ type PartStyle = {
  * One part of the book in the long scroll: its heading, then its text. Marked `data-ready` once its content is in, so the reader knows the
  * height is real before adding the next part.
  */
-function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout, lastH, marksReady, lang, rev, viewLang, ai, original, onShowOriginal, onTranslate, wiki, termsFor, eager, onWiki, live, passage }: {
+const BookPart = memo(BookPartView, (a, b) => {
+  for (const k of Object.keys(b) as (keyof PartProps)[]) {
+    if (a[k] === b[k]) continue;
+    // Made fresh on each render of the reader; equal by what they hold.
+    if ((k === 'ai' || k === 'live') && JSON.stringify(a[k]) === JSON.stringify(b[k])) continue;
+    return false;
+  }
+  return true;
+});
+
+type PartProps = Parameters<typeof BookPartView>[0];
+
+function BookPartView({ bookId, index, meta, name, fix, st, color, onReady, onLayout, lastH, marksReady, lang, rev, viewLang, ai, original, onShowOriginal, onTranslate, wiki, termsFor, eager, onWiki, live, passage }: {
   bookId: number; index: number; meta: LocalSectionMeta | undefined; name: string;
   fix: (s: string) => string; st: PartStyle; color: string;
   onReady: (index: number) => void;
@@ -814,9 +881,9 @@ function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout
   ai: { user: string; novelId: number; lang: AiLang; style: AiChoice['style']; others: number } | null;
   /** The reader asked for the original of this chapter. */
   original: boolean;
-  onShowOriginal: (on: boolean) => void;
+  onShowOriginal: (index: number, on: boolean) => void;
   /** Translates this chapter (again, when it has a version); library books only. */
-  onTranslate?: () => void;
+  onTranslate?: (index: number) => void;
   /** The book's wiki, whose names are marked in the text; null when none, undefined while it loads. */
   wiki: Wiki | null | undefined;
   /** The wiki's names to find, in the language the text is in. */
@@ -824,7 +891,7 @@ function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout
   /** Lay out the whole text at once: the part the reader opens at, to land in it right away. */
   eager: boolean;
   /** `word`: the word tapped in the text, as it is written there. */
-  onWiki: (wiki: Wiki, entry: WikiEntry, lang: string, word: string) => void;
+  onWiki: (index: number, wiki: Wiki, entry: WikiEntry, lang: string, word: string) => void;
   /** This chapter is read live while it is translated (`watch`): the raw text, each paragraph replaced as its part comes back. */
   live: { user: string; novelId: number; watch: LiveWatch } | null;
   /** Paragraphs selected and translated at once, by their place in the list shown: the translation, or null while it comes. */
@@ -846,17 +913,16 @@ function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout
   const heading = (q.status === 'ready' && q.data.title) || (meta?.label ?? name);
   // The text waits for the wiki too, so it is laid out once, with the names marked.
   const loaded = q.status === 'ready' && wiki !== undefined ? q.data : null;
-  // How many paragraphs are laid out: a part coming in adds CHUNK a frame (below the view,
-  // or above it where the reader keeps the page still), so no single frame lays out a whole
-  // chapter. Once all are in, later changes (another version, a live translation) show at once.
-  const [shown, setShown] = useState(eager ? Infinity : CHUNK);
+  // How many paragraphs are laid out: a part coming in starts empty and adds CHUNK at a
+  // time while the browser is idle (below the view, or above it where the reader keeps the
+  // page still), so no single frame lays out a whole chapter. Once all are in, later changes (another version, a live translation) show at once.
+  const [shown, setShown] = useState(eager ? Infinity : 0);
   const count = loaded?.paragraphs.length ?? 0;
   const full = shown >= count;
   useEffect(() => {
     if (!loaded) return;
     if (full) { if (shown !== Infinity) setShown(Infinity); return; }
-    const id = requestAnimationFrame(() => setShown(n => (n + CHUNK >= count ? Infinity : n + CHUNK)));
-    return () => cancelAnimationFrame(id);
+    return whenIdle(() => setShown(n => (n + CHUNK >= count ? Infinity : n + CHUNK)));
   }, [loaded, full, shown, count]);
   // Ready (its height is real) once every paragraph is laid out, or it failed.
   const ready = q.status === 'failed' || (!!loaded && full);
@@ -908,7 +974,7 @@ function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout
         data-passage={over === undefined ? undefined : waiting ? 'waiting' : 'done'} aria-busy={waiting || undefined}
         title={waiting ? t('reader.passageBusy') : undefined}
         style={{ margin: `0 0 ${st.gap}px`, fontSize: st.fontSize, lineHeight: st.lineH, textAlign: st.align, textWrap: 'pretty', opacity: rawLeft?.has(i) || waiting ? .45 : undefined, transition: 'opacity .3s ease', animation: waiting ? 'nxpulse 1.2s ease-in-out infinite' : undefined }}>
-        {wikiAt ? markWikiTerms(fix(text), terms, (e, word) => onWikiRef.current(wikiAt, e, cardLang, word)) : fix(text)}
+        {wikiAt ? markWikiTerms(fix(text), terms, (e, word) => onWikiRef.current(index, wikiAt, e, cardLang, word)) : fix(text)}
       </p>
     ));
   }
@@ -947,15 +1013,15 @@ function BookPart({ bookId, index, meta, name, fix, st, color, onReady, onLayout
               ? t('ai.markAi', { lang: ai!.lang === lang ? `${langName(ai!.lang)} (${t('ai.markRewrite')})` : langName(ai!.lang), style: t(`tr.style.${ai!.style}`) })
               : missing ? t('ai.missingLang', { lang: langName(viewLang) }) : t(ai || viewLang === 'raw' ? 'ai.markOriginal' : 'ai.markNone')}
           </span>
-          {isAi && <button style={link} onClick={() => onShowOriginal(true)}>{t('ai.showOriginal')}</button>}
-          {!isAi && ai && <button style={link} onClick={() => onShowOriginal(false)}>{t('ai.showAi')}</button>}
+          {isAi && <button style={link} onClick={() => onShowOriginal(index, true)}>{t('ai.showOriginal')}</button>}
+          {!isAi && ai && <button style={link} onClick={() => onShowOriginal(index, false)}>{t('ai.showAi')}</button>}
           {onTranslate && missing && !(viewLang === lang && lang !== 'vi') && (
-            <button onClick={onTranslate}
+            <button onClick={() => onTranslate(index)}
               style={{ display: 'inline-flex', alignItems: 'center', gap: 6, height: 30, padding: '0 12px', borderRadius: 999, border: 'none', background: st.accent, color: 'var(--color-bg)', font: 'inherit', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>
               <SparklesIcon size={13} />{t(viewLang === lang ? 'ai.rewriteInto' : 'ai.translateInto', { lang: langName(viewLang) })}
             </button>
           )}
-          {onTranslate && !missing && <button style={link} onClick={onTranslate}>{t(isAi ? 'ai.again' : 'ai.translateHere')}</button>}
+          {onTranslate && !missing && <button style={link} onClick={() => onTranslate(index)}>{t(isAi ? 'ai.again' : 'ai.translateHere')}</button>}
         </div>
       )}
       {loaded && loaded.paragraphs.length === 0 && <p style={{ opacity: .7 }}>{t('book.empty')}</p>}

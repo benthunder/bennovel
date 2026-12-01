@@ -122,6 +122,8 @@ npm run tauri ios init && npm run tauri ios dev
 
 Trên Linux, Tauri cần thêm các gói hệ thống: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev`.
 
+**Build bằng Docker** (không cần cài Rust/Node/Android SDK): `./docker/build.sh linux`, `./docker/build.sh android` hoặc `./docker/build.sh` cho cả hai. File ra ở `build-output/`. Xem [docker/README.md](docker/README.md).
+
 ---
 
 ## Developer reference
@@ -218,3 +220,5 @@ Or, without git: Actions → **Build & Release** → **Run workflow** on `main`,
 Android signing: set repo secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`
 to sign with your own key. Without them the APK is signed with a temporary test key, so a newer build
 cannot update an installed one in place (uninstall first).
+
+To build the same Linux + Android files locally with only Docker installed: `./docker/build.sh [linux|android|all]` (one-shot `docker run --rm`, no ports). See [docker/README.md](docker/README.md).
