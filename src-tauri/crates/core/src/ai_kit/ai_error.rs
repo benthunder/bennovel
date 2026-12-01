@@ -21,7 +21,7 @@ pub enum AiError {
     /// A reply without text.
     #[error("llm-empty")]
     Empty,
-    /// The user paused or stopped the translation (queue.rs); the parts back so far
+    /// The user paused or stopped the translation (queue_runner.rs); the parts back so far
     /// are kept.
     #[error("llm-stopped")]
     Stopped,

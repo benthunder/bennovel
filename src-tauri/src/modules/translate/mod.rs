@@ -1,18 +1,23 @@
+pub mod background_notice;
 mod chapter_service;
+mod events;
 mod legacy_book_memory;
 mod memory_notes;
 mod passage_service;
+mod queue_note;
+mod queue_runner;
 mod queue_service;
 mod queue_worker;
 mod settings_service;
 pub mod tauri_commands;
+mod translation_queue;
 mod translation_service;
 
 pub use chapter_service::chapter_service;
+pub use events::StatusEvent;
 pub use passage_service::passage_service;
 pub use queue_service::queue_service;
-#[cfg(test)]
-pub use queue_service::AppQueueService;
 pub use queue_worker::queue_worker;
 pub use settings_service::settings_service;
+pub use translation_queue::TranslationQueue;
 pub use translation_service::translation_service;

@@ -69,13 +69,18 @@ pub fn run() {
                 modules::genre_terms::init(&dir);
             }
             // AI translation runs in the background, one chapter at a time.
-            _app.manage(library::queue::Queue::start(_app.handle().clone()));
+            let learn = modules::wiki::LearnQueue::start(_app.handle().clone());
+            _app.manage(bennovel_core::modules::translate::RunBoard::default());
+            _app.manage(modules::translate::TranslationQueue::start(
+                _app.handle().clone(),
+                learn,
+            ));
             // Smart merge's AI step, in the background too.
             _app.manage(modules::wiki::MergeQueue::start(_app.handle().clone()));
             // Android: a foreground service with the progress keeps it going with the
             // screen off.
             #[cfg(target_os = "android")]
-            library::background::start(_app.handle().clone());
+            modules::translate::background_notice::start(_app.handle().clone());
             // Android: the WebView starts without view focus, so the first tap on a text
             // field only focuses the WebView itself and the keyboard stays hidden. Give it
             // focus up front so that first tap opens the keyboard.
