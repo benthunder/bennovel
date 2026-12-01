@@ -191,7 +191,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let conn = crate::testing::library_conn(&path);
         let id = crate::testing::import(&conn, format, &mut book, "Truyện");
-        let saved = crate::library::get(&conn, id).unwrap().unwrap();
+        let saved = crate::testing::books(&path, |s| async move { s.find(id).await });
         assert_eq!(
             (
                 saved.title.as_str(),

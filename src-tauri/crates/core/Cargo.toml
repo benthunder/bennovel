@@ -16,8 +16,6 @@ thiserror = { workspace = true }
 # why: `Chat` is blocking, so wiki batches run on scoped threads, each driving its flow.
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 chrono = { workspace = true }
-# why: `AiError::Db` lets legacy rusqlite code use `?`; drop once that code is migrated.
-rusqlite = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

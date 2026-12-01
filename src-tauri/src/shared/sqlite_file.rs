@@ -50,4 +50,27 @@ mod tests {
         conn.query_row("select vec_version()", [], |r| r.get::<_, String>(0))
             .unwrap();
     }
+
+    #[test]
+    fn a_writer_waits_for_another_ones_lock() {
+        let path = crate::testing::temp_library("busy-wait");
+        let conn = open_sqlite(&path).unwrap();
+        conn.execute_batch("create table authors (slug text, name text)")
+            .unwrap();
+        let holder = open_sqlite(&path).unwrap();
+        holder.execute_batch("begin immediate").unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            holder.execute_batch("commit").unwrap();
+        });
+        // Reads first, then writes: a deferred transaction would fail at once here.
+        let tx = conn.unchecked_transaction().unwrap();
+        let _: i64 = tx
+            .query_row("select count(*) from authors", [], |r| r.get(0))
+            .unwrap();
+        tx.execute("insert into authors (slug, name) values ('x', 'X')", [])
+            .unwrap();
+        tx.commit().unwrap();
+        t.join().unwrap();
+    }
 }

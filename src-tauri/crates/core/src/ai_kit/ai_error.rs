@@ -36,8 +36,6 @@ pub enum AiError {
     Truncated(String),
     #[error("llm-other: {0}")]
     Other(String),
-    #[error("llm-other: {0}")]
-    Db(#[from] rusqlite::Error),
 }
 
 impl AiError {
