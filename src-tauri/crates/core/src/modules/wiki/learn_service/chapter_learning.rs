@@ -121,6 +121,17 @@ impl<R: WikiRepo, F: ChapterFactsRepo> WikiLearnService<R, F> {
         found: &[String],
     ) -> Result<Vec<(String, String)>, AppError> {
         let mut out: Vec<(String, String)> = Vec::new();
+        let entries = self.repo.entries(novel_id).await?;
+        // A name another entry is written as ("Lâm Động" of 林动) is that one's, never
+        // written over for this entry.
+        let others_name = |uid: &str, written: &str| {
+            entries.iter().any(|o| {
+                o.uid != uid
+                    && o.names
+                        .get(WIKI_LANG)
+                        .is_some_and(|n| n.trim().eq_ignore_ascii_case(written))
+            })
+        };
         for answer in found.iter().filter_map(|f| AiAnswer::parse(f)) {
             for item in answer.entries {
                 let (name, written) = (item.name.trim(), item.translated.trim());
@@ -136,7 +147,8 @@ impl<R: WikiRepo, F: ChapterFactsRepo> WikiLearnService<R, F> {
                 let differs = e.name == name
                     && !kept.is_empty()
                     && !kept.contains(written)
-                    && !written.contains(kept);
+                    && !written.contains(kept)
+                    && !others_name(&e.uid, written);
                 if differs && !out.iter().any(|(w, _)| w == written) {
                     out.push((written.to_string(), kept.to_string()));
                 }
@@ -296,6 +308,25 @@ mod tests {
         assert_eq!(pairs, vec![("Quỷ Đất".to_string(), "Địa Ma".to_string())]);
         assert!(s
             .settled_names(1, &[first.to_string()])
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Written as another entry's own name: that is the other one, left alone.
+        let ruin =
+            r#"{"entries": [{"name": "林冬", "kind": "character", "translated": "Lâm Đông"}]}"#;
+        let mixed =
+            r#"{"entries": [{"name": "林东", "kind": "character", "translated": "Lâm Đông"}]}"#;
+        s.learn_part(1, 3, ruin).await.unwrap();
+        s.learn_part(
+            1,
+            3,
+            r#"{"entries": [{"name": "林东", "kind": "character", "translated": "Lâm Đồng"}]}"#,
+        )
+        .await
+        .unwrap();
+        assert!(s
+            .settled_names(1, &[mixed.to_string()])
             .await
             .unwrap()
             .is_empty());
