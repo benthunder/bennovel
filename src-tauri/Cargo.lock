@@ -552,7 +552,9 @@ dependencies = [
 name = "bennovel-migration"
 version = "0.1.0"
 dependencies = [
+ "bennovel-core",
  "sea-orm-migration",
+ "serde_json",
  "tokio",
 ]
 
