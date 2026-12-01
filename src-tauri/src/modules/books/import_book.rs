@@ -1,7 +1,7 @@
-use super::BookImportSource;
+use super::{BookImportSource, FsOriginalFiles};
 use crate::shared::block_on_library;
 use bennovel_book_files::{BookFormat, BookSource};
-use bennovel_core::modules::books::ImportService;
+use bennovel_core::modules::books::{ImportService, StagedOriginal};
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::books::SeaOrmImportRepo;
 use std::path::Path;
@@ -13,15 +13,36 @@ pub fn import_book(
     format: BookFormat,
     source: &mut dyn BookSource,
     file_name: &str,
+    on_progress: impl FnMut(usize, usize) + Send,
+) -> Result<i64, AppError> {
+    import_file(
+        db_file,
+        format,
+        Box::new(source),
+        None,
+        file_name,
+        on_progress,
+    )
+}
+
+/// `import_book`, the book read from `staged` (a PDF/DjVu copy, see
+/// `FsOriginalFiles::stage`), kept as the book's original once imported.
+pub fn import_file(
+    db_file: &Path,
+    format: BookFormat,
+    source: Box<dyn BookSource + '_>,
+    staged: Option<StagedOriginal>,
+    file_name: &str,
     mut on_progress: impl FnMut(usize, usize) + Send,
 ) -> Result<i64, AppError> {
     let format = serde_json::to_value(format)
         .ok()
         .and_then(|v| v.as_str().map(String::from));
-    let mut source = BookImportSource(source);
+    let source = Box::new(BookImportSource(source));
+    let files = FsOriginalFiles::new(db_file.to_path_buf());
     block_on_library(db_file, |db| async move {
         ImportService::new(SeaOrmImportRepo::new(db))
-            .import(&mut source, format, file_name, &mut on_progress)
+            .import_keeping(&files, source, staged, format, file_name, &mut on_progress)
             .await
     })
 }

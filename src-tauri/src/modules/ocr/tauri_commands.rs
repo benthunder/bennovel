@@ -1,7 +1,7 @@
 //! Inbound adapter: Tauri commands reading scanned pages with OCR.
 
 use super::FsScannedBooks;
-use crate::modules::books::library_commands::open_original;
+use crate::modules::books::open_original;
 use crate::shared::{run_ai, user_db, user_db_path};
 use bennovel_book_files::BookError;
 use bennovel_core::modules::ocr::{OcrService, OcrTask, OCR_WIDTH};

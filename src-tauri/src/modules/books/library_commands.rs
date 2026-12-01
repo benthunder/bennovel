@@ -1,18 +1,13 @@
 //! Inbound adapter: Tauri commands that import library books and open them in the reader.
 
 use super::tauri_commands::books_service;
-use super::{import_book, library_picture, DbBook};
-use super::{original_file, originals_dir};
-use super::{walk_book_files, FolderBook, Opener};
-use crate::modules::reader::{open_picked, pdfium_dirs};
-use bennovel_book_files::{
-    detect, open_source, BookError, BookFormat, BookInfo, BookSource, OpenBooks, OpenCtx, Reopen,
-    SectionMeta,
-};
-use bennovel_core::modules::books::{common_parent, common_title, LibraryBook, COVER_KEY};
-use serde::Serialize;
+use super::{folder_files, import_file, import_files, library_picture, open_original, DbBook};
+use super::{FsOriginalFiles, ImportProgress, LibraryDetail, OpenedLibraryBook};
+use crate::modules::reader::open_picked;
+use bennovel_book_files::{open_source, BookError, BookSource, OpenBooks, Reopen};
+use bennovel_core::modules::books::{LastRead, LibraryBook, COVER_KEY};
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_fs::FilePath;
 
 /// The user's library file (see `shared::library_file`).
@@ -66,13 +61,6 @@ async fn listed<R: Runtime>(
     Ok(books_service(app, user).await?.find(novel_id).await?)
 }
 
-#[derive(Clone, Serialize)]
-struct ImportProgress<'a> {
-    name: &'a str,
-    done: usize,
-    total: usize,
-}
-
 /// Imports a picked file into the library. Sections are read and stored one by one;
 /// a `library-import` event reports each stored chapter.
 #[tauri::command]
@@ -83,40 +71,14 @@ pub async fn library_import<R: Runtime>(
 ) -> Result<LibraryBook, BookError> {
     let db_file = db_path(&app, &user)?;
     let (file, ctx) = open_picked(&app, path)?;
-    let app2 = app.clone();
+    let progress = ImportProgress::emitter(&app, &ctx.name);
     let id = blocking(move || {
-        let app = app2;
-        let (file, ctx, kept) = keep_original(file, ctx, &db_file)?;
-        let result = (|| {
-            let (format, mut source) = open_source(file, &ctx)?;
-            let name = ctx.name.clone();
-            let id = import_book(&db_file, format, source.as_mut(), &name, |done, total| {
-                let _ = app.emit(
-                    "library-import",
-                    ImportProgress {
-                        name: &name,
-                        done,
-                        total,
-                    },
-                );
-            })?;
-            Ok::<_, BookError>(id)
-        })();
-        // The book (and its file handle) is closed by now, so the copy can be renamed.
-        match (result, kept) {
-            (Ok(id), kept) => {
-                if let Some((tmp, ext)) = kept {
-                    std::fs::rename(&tmp, originals_dir(&db_file).join(format!("{id}.{ext}")))?;
-                }
-                Ok(id)
-            }
-            (Err(e), kept) => {
-                if let Some((tmp, _)) = kept {
-                    let _ = std::fs::remove_file(tmp);
-                }
-                Err(e)
-            }
-        }
+        let files = FsOriginalFiles::new(db_file.clone());
+        let (file, ctx, staged) = files.stage(file, ctx)?;
+        let (format, source) = open_source(file, &ctx)?;
+        Ok(import_file(
+            &db_file, format, source, staged, &ctx.name, progress,
+        )?)
     })
     .await?;
     listed(&app, &user, id).await
@@ -153,29 +115,9 @@ pub async fn library_import_android_folder<R: Runtime>(
 ) -> Result<Option<LibraryBook>, BookError> {
     #[cfg(target_os = "android")]
     {
-        use tauri_plugin_folder_picker::FolderPicker;
         let db_file = db_path(&app, &user)?;
         let app2 = app.clone();
-        let id = blocking(move || {
-            let app = app2;
-            let picker = app.state::<FolderPicker<R>>();
-            let Some(root) = picker.pick().map_err(BookError::Parse)? else {
-                return Ok(None);
-            };
-            let mut files = Vec::new();
-            walk_tree(&picker, &root.tree, &root.id, &root.name, &mut files)?;
-            if files.is_empty() {
-                return Err(BookError::Parse("no book files in this folder".into()));
-            }
-            let title = if root.name.is_empty() {
-                let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
-                common_title(&names)
-            } else {
-                root.name.clone()
-            };
-            import_files(&app, &db_file, title, files).map(Some)
-        })
-        .await?;
+        let id = blocking(move || super::import_picked_tree(&app2, &db_file)).await?;
         match id {
             Some(id) => listed(&app, &user, id).await.map(Some),
             None => Ok(None),
@@ -188,146 +130,6 @@ pub async fn library_import_android_folder<R: Runtime>(
             "Folder picking through the document tree",
         ))
     }
-}
-
-/// Collects the book files of a document-tree folder and its subfolders, named by
-/// their path inside the picked folder ("Truyện/Quyển 1/Chương 1.txt").
-#[cfg(target_os = "android")]
-fn walk_tree<R: Runtime>(
-    picker: &tauri_plugin_folder_picker::FolderPicker<R>,
-    tree: &str,
-    id: &str,
-    path: &str,
-    out: &mut Vec<(String, FilePath)>,
-) -> Result<(), BookError> {
-    for entry in picker.list(tree, id).map_err(BookError::Parse)? {
-        if entry.name.starts_with('.') {
-            continue;
-        }
-        let name = format!("{path}/{}", entry.name);
-        if entry.dir {
-            walk_tree(picker, tree, &entry.id, &name, out)?;
-        } else if bennovel_core::modules::books::is_book_file(&entry.name) {
-            // Parsing a path never fails (its error type is `Infallible`).
-            let Ok(uri) = entry.uri.parse::<FilePath>();
-            out.push((name, uri));
-        }
-    }
-    Ok(())
-}
-
-/// Imports `files` (display name, file) as one book, a file per chapter.
-fn import_files<R: Runtime>(
-    app: &AppHandle<R>,
-    db_file: &std::path::Path,
-    title: String,
-    files: Vec<(String, FilePath)>,
-) -> Result<i64, BookError> {
-    let (names, files): (Vec<String>, Vec<FilePath>) = files.into_iter().unzip();
-    let app2 = app.clone();
-    let open: Opener = Box::new(move |i| {
-        let (file, ctx) = open_picked(&app2, files[i].clone())?;
-        open_source(file, &ctx)
-    });
-    let (format, mut book) = FolderBook::new(title.clone(), &names, open)?;
-    let id = import_book(db_file, format, &mut book, &title, |done, total| {
-        let _ = app.emit(
-            "library-import",
-            ImportProgress {
-                name: &title,
-                done,
-                total,
-            },
-        );
-    })?;
-    Ok(id)
-}
-
-/// The book files to import and the book title (the folder's name). A folder is
-/// expanded to every book file in it and its subfolders.
-fn folder_files(paths: Vec<FilePath>) -> Result<(String, Vec<FilePath>), BookError> {
-    let mut files = Vec::new();
-    let mut title = None;
-    for path in paths {
-        match &path {
-            FilePath::Path(dir) if dir.is_dir() => {
-                title = dir.file_name().map(|n| n.to_string_lossy().into_owned());
-                let mut found = Vec::new();
-                walk_book_files(dir, &mut found)?;
-                files.extend(found.into_iter().map(FilePath::Path));
-            }
-            _ => files.push(path),
-        }
-    }
-    if files.is_empty() {
-        return Err(BookError::Parse("no book files in this folder".into()));
-    }
-    let names: Vec<String> = files.iter().map(|f| f.to_string()).collect();
-    let title = title
-        .or_else(|| common_parent(&names))
-        .unwrap_or_else(|| common_title(&names));
-    Ok((title, files))
-}
-
-/// PDF and DjVu pages can be shown as pictures, which needs the file itself, so a
-/// copy is kept next to the library. Other formats are fully stored as text and
-/// pictures. Returns the file to import from and, when copied, (copy, extension).
-#[allow(clippy::type_complexity)]
-fn keep_original(
-    mut file: std::fs::File,
-    mut ctx: OpenCtx,
-    db_file: &std::path::Path,
-) -> Result<(std::fs::File, OpenCtx, Option<(PathBuf, &'static str)>), BookError> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut head = Vec::new();
-    (&mut file).take(4096).read_to_end(&mut head)?;
-    file.seek(SeekFrom::Start(0))?;
-    let ext = match detect(&ctx.extension(), &head)? {
-        BookFormat::Pdf => "pdf",
-        BookFormat::Djvu => "djvu",
-        _ => return Ok((file, ctx, None)),
-    };
-    let dir = originals_dir(db_file);
-    std::fs::create_dir_all(&dir)?;
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let tmp = dir.join(format!("importing-{millis}.{ext}"));
-    std::io::copy(&mut file, &mut std::fs::File::create(&tmp)?)?;
-    ctx.path = Some(tmp.clone());
-    Ok((std::fs::File::open(&tmp)?, ctx, Some((tmp, ext))))
-}
-
-/// Opens the kept original of a library book (for page pictures), if any.
-pub(crate) fn open_original<R: Runtime>(
-    app: &AppHandle<R>,
-    db_file: &std::path::Path,
-    novel_id: i64,
-) -> Option<Box<dyn BookSource>> {
-    let file = original_file(db_file, novel_id)?;
-    let ctx = OpenCtx {
-        name: file.display().to_string(),
-        path: Some(file.clone()),
-        cache_dir: app.path().app_cache_dir().ok()?.join("books"),
-        pdfium_dirs: pdfium_dirs(app),
-    };
-    // Without Pdfium the book still opens, as text only.
-    open_source(std::fs::File::open(&file).ok()?, &ctx)
-        .ok()
-        .map(|(_, source)| source)
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenedLibraryBook {
-    pub book: BookInfo,
-    pub novel_id: i64,
-    /// Language guessed from the text (en, vi, zh or ko).
-    pub lang: String,
-    /// Section to start at and scroll position in it.
-    pub index: usize,
-    pub progress: f64,
 }
 
 /// Opens a library book in the reader, at the place it was left.
@@ -357,9 +159,7 @@ pub async fn library_open<R: Runtime>(
     let lang = saved.as_ref().map_or_else(String::new, |b| b.lang.clone());
     let last = saved.and_then(|b| b.last_read);
     let book = books.add(format, Box::new(source), reopen);
-    let (index, progress) = last
-        .filter(|l| l.index < book.sections.len())
-        .map_or((0, 0.0), |l| (l.index, l.progress));
+    let (index, progress) = LastRead::resume_in(last.as_ref(), book.sections.len());
     Ok(OpenedLibraryBook {
         book,
         novel_id,
@@ -367,14 +167,6 @@ pub async fn library_open<R: Runtime>(
         index,
         progress,
     })
-}
-
-/// A library book with its chapter list, for its details page. Nothing stays open.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LibraryDetail {
-    pub book: LibraryBook,
-    pub sections: Vec<SectionMeta>,
 }
 
 #[tauri::command]

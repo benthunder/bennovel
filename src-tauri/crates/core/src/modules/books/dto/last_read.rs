@@ -11,6 +11,15 @@ pub struct LastRead {
     pub last_read_at: String,
 }
 
+impl LastRead {
+    /// Where to open a book of `sections` sections: here, or its start when this
+    /// place is gone (the book has fewer sections now).
+    pub fn resume_in(last: Option<&LastRead>, sections: usize) -> (usize, f64) {
+        last.filter(|l| l.index < sections)
+            .map_or((0, 0.0), |l| (l.index, l.progress))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -25,5 +34,17 @@ mod tests {
         let json = serde_json::to_value(&last).unwrap();
         assert_eq!(json["lastReadAt"], "t");
         assert_eq!(json["index"], 2);
+    }
+
+    #[test]
+    fn resumes_where_it_was_left_while_that_section_is_there() {
+        let last = LastRead {
+            index: 4,
+            progress: 0.3,
+            last_read_at: "t".into(),
+        };
+        assert_eq!(LastRead::resume_in(Some(&last), 10), (4, 0.3));
+        assert_eq!(LastRead::resume_in(Some(&last), 3), (0, 0.0));
+        assert_eq!(LastRead::resume_in(None, 3), (0, 0.0));
     }
 }

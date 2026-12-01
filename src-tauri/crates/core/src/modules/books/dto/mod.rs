@@ -5,6 +5,7 @@ mod last_read;
 mod library_book;
 mod new_book;
 mod picture;
+mod staged_original;
 mod stored_book;
 mod stored_chapter;
 
@@ -15,5 +16,6 @@ pub use last_read::LastRead;
 pub use library_book::LibraryBook;
 pub use new_book::NewBook;
 pub use picture::Picture;
+pub use staged_original::StagedOriginal;
 pub use stored_book::StoredBook;
 pub use stored_chapter::StoredChapter;
