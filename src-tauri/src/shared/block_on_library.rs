@@ -21,7 +21,7 @@ mod tests {
         let path = crate::book::test_dir()
             .join(format!("block-on-library-{}.sqlite3", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        crate::library::db::open(&path).unwrap();
+        drop(crate::testing::library_conn(&path));
         let outer = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();

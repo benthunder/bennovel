@@ -1,6 +1,6 @@
 //! Helpers for inbound Tauri adapters only: the core never sees an `AppHandle`.
 
-use crate::library::db;
+use super::migrate_library_file;
 use bennovel_core::shared::{library_file, AppError};
 use bennovel_infra::{connect, DatabaseConnection};
 use std::path::{Path, PathBuf};
@@ -22,13 +22,8 @@ pub async fn user_db<R: Runtime>(
 }
 
 /// Migrates a library file, then opens it with SeaORM.
-// why: the schema is still owned by the legacy rusqlite migrations (db::open).
 pub async fn open_library(path: &Path) -> Result<DatabaseConnection, AppError> {
-    let file = path.to_path_buf();
-    tokio::task::spawn_blocking(move || db::open(&file).map(drop))
-        .await
-        .map_err(|e| AppError::Other(e.to_string()))?
-        .map_err(|e| AppError::Db(e.to_string()))?;
+    migrate_library_file(path).await?;
     connect(path).await
 }
 

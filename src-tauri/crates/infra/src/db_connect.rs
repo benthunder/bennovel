@@ -11,9 +11,22 @@ pub const BUSY_TIMEOUT: Duration = Duration::from_secs(60);
 /// Opens a library file (created if missing) with WAL and foreign keys. The schema is
 /// the caller's job (the app migrates the file before this).
 pub async fn connect(path: &Path) -> Result<DatabaseConnection, AppError> {
+    connect_with(path, 4).await
+}
+
+/// `connect` with one connection: what migrating a file needs (its pragmas hold for
+/// the connection that set them).
+pub async fn connect_single(path: &Path) -> Result<DatabaseConnection, AppError> {
+    connect_with(path, 1).await
+}
+
+async fn connect_with(path: &Path, max: u32) -> Result<DatabaseConnection, AppError> {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     let file = path.to_path_buf();
     let mut opts = ConnectOptions::new("sqlite:library.sqlite3");
-    opts.max_connections(4)
+    opts.max_connections(max)
         .min_connections(0)
         .sqlx_logging(false)
         .map_sqlx_sqlite_opts(move |o| {

@@ -15,7 +15,7 @@ pub mod testing;
 
 pub use begin_write::begin_write;
 pub use chapter_order::{chapter_at, chapter_ids};
-pub use db_connect::{connect, BUSY_TIMEOUT};
+pub use db_connect::{connect, connect_single, BUSY_TIMEOUT};
 pub use db_err::db_err;
 pub use new_uid::new_uid;
 pub use sea_orm::DatabaseConnection;

@@ -47,7 +47,7 @@ fn near_name(r: &Row, at: usize) -> rusqlite::Result<NearName> {
 /// One row per live entry name and alias for `lang`, with the name the translation
 /// uses (an alias takes its entry's) and the kind; then the rows and relations without
 /// a vector get one. Returns the names given a vector.
-pub(crate) fn index_names(conn: &Connection, novel_id: i64, lang: &str) -> rusqlite::Result<usize> {
+fn index_names(conn: &Connection, novel_id: i64, lang: &str) -> rusqlite::Result<usize> {
     let now = now_ms();
     let mut stmt = conn.prepare(
         "select uid, kind, name, names, aliases, meta from wiki_entries

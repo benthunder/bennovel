@@ -140,7 +140,10 @@ mod tests {
         assert_eq!(original, "Second chapter.");
         // The rewrite is its own segments, with the language and style.
         assert_eq!(
-            crate::library::segments::paragraphs(&conn, 11, "en", Some("natural")).unwrap(),
+            published(&conn, 11, "en", "natural")
+                .unwrap()
+                .unwrap()
+                .paragraphs,
             vec!["[re] Second chapter."]
         );
     }
@@ -173,7 +176,7 @@ mod tests {
             let out = rt
                 .block_on(async move {
                     tokio::task::spawn_blocking(move || {
-                        let conn = crate::library::db::open(std::path::Path::new(&db)).unwrap();
+                        let conn = crate::testing::library_conn(std::path::Path::new(&db));
                         run(&conn, llm, req(chapter, "vi"))
                     })
                     .await
@@ -191,7 +194,7 @@ mod tests {
     #[test]
     fn the_wiki_goes_in_the_prompt_and_learns_from_the_chapter() {
         let (conn, _) = book("wiki");
-        crate::library::wiki::set_auto(&conn, 1, true).unwrap();
+        crate::testing::learn(&conn, |s| async move { s.set_auto(1, true).await });
         conn.execute(
             "insert into wiki_entries (uid, novel_id, kind, name, names, updated_at)
              values ('u1', 1, 'term', 'Second', '{\"vi\":\"Thứ Hai\"}', 1)",
@@ -219,7 +222,7 @@ mod tests {
     #[test]
     fn the_wiki_queue_learns_what_the_translation_queue_left() {
         let (conn, novel) = book("later");
-        crate::library::wiki::set_auto(&conn, novel, true).unwrap();
+        crate::testing::learn(&conn, |s| async move { s.set_auto(novel, true).await });
         let inner = Arc::new(FakeTranslator::new("en"));
         let llm = with_facts(inner.clone());
         let hooks = ChapterHooks {
@@ -230,23 +233,23 @@ mod tests {
         // The names went in as soon as the part brought them; the chapter is read in
         // by the wiki queue.
         assert_eq!(
-            crate::library::wiki::entries(&conn, novel).unwrap()[0].name,
+            crate::testing::learn(&conn, |s| async move { s.entries(novel).await })[0].name,
             "Lina"
         );
         let before = inner.count();
         assert_eq!(
-            crate::library::wiki::learn_pending(&conn).unwrap(),
+            crate::testing::learn(&conn, |s| async move { s.learn_pending().await }),
             vec![(novel, 1)]
         );
         assert_eq!(inner.count(), before);
         assert_eq!(
-            crate::library::wiki::entries(&conn, novel).unwrap()[0].name,
+            crate::testing::learn(&conn, |s| async move { s.entries(novel).await })[0].name,
             "Lina"
         );
         // Nothing is left for the next turn.
-        assert!(crate::library::wiki::learn_pending(&conn)
-            .unwrap()
-            .is_empty());
+        assert!(
+            crate::testing::learn(&conn, |s| async move { s.learn_pending().await }).is_empty()
+        );
     }
 
     #[test]
@@ -255,8 +258,7 @@ mod tests {
         let inner = Arc::new(FakeTranslator::new("en"));
         let llm = with_facts(inner.clone());
         let names = || -> Vec<String> {
-            crate::library::wiki::entries(&conn, novel)
-                .unwrap()
+            crate::testing::learn(&conn, |s| async move { s.entries(novel).await })
                 .into_iter()
                 .map(|e| e.name)
                 .collect()
@@ -266,9 +268,11 @@ mod tests {
         assert_eq!(out.paragraphs, vec!["[tr] Second chapter."]);
         assert!(names().is_empty());
         // Turned on: the kept facts go in with no request.
-        crate::library::wiki::set_auto(&conn, novel, true).unwrap();
         let before = inner.count();
-        assert_eq!(crate::library::wiki::learn_kept(&conn, novel).unwrap(), 1);
+        assert_eq!(
+            crate::testing::learn(&conn, |s| async move { s.set_auto(novel, true).await }),
+            1
+        );
         assert_eq!(names(), vec!["Lina"]);
         assert_eq!(inner.count(), before);
         // On while translating: the same requests bring the facts, none is made to learn.

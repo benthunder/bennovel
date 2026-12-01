@@ -1,16 +1,17 @@
-use crate::library::db;
+use super::{migrate_schema, open_sqlite};
 use bennovel_core::shared::AppError;
 use rusqlite::Connection;
 use std::path::PathBuf;
 
 /// Runs `f` on a rusqlite connection to the library file, on a blocking thread.
-// why: legacy rusqlite code still owns some tables until they move to infra.
+// why: sqlite-vec is only reachable through rusqlite (see `SqliteNameIndex`).
 pub async fn with_library<T: Send + 'static>(
     path: PathBuf,
     f: impl FnOnce(&Connection) -> Result<T, AppError> + Send + 'static,
 ) -> Result<T, AppError> {
+    migrate_schema(&path).await?;
     tokio::task::spawn_blocking(move || {
-        let conn = db::open(&path).map_err(sqlite_err)?;
+        let conn = open_sqlite(&path).map_err(sqlite_err)?;
         f(&conn)
     })
     .await

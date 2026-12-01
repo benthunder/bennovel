@@ -1,10 +1,13 @@
 use crate::modules::translate::{chapter_service, passage_service, translation_service};
+use crate::modules::wiki::learn_service;
 use bennovel_core::ai_kit::{AiError, Chat};
 use bennovel_core::modules::translate::{
     ChapterHooks, ChapterRequest, Passage, PassageRequest, Translated,
 };
+use bennovel_core::modules::wiki::WikiLearnService;
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::translate::SeaOrmTranslationRepo;
+use bennovel_infra::modules::wiki::{SeaOrmChapterFactsRepo, SeaOrmWikiRepo};
 use rusqlite::Connection;
 use std::path::Path;
 use std::sync::Arc;
@@ -80,6 +83,14 @@ pub fn read_texts<T: Send, Fut: std::future::Future<Output = Result<T, AppError>
 ) -> T {
     crate::shared::block_on_library(file_of(conn), |db| read(SeaOrmTranslationRepo::new(db)))
         .expect("read texts")
+}
+
+/// Runs wiki learning use cases on the library file `conn` is on.
+pub fn learn<T: Send, Fut: std::future::Future<Output = Result<T, AppError>>>(
+    conn: &Connection,
+    work: impl FnOnce(WikiLearnService<SeaOrmWikiRepo, SeaOrmChapterFactsRepo>) -> Fut + Send,
+) -> T {
+    crate::shared::block_on_library(file_of(conn), |db| work(learn_service(db))).expect("learn")
 }
 
 /// Translates a selected passage through the app's adapters.

@@ -1,7 +1,8 @@
-use crate::library::db;
 use crate::modules::books::{original_in, originals_dir, ORIGINAL_EXTS};
+use crate::shared::{block_on, migrate_copy, migrate_library_file, open_sqlite};
 use bennovel_core::modules::backup::LibraryArchive;
 use bennovel_core::shared::AppError;
+use bennovel_migration::schema_version;
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::io::{Read, Write};
@@ -36,6 +37,12 @@ fn io_error(e: std::io::Error) -> AppError {
     AppError::Other(e.to_string())
 }
 
+/// The library file, brought up to date, through rusqlite.
+fn open_library(path: &Path) -> Result<Connection, AppError> {
+    block_on(|| migrate_library_file(path))?;
+    open_sqlite(path).map_err(db_error)
+}
+
 /// Runs `work` with scratch path `tmp`, removing it afterwards whatever happened.
 fn with_scratch<T>(tmp: &Path, work: impl FnOnce() -> Result<T, AppError>) -> Result<T, AppError> {
     let _ = std::fs::remove_file(tmp);
@@ -48,7 +55,7 @@ impl LibraryArchive for SqliteLibraryArchive {
     fn pack(&self, settings: Option<&str>, out: &mut dyn Write) -> Result<u64, AppError> {
         let tmp = self.db_path.with_extension("backup");
         with_scratch(&tmp, || {
-            let conn = db::open(&self.db_path).map_err(db_error)?;
+            let conn = open_library(&self.db_path)?;
             conn.execute("vacuum into ?1", [tmp.to_string_lossy()])
                 .map_err(db_error)?;
             drop(conn);
@@ -74,7 +81,7 @@ impl LibraryArchive for SqliteLibraryArchive {
             file.flush().map_err(io_error)?;
             drop(file);
             let settings = open_copy(&tmp, &staged)?;
-            let mut conn = db::open(&self.db_path).map_err(db_error)?;
+            let mut conn = open_library(&self.db_path)?;
             conn.restore("main", &tmp, None::<fn(rusqlite::backup::Progress)>)
                 .map_err(db_error)?;
             replace_dir(&originals, &staged).map_err(io_error)?;
@@ -117,11 +124,12 @@ fn write_copy(copy: &Connection, settings: Option<&str>) -> rusqlite::Result<()>
 /// Brings an unpacked backup at `tmp` up to this app's schema, takes its settings and
 /// writes its originals into `staged`; it is then ready to replace the library.
 fn open_copy(tmp: &Path, staged: &Path) -> Result<Option<String>, AppError> {
-    let copy = db::open(tmp).map_err(db_error)?;
+    block_on(|| migrate_copy(tmp))?;
+    let copy = open_sqlite(tmp).map_err(db_error)?;
     let version: i64 = copy
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(db_error)?;
-    if version > db::schema_version() {
+    if version as usize > schema_version() {
         // The app looks for this word to ask for an update.
         return Err(AppError::Invalid("sync-outdated".into()));
     }
@@ -268,7 +276,7 @@ mod tests {
     }
 
     fn chapters(path: &Path) -> Vec<(i64, i64)> {
-        db::open(path)
+        open_library(path)
             .unwrap()
             .prepare("select novel_id, number from chapters order by novel_id, number")
             .unwrap()
@@ -332,7 +340,7 @@ mod tests {
             .unwrap();
         let other = library("llm-new");
         assert_eq!(service(&other).restore(&mut file.as_slice()).unwrap(), None);
-        let key: String = db::open(&other)
+        let key: String = open_library(&other)
             .unwrap()
             .query_row("select api_key from llm_config", [], |r| r.get(0))
             .unwrap();
@@ -343,7 +351,7 @@ mod tests {
     fn a_restored_pdf_keeps_its_original_and_its_chapters() {
         let a = library("pdf-a");
         let c = library("pdf-c");
-        let conn_a = db::open(&a).unwrap();
+        let conn_a = open_library(&a).unwrap();
         let id = import(&conn_a, BookFormat::Pdf, &mut ScannedBook, "sach.pdf");
         let (dir_a, dir_c) = (originals_dir(&a), originals_dir(&c));
         std::fs::create_dir_all(&dir_a).unwrap();
@@ -360,7 +368,7 @@ mod tests {
         assert_eq!(chapters(&c), chapters(&a));
         assert_eq!(std::fs::read(dir_c.join(format!("{id}.pdf"))).unwrap(), pdf);
         assert!(!dir_c.join("99.pdf").exists());
-        let left: i64 = db::open(&c)
+        let left: i64 = open_library(&c)
             .unwrap()
             .query_row(
                 "select count(*) from sqlite_master where name = 'book_files'",
@@ -374,8 +382,8 @@ mod tests {
     #[test]
     fn refuses_a_backup_from_a_newer_app() {
         let path = library("newer");
-        let conn = db::open(&path).unwrap();
-        conn.pragma_update(None, "user_version", db::schema_version() + 1)
+        let conn = open_library(&path).unwrap();
+        conn.pragma_update(None, "user_version", schema_version() as i64 + 1)
             .unwrap();
         drop(conn);
         let mut file = Vec::new();

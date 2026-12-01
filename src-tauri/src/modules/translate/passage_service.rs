@@ -52,7 +52,11 @@ mod tests {
         // Read in the AI text: its paragraph is replaced where it stands, the original
         // being what is sent.
         run(&conn, Arc::new(FakeTranslator::new("en")), req(10, "vi")).unwrap();
-        crate::library::segments::put(&conn, 10, "vi", Some("natural"), 2, &["Cũ."]).unwrap();
+        conn.execute(
+            "update segments set content = '[\"Cũ.\"]' where chapter_id = 10 and lang = 'vi' and style = 'natural' and position = 2",
+            [],
+        )
+        .unwrap();
         let p = passage(&conn, llm.clone(), &passage_req(vec![2], true)).unwrap();
         assert!(p.saved);
         assert_eq!(llm.calls.lock().unwrap().last().unwrap().1, "The end.");
@@ -68,7 +72,7 @@ mod tests {
     #[test]
     fn a_selected_passage_goes_through_the_graph_with_the_three_tools() {
         let (conn, novel) = book("passage-tools");
-        crate::library::wiki::set_auto(&conn, novel, true).unwrap();
+        crate::testing::learn(&conn, |s| async move { s.set_auto(novel, true).await });
         let facts = serde_json::json!({ "entries": [
             { "name": "Seol-Hwi", "kind": "character", "translated": "Tuyết Huy" }
         ] });
@@ -90,7 +94,7 @@ mod tests {
         assert!(system.contains("process_content") && system.contains("lookup_wiki"));
         // The lookup was answered, and the facts are in the wiki already.
         assert_eq!(asked[1].as_array().unwrap().last().unwrap()["role"], "tool");
-        let wiki = crate::library::wiki::entries(&conn, novel).unwrap();
+        let wiki = crate::testing::learn(&conn, |s| async move { s.entries(novel).await });
         assert!(wiki.iter().any(|e| e.name == "Seol-Hwi"));
     }
 }

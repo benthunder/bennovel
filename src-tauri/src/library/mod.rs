@@ -3,11 +3,6 @@
 //! never held in memory whole; reading then loads chapters from SQLite on demand
 //! through the same windowed reader as a book file (`modules::books::DbBook`).
 
-pub mod blocks;
-pub mod db;
-pub mod segments;
-pub mod wiki;
-
 #[cfg(test)]
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -175,7 +170,7 @@ pub fn delete(conn: &Connection, novel_id: i64) -> rusqlite::Result<()> {
         "insert into tombstones (kind, key, deleted_at)
          select 'book', book_key, ?2 from novels where id = ?1 and book_key is not null
          on conflict (kind, key) do update set deleted_at = excluded.deleted_at",
-        params![novel_id, db::now_ms()],
+        params![novel_id, bennovel_core::shared::now_ms()],
     )?;
     conn.execute(
         "delete from rule_lists where scope = 'book' and key = (select book_key from novels where id = ?1)",
@@ -273,7 +268,7 @@ mod tests {
     }
 
     fn busy_book(path: &Path, sections: usize, fail_at: Option<usize>) -> Busy {
-        let other = db::open(path).unwrap();
+        let other = crate::testing::library_conn(path);
         other.busy_timeout(std::time::Duration::ZERO).unwrap();
         Busy {
             book: Fake(
@@ -289,7 +284,7 @@ mod tests {
     #[test]
     fn import_leaves_the_library_writable_while_it_reads() {
         let path = temp_db("import-busy");
-        let conn = db::open(&path).unwrap();
+        let conn = crate::testing::library_conn(&path);
         let mut book = busy_book(&path, BATCH * 2 + 5, None);
         let id = crate::testing::import(&conn, BookFormat::Pdf, &mut book, "a.pdf");
         let chapters: i64 = conn
@@ -306,7 +301,7 @@ mod tests {
     #[test]
     fn a_failed_import_leaves_nothing() {
         let path = temp_db("import-fail");
-        let conn = db::open(&path).unwrap();
+        let conn = crate::testing::library_conn(&path);
         let mut book = busy_book(&path, BATCH + 5, Some(BATCH + 2));
         let got = crate::modules::books::import_book(
             &path,
@@ -330,8 +325,8 @@ mod tests {
     #[test]
     fn a_writer_waits_for_another_ones_lock() {
         let path = temp_db("busy-wait");
-        let conn = db::open(&path).unwrap();
-        let holder = db::open(&path).unwrap();
+        let conn = crate::testing::library_conn(&path);
+        let holder = crate::testing::library_conn(&path);
         holder.execute_batch("begin immediate").unwrap();
         let t = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -351,7 +346,7 @@ mod tests {
     #[test]
     fn imports_reads_and_resumes() {
         let path = temp_db("library");
-        let mut conn = db::open(&path).unwrap();
+        let mut conn = crate::testing::library_conn(&path);
         let mut book = Fake(vec![
             (None, vec!["Lời nói đầu của tác giả."]),
             (
@@ -443,7 +438,7 @@ mod tests {
         assert!(sections > 1);
 
         let path = temp_db("txt");
-        let conn = db::open(&path).unwrap();
+        let conn = crate::testing::library_conn(&path);
         let id = crate::testing::import(&conn, format, source.as_mut(), &ctx.name);
         let book = get(&conn, id).unwrap().unwrap();
         assert_eq!(
@@ -486,7 +481,7 @@ mod tests {
     #[test]
     fn imports_author_and_description() {
         let path = temp_db("details");
-        let conn = db::open(&path).unwrap();
+        let conn = crate::testing::library_conn(&path);
         let mut book = WithDetails(Fake(vec![(None, vec!["Trăm năm trong cõi người ta"])]));
         let a = crate::testing::import(&conn, BookFormat::Epub, &mut book, "a.epub");
         let b = crate::testing::import(&conn, BookFormat::Epub, &mut book, "b.epub");
@@ -520,7 +515,7 @@ mod tests {
     #[test]
     fn imports_pictures_into_the_database() {
         let path = temp_db("pictures");
-        let conn = db::open(&path).unwrap();
+        let conn = crate::testing::library_conn(&path);
         let mut book = Fake(vec![
             (None, vec!["Mở đầu", "\u{FFFC}a.png", "\u{FFFC}missing.png"]),
             (None, vec!["\u{FFFC}a.png", "Hết"]),
@@ -536,20 +531,5 @@ mod tests {
             .query_row("select count(*) from chapter_images", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 0);
-    }
-
-    #[test]
-    fn migrations_run_once() {
-        let path = temp_db("migrate");
-        drop(db::open(&path).unwrap());
-        let conn = db::open(&path).unwrap();
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, db::schema_version());
-        let langs: i64 = conn
-            .query_row("select count(*) from languages", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(langs, 4);
     }
 }
