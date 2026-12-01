@@ -1,6 +1,6 @@
-use crate::book::image::Image;
-use crate::book::{BookError, BookFormat, BookSource, Section, SectionMeta};
 use crate::shared::block_on_library;
+use bennovel_book_files::image::Image;
+use bennovel_book_files::{BookError, BookFormat, BookSource, Section, SectionMeta};
 use bennovel_core::modules::books::{ImportSection, Picture, ReadService, StoredBook};
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::books::SeaOrmShelfRepo;

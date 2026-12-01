@@ -1,5 +1,5 @@
-use crate::book::{BookFormat, BookSource};
 use crate::modules::books::import_book;
+use bennovel_book_files::{BookFormat, BookSource};
 use rusqlite::Connection;
 use std::path::Path;
 

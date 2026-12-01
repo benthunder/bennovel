@@ -10,7 +10,7 @@ name = "bennovel_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [workspace]
-members = ["crates/core", "crates/infra", "crates/migration"]
+members = ["crates/book-files", "crates/core", "crates/infra", "crates/migration"]
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -20,6 +20,7 @@ rusqlite = { version = "0.40.2", features = ["bundled", "blob", "backup"] }
 tokio = { version = "1", features = ["sync", "rt", "time", "macros"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 sea-orm = { version = "2.0.4", default-features = false, features = ["macros", "with-json", "sqlx-sqlite", "runtime-tokio", "sqlite-use-returning-for-3_35"] }
+bennovel-book-files = { path = "crates/book-files" }
 bennovel-core = { path = "crates/core" }
 aho-corasick = "1"
 bennovel-infra = { path = "crates/infra" }
@@ -33,18 +34,9 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-epub = "2.1.5"
 tauri-plugin-dialog = "2.8.1"
 tauri-plugin-fs = "2.6.0"
-pdfium-render = { version = "0.9.4", default-features = false, features = ["thread_safe", "pdfium_latest"] }
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
 thiserror = { workspace = true }
-encoding_rs = "0.8.42"
-chardetng = "0.1.17"
-quick-xml = { version = "0.42.0", features = ["encoding"] }
-zip = { version = "3", default-features = false, features = ["deflate"] }
-libchm = "0.3.0"
-djvu-rs = { version = "0.41.0", features = ["mmap"] }
 rusqlite = { workspace = true }
 flate2 = "1"
 tauri-plugin-folder-picker = { path = "plugins/folder-picker" }
@@ -56,6 +48,7 @@ tokio = { workspace = true }
 tauri-plugin-notification = "2"
 aho-corasick = { workspace = true }
 sqlite-vec = "0.1.9"
+bennovel-book-files = { workspace = true }
 bennovel-core = { workspace = true }
 bennovel-infra = { workspace = true }
 bennovel-migration = { workspace = true }
@@ -64,6 +57,7 @@ bennovel-migration = { workspace = true }
 [dev-dependencies]
 sea-orm = { workspace = true }
 bennovel-core = { workspace = true, features = ["testing"] }
+bennovel-book-files = { workspace = true, features = ["testing"] }
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

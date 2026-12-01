@@ -384,9 +384,9 @@ pub fn extract_odt<R: Read + Seek>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::extract::test_dir;
     use super::super::BookSource;
     use super::*;
+    use crate::testing::test_dir;
     use std::io::{Cursor, Write};
 
     fn texts(book: &mut ExtractedBook) -> Vec<String> {

@@ -34,6 +34,7 @@ src-tauri/
         ports/<x>_repo.rs   # outbound ports (traits)
         flows/          # AI flows of this module (config only, §4)
       src/testing/      # shared fakes: FakeChat, FakeTool, Fake<X>Repo (feature `testing`)
+    book-files/         # bennovel-book-files: reads book files (EPUB, PDF, ...) one section at a time
     infra/              # bennovel-infra: outbound adapters
       src/entities/     # SeaORM entities, one file per table
       src/modules/<feature>/sea_orm_<x>_repo.rs   # ports implemented with SeaORM
@@ -42,7 +43,6 @@ src-tauri/
     lib.rs              # app setup, registers commands
     shared/             # Tauri-only helpers (user_db: AppHandle → migrated DB)
     modules/<feature>/tauri_commands.rs   # inbound adapters
-    book/               # legacy code, migrated module by module
   (apps/server/)        # later: axum inbound adapters over the same core + infra
 ```
 
@@ -55,7 +55,6 @@ Rules:
   `impl Future<Output = ...> + Send`. Services take ports as generics (`Service<R: Repo>`).
 - Modules talk to each other through the other module's **service**, never its adapters.
 - DTOs are the only types crossing an adapter boundary; entities stay inside infra.
-- Legacy code (`src/book`) may call core services; core never calls legacy.
 
 ## 3. Database — SeaORM
 - ORM: **SeaORM** (`sea-orm`, `sea-orm-migration`). Entities are the models. Supports SQLite (app)

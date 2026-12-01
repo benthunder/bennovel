@@ -1,4 +1,3 @@
-mod book;
 mod modules;
 mod opened;
 mod shared;
@@ -58,7 +57,7 @@ pub fn run() {
         .plugin(tauri_plugin_system_bars::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_background_work::init())
-        .manage(book::commands::Books::default())
+        .manage(bennovel_book_files::OpenBooks::default())
         .manage(opened::OpenedFiles::from_args())
         .setup(|_app| {
             use tauri::Manager;
@@ -135,15 +134,15 @@ pub fn run() {
                 let response = if path.starts_with("/cover/") {
                     modules::books::library_commands::serve_cover(&app, &path)
                 } else {
-                    book::commands::serve_image(&app, &path)
+                    modules::reader::tauri_commands::serve_image(&app, &path)
                 };
                 responder.respond(response);
             });
         })
         .invoke_handler(tauri::generate_handler![
-            book::commands::book_open,
-            book::commands::book_section,
-            book::commands::book_close,
+            modules::reader::tauri_commands::book_open,
+            modules::reader::tauri_commands::book_section,
+            modules::reader::tauri_commands::book_close,
             modules::books::tauri_commands::library_list,
             modules::books::library_commands::library_import,
             modules::books::library_commands::library_import_folder,

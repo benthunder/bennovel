@@ -13,8 +13,8 @@ mod tests {
 
     #[test]
     fn opens_a_migrated_library() {
-        let path =
-            crate::book::test_dir().join(format!("library-conn-{}.sqlite3", std::process::id()));
+        let path = bennovel_book_files::testing::test_dir()
+            .join(format!("library-conn-{}.sqlite3", std::process::id()));
         let conn = library_conn(&path);
         let n: i64 = conn
             .query_row("select count(*) from novels", [], |r| r.get(0))

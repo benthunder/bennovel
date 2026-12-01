@@ -489,19 +489,12 @@ name = "bennovel"
 version = "0.34.18"
 dependencies = [
  "aho-corasick",
+ "bennovel-book-files",
  "bennovel-core",
  "bennovel-infra",
  "bennovel-migration",
- "chardetng",
- "djvu-rs",
- "encoding_rs",
- "epub",
  "flate2",
- "image",
  "jni",
- "libchm",
- "pdfium-render",
- "quick-xml",
  "rusqlite",
  "sea-orm",
  "serde",
@@ -520,6 +513,24 @@ dependencies = [
  "tauri-plugin-system-bars",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "bennovel-book-files"
+version = "0.1.0"
+dependencies = [
+ "bennovel-core",
+ "chardetng",
+ "djvu-rs",
+ "encoding_rs",
+ "epub",
+ "flate2",
+ "image",
+ "libchm",
+ "pdfium-render",
+ "quick-xml",
+ "serde",
+ "thiserror 2.0.21",
  "zip",
 ]
 

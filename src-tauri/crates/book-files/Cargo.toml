@@ -1,0 +1,24 @@
+[package]
+name = "bennovel-book-files"
+version = "0.1.0"
+edition = "2021"
+description = "BenNovel book file adapters: reads EPUB, PDF, TXT, MOBI, ... one section at a time."
+
+[features]
+# Shared test fakes for other crates' tests.
+testing = []
+
+[dependencies]
+bennovel-core = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+epub = "2.1.5"
+pdfium-render = { version = "0.9.4", default-features = false, features = ["thread_safe", "pdfium_latest"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+encoding_rs = "0.8.42"
+chardetng = "0.1.17"
+quick-xml = { version = "0.42.0", features = ["encoding"] }
+zip = { version = "3", default-features = false, features = ["deflate"] }
+libchm = "0.3.0"
+djvu-rs = { version = "0.41.0", features = ["mmap"] }
+flate2 = "1"

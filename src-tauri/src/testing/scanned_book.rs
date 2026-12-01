@@ -1,4 +1,4 @@
-use crate::book::{image::Image, BookError, BookSource, Section, SectionMeta};
+use bennovel_book_files::{image::Image, BookError, BookSource, Section, SectionMeta};
 
 /// A PDF-like book of two chapters of two pages; page 3 is a scan.
 pub struct ScannedBook;

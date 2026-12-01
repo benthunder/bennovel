@@ -1,6 +1,6 @@
 use super::BookScanSource;
-use crate::book::BookSource;
 use crate::modules::books::originals_dir;
+use bennovel_book_files::BookSource;
 use bennovel_core::modules::ocr::{ScanSource, ScannedBooks};
 use std::path::PathBuf;
 
@@ -50,7 +50,8 @@ mod tests {
 
     #[test]
     fn lists_the_kept_originals_and_opens_only_those() {
-        let dir = crate::book::test_dir().join(format!("scanned-{}", std::process::id()));
+        let dir = bennovel_book_files::testing::test_dir()
+            .join(format!("scanned-{}", std::process::id()));
         let db_path = dir.join("me.sqlite3");
         let originals = originals_dir(&db_path);
         std::fs::create_dir_all(&originals).unwrap();

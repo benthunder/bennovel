@@ -260,12 +260,13 @@ impl Write for CountingWriter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::book::BookFormat;
     use crate::testing::{book, import, llm_config, save_llm, ScannedBook};
+    use bennovel_book_files::BookFormat;
     use bennovel_core::modules::backup::BackupService;
 
     fn library(name: &str) -> PathBuf {
-        let dir = crate::book::test_dir().join(format!("archive-{name}-{}", std::process::id()));
+        let dir = bennovel_book_files::testing::test_dir()
+            .join(format!("archive-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("me.sqlite3")

@@ -1,4 +1,4 @@
-use crate::book::BookSource;
+use bennovel_book_files::BookSource;
 use bennovel_core::modules::ocr::ScanSource;
 use bennovel_core::shared::AppError;
 

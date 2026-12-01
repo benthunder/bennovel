@@ -1135,7 +1135,7 @@ pub(crate) mod tests {
             ),
             ("OEBPS/end.xhtml", "<html><body><p>hết</p></body></html>"),
         ]);
-        let dir = crate::book::test_dir();
+        let dir = crate::testing::test_dir();
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("big-{}.epub", std::process::id()));
         std::fs::write(&path, &epub).unwrap();

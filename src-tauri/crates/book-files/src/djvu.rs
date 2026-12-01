@@ -109,7 +109,7 @@ mod tests {
     /// 12 blank pages whose text layer says "Trang n dòng một." / "Kết thúc trang n.".
     #[test]
     fn reads_text_layer_in_page_groups() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/book/fixtures/sample.djvu");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sample.djvu");
         let mut book = DjvuBook::open(&path, None, None).unwrap();
         let pages: Vec<_> = book
             .sections()

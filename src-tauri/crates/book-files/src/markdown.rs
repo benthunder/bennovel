@@ -186,9 +186,9 @@ fn inline(s: &str, imgs: &mut Vec<String>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::extract::test_dir;
     use super::super::BookSource;
     use super::*;
+    use crate::testing::test_dir;
     use std::io::Cursor;
 
     #[test]

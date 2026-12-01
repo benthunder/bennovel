@@ -30,7 +30,8 @@ mod tests {
 
     #[test]
     fn finds_a_kept_pdf_or_djvu_next_to_the_library() {
-        let dir = crate::book::test_dir().join(format!("original-paths-{}", std::process::id()));
+        let dir = bennovel_book_files::testing::test_dir()
+            .join(format!("original-paths-{}", std::process::id()));
         let db_path = dir.join("me.sqlite3");
         let originals = originals_dir(&db_path);
         std::fs::create_dir_all(&originals).unwrap();

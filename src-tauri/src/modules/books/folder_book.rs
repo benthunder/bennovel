@@ -4,8 +4,8 @@
 //! the text: the chapter number is the file's place in that order and its title is
 //! the file name.
 
-use crate::book::image::{self, Image};
-use crate::book::{BookError, BookFormat, BookSource, Section, SectionMeta};
+use bennovel_book_files::image::{self, Image};
+use bennovel_book_files::{BookError, BookFormat, BookSource, Section, SectionMeta};
 use bennovel_core::modules::books::chapter_title;
 use bennovel_core::shared::{file_stem, natural_cmp, percent_decode};
 
@@ -161,7 +161,7 @@ mod tests {
                 ["Một", "hết"],
             ],
         );
-        use crate::book::BookSource;
+        use bennovel_book_files::BookSource;
         let sections = book.sections();
         let numbers: Vec<_> = sections.iter().map(|s| s.number).collect();
         assert_eq!(numbers, [Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn imports_a_folder_as_one_book() {
-        use crate::book::BookSource;
+        use bennovel_book_files::BookSource;
         let (format, mut book) = fake_folder(
             &["/t/Chương 2.txt", "/t/Chương 1.txt"],
             vec![
@@ -185,7 +185,7 @@ mod tests {
                 ["Ngày xưa có một cô bé.", "Hết chương."],
             ],
         );
-        let dir = crate::book::test_dir();
+        let dir = bennovel_book_files::testing::test_dir();
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("folder-{}.sqlite3", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -218,7 +218,8 @@ mod tests {
 
     #[test]
     fn reads_subfolders_in_order() {
-        let root = crate::book::test_dir().join(format!("folder-order-{}", std::process::id()));
+        let root = bennovel_book_files::testing::test_dir()
+            .join(format!("folder-order-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for f in [
             "Quyển 10/Chương 1.txt",

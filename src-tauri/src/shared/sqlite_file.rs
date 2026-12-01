@@ -39,8 +39,8 @@ mod tests {
 
     #[test]
     fn opens_with_sqlite_vec_and_foreign_keys() {
-        let path =
-            crate::book::test_dir().join(format!("sqlite-file-{}.sqlite3", std::process::id()));
+        let path = bennovel_book_files::testing::test_dir()
+            .join(format!("sqlite-file-{}.sqlite3", std::process::id()));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let conn = open_sqlite(&path).unwrap();
         let fk: bool = conn

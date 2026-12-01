@@ -26,7 +26,8 @@ mod tests {
 
     #[test]
     fn finds_book_files_in_subfolders_and_skips_hidden_ones() {
-        let root = crate::book::test_dir().join(format!("walk-{}", std::process::id()));
+        let root =
+            bennovel_book_files::testing::test_dir().join(format!("walk-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for f in [
             "Quyển 2/Chương 1.txt",
