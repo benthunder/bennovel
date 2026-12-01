@@ -13,7 +13,7 @@ use sea_orm::{
 };
 
 /// Key of a book's cover in `chapter_images` (not a path any book uses).
-const COVER_KEY: &str = ":cover";
+pub(super) const COVER_KEY: &str = ":cover";
 const UNKNOWN_SLUG: &str = "unknown";
 
 /// `BooksRepo` on the library file through SeaORM.
@@ -66,7 +66,10 @@ impl SeaOrmBooksRepo {
     }
 
     /// The id of author `name` (the shared "Unknown" row when None), added if new.
-    async fn author_id(db: &impl ConnectionTrait, name: Option<&str>) -> Result<i64, AppError> {
+    pub(super) async fn author_id(
+        db: &impl ConnectionTrait,
+        name: Option<&str>,
+    ) -> Result<i64, AppError> {
         let (slug, name, found) = match name {
             None => (
                 UNKNOWN_SLUG.to_string(),

@@ -6,6 +6,7 @@
 
 use crate::book::image::{self, Image};
 use crate::book::{BookError, BookFormat, BookSource, Section, SectionMeta};
+use bennovel_core::shared::{file_stem, percent_decode};
 use std::cmp::Ordering;
 
 /// File extensions picked up from a folder (the formats the reader opens).
@@ -80,7 +81,7 @@ impl FolderBook {
             .enumerate()
             .map(|(file, name)| {
                 // Android document URIs carry the path encoded ("primary%3ANovels%2FC1.txt").
-                let path = super::urlish_decode(name);
+                let path = percent_decode(name);
                 let dir = match path.rsplit_once(['/', '\\']) {
                     Some((dir, _)) => dir.to_string(),
                     None => String::new(),
@@ -88,7 +89,7 @@ impl FolderBook {
                 Chapter {
                     file,
                     dir,
-                    name: super::file_stem(name),
+                    name: file_stem(name),
                 }
             })
             .collect();
@@ -186,7 +187,7 @@ fn title_of(name: &str) -> Option<String> {
 pub fn common_parent(names: &[String]) -> Option<String> {
     let parent = |name: &str| -> Option<String> {
         let name = match name.strip_prefix("content://") {
-            Some(uri) => super::urlish_decode(uri.rsplit_once("/document/")?.1),
+            Some(uri) => percent_decode(uri.rsplit_once("/document/")?.1),
             None => name.to_string(),
         };
         let mut parts = name.rsplit(['/', '\\']);
@@ -204,7 +205,7 @@ pub fn common_parent(names: &[String]) -> Option<String> {
 /// A title from what the file names share ("Đấu Phá - Chương 1", "Đấu Phá - Chương 2"
 /// → "Đấu Phá"), or else the first file's name.
 pub fn common_title(names: &[String]) -> String {
-    let stems: Vec<String> = names.iter().map(|n| super::file_stem(n)).collect();
+    let stems: Vec<String> = names.iter().map(|n| file_stem(n)).collect();
     let first = stems.first().cloned().unwrap_or_default();
     let mut prefix: Vec<char> = first.chars().collect();
     for s in &stems[1..] {
@@ -430,8 +431,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("folder-{}.sqlite3", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let mut conn = super::super::db::open(&path).unwrap();
-        let id = super::super::import(&mut conn, format, &mut book, "Truyện", |_, _| {}).unwrap();
+        let conn = super::super::db::open(&path).unwrap();
+        let id = crate::testing::import(&conn, format, &mut book, "Truyện");
         let saved = super::super::get(&conn, id).unwrap().unwrap();
         assert_eq!(
             (
