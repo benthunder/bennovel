@@ -295,13 +295,9 @@ impl Drop for TempCopy {
 }
 
 #[cfg(test)]
-pub(crate) fn test_dir() -> PathBuf {
-    std::env::temp_dir().join("bennovel-tests")
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::test_dir;
 
     #[test]
     fn chapters_and_long_text_become_sections() {

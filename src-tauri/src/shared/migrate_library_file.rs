@@ -71,7 +71,7 @@ mod tests {
 
     #[tokio::test]
     async fn many_tasks_opening_a_new_library_migrate_it_once() {
-        let path = crate::book::test_dir()
+        let path = bennovel_book_files::testing::test_dir()
             .join(format!("migrate-race-{}", std::process::id()))
             .join("lib.sqlite3");
         let _ = std::fs::remove_file(&path);

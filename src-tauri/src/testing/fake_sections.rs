@@ -1,4 +1,4 @@
-use crate::book::{image::Image, BookError, BookSource, Section, SectionMeta};
+use bennovel_book_files::{image::Image, BookError, BookSource, Section, SectionMeta};
 
 /// A book of sections, each with an optional label and its paragraphs; only
 /// "a.png" is a picture it has.

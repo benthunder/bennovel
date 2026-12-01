@@ -4,12 +4,12 @@ use super::tauri_commands::books_service;
 use super::{import_book, library_picture, DbBook};
 use super::{original_file, originals_dir};
 use super::{walk_book_files, FolderBook, Opener};
-use crate::book::commands::{open_picked, pdfium_dirs, Books, Reopen};
-use crate::book::{
-    detect, open_source, BookError, BookFormat, BookInfo, BookSource, OpenCtx, SectionMeta,
+use crate::modules::reader::{open_picked, pdfium_dirs};
+use bennovel_book_files::{
+    detect, open_source, BookError, BookFormat, BookInfo, BookSource, OpenBooks, OpenCtx, Reopen,
+    SectionMeta,
 };
 use bennovel_core::modules::books::{common_parent, common_title, LibraryBook, COVER_KEY};
-use bennovel_core::shared::AppError;
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
@@ -23,7 +23,7 @@ fn db_path<R: Runtime>(app: &AppHandle<R>, user: &str) -> Result<PathBuf, BookEr
 /// Serves a library book's cover through the `bookimg:` scheme, at
 /// `cover/{novel_id}/{user}` (the user part URL-encoded, empty for a guest).
 pub fn serve_cover<R: Runtime>(app: &AppHandle<R>, path: &str) -> tauri::http::Response<Vec<u8>> {
-    let path = crate::book::image::percent_decode(path.trim_start_matches('/'));
+    let path = bennovel_book_files::image::percent_decode(path.trim_start_matches('/'));
     let result = (|| {
         let rest = path.strip_prefix("cover/").unwrap_or_default();
         let (id, user) = rest.split_once('/').unwrap_or((rest, ""));
@@ -64,12 +64,6 @@ async fn listed<R: Runtime>(
     novel_id: i64,
 ) -> Result<LibraryBook, BookError> {
     Ok(books_service(app, user).await?.find(novel_id).await?)
-}
-
-impl From<AppError> for BookError {
-    fn from(e: AppError) -> Self {
-        BookError::Parse(e.to_string())
-    }
 }
 
 #[derive(Clone, Serialize)]
@@ -340,7 +334,7 @@ pub struct OpenedLibraryBook {
 #[tauri::command]
 pub async fn library_open<R: Runtime>(
     app: AppHandle<R>,
-    books: State<'_, Books>,
+    books: State<'_, OpenBooks>,
     user: String,
     novel_id: i64,
 ) -> Result<OpenedLibraryBook, BookError> {

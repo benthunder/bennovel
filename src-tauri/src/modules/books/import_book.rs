@@ -1,6 +1,6 @@
 use super::BookImportSource;
-use crate::book::{BookFormat, BookSource};
 use crate::shared::block_on_library;
+use bennovel_book_files::{BookFormat, BookSource};
 use bennovel_core::modules::books::ImportService;
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::books::SeaOrmImportRepo;
@@ -29,9 +29,9 @@ pub fn import_book(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::book::BookError;
     use crate::modules::books::DbBook;
     use crate::testing::{book, books, BusyBook, DetailedBook, FakeSections, ScannedBook};
+    use bennovel_book_files::BookError;
     use bennovel_core::modules::books::BookEdit;
 
     /// Chapters the import writes at a time.
@@ -185,19 +185,19 @@ mod tests {
 
     #[test]
     fn imports_a_txt_file() {
-        let dir = crate::book::test_dir();
+        let dir = bennovel_book_files::testing::test_dir();
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(format!("truyen-{}.txt", std::process::id()));
         let para = "Ngày xưa có một cô bé tên là Tấm, sống cùng dì ghẻ và Cám.\n";
         std::fs::write(&file, para.repeat(3000)).unwrap(); // ~190 KB: several sections
-        let ctx = crate::book::OpenCtx {
+        let ctx = bennovel_book_files::OpenCtx {
             name: file.display().to_string(),
             path: Some(file.clone()),
             cache_dir: dir.clone(),
             pdfium_dirs: vec![],
         };
         let (format, mut source) =
-            crate::book::open_source(std::fs::File::open(&file).unwrap(), &ctx).unwrap();
+            bennovel_book_files::open_source(std::fs::File::open(&file).unwrap(), &ctx).unwrap();
         let sections = source.sections().len();
         assert!(sections > 1);
 

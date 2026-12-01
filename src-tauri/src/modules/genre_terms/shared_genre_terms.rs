@@ -90,7 +90,7 @@ mod tests {
     use super::*;
 
     fn built(name: &str) -> PathBuf {
-        let path = crate::book::test_dir()
+        let path = bennovel_book_files::testing::test_dir()
             .join(format!("genre-terms-{name}-{}.sqlite", std::process::id()));
         block_on(|| async { GenreTermsFile::new(&path).build(&GENRE_DATA).await }).unwrap();
         path

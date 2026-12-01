@@ -16,7 +16,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_library_without_an_llm_says_so() {
-        let path = crate::book::test_dir().join(format!("user-llm-{}.sqlite3", std::process::id()));
+        let path = bennovel_book_files::testing::test_dir()
+            .join(format!("user-llm-{}.sqlite3", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let err = user_llm(path).await.err().unwrap();
         assert_eq!(err.to_string(), "llm-not-set");

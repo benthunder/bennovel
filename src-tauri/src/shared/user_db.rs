@@ -40,8 +40,8 @@ mod tests {
     use sea_orm::EntityTrait;
 
     async fn migrated() -> DatabaseConnection {
-        let path =
-            crate::book::test_dir().join(format!("open-library-{}.sqlite3", std::process::id()));
+        let path = bennovel_book_files::testing::test_dir()
+            .join(format!("open-library-{}.sqlite3", std::process::id()));
         for ext in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
         }

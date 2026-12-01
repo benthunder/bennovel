@@ -376,9 +376,9 @@ fn decode_base64(input: &[u8], out: &mut Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::extract::test_dir;
     use super::super::BookSource;
     use super::*;
+    use crate::testing::test_dir;
     use std::io::Cursor;
 
     fn texts(book: &mut ExtractedBook) -> Vec<String> {

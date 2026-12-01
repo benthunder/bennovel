@@ -309,9 +309,9 @@ fn code_page(cp: i32) -> Option<&'static Encoding> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::extract::test_dir;
     use super::super::BookSource;
     use super::*;
+    use crate::testing::test_dir;
     use std::io::Cursor;
 
     #[test]

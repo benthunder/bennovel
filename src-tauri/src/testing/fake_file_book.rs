@@ -1,6 +1,6 @@
-use crate::book::image::Image;
-use crate::book::{BookError, BookFormat, BookSource, Section, SectionMeta};
 use crate::modules::books::{FolderBook, Opener};
+use bennovel_book_files::image::Image;
+use bennovel_book_files::{BookError, BookFormat, BookSource, Section, SectionMeta};
 
 /// A chapter file of two one-paragraph sections, with picture `a.png`.
 pub struct FakeFileBook(pub [&'static str; 2]);

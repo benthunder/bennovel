@@ -480,9 +480,9 @@ pub fn palmdoc_decompress(input: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::extract::test_dir;
     use super::super::BookSource;
     use super::*;
+    use crate::testing::test_dir;
     use std::io::Cursor;
 
     /// Simplest valid PalmDOC stream: literal bytes, with 0x01-0x08 and >= 0x80 escaped.

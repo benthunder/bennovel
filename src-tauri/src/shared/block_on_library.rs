@@ -18,7 +18,7 @@ mod tests {
 
     #[test]
     fn runs_inside_a_running_runtime() {
-        let path = crate::book::test_dir()
+        let path = bennovel_book_files::testing::test_dir()
             .join(format!("block-on-library-{}.sqlite3", std::process::id()));
         let _ = std::fs::remove_file(&path);
         drop(crate::testing::library_conn(&path));

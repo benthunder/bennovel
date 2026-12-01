@@ -29,8 +29,8 @@ mod tests {
 
     #[tokio::test]
     async fn runs_on_a_migrated_library() {
-        let path =
-            crate::book::test_dir().join(format!("with-library-{}.sqlite3", std::process::id()));
+        let path = bennovel_book_files::testing::test_dir()
+            .join(format!("with-library-{}.sqlite3", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let n = with_library(path, |conn| {
             conn.query_row("select count(*) from wiki_entries", [], |r| {

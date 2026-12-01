@@ -1,4 +1,4 @@
-use crate::book::{image::Image, BookSource};
+use bennovel_book_files::{image::Image, BookSource};
 use bennovel_core::modules::books::{ImportSection, ImportSource, Picture};
 use bennovel_core::shared::AppError;
 

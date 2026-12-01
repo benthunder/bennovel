@@ -1,5 +1,5 @@
 use super::FakeSections;
-use crate::book::{image::Image, BookError, BookSource, Section, SectionMeta};
+use bennovel_book_files::{image::Image, BookError, BookSource, Section, SectionMeta};
 
 /// A one-section book with a title, author, description and cover.
 pub struct DetailedBook(pub FakeSections);
