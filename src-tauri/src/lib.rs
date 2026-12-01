@@ -1,5 +1,4 @@
 mod book;
-mod library;
 mod modules;
 mod opened;
 mod shared;

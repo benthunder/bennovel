@@ -42,7 +42,7 @@ src-tauri/
     lib.rs              # app setup, registers commands
     shared/             # Tauri-only helpers (user_db: AppHandle → migrated DB)
     modules/<feature>/tauri_commands.rs   # inbound adapters
-    library/, book/     # legacy code, migrated module by module
+    book/               # legacy code, migrated module by module
   (apps/server/)        # later: axum inbound adapters over the same core + infra
 ```
 
@@ -55,7 +55,7 @@ Rules:
   `impl Future<Output = ...> + Send`. Services take ports as generics (`Service<R: Repo>`).
 - Modules talk to each other through the other module's **service**, never its adapters.
 - DTOs are the only types crossing an adapter boundary; entities stay inside infra.
-- Legacy code (`src/library`, `src/book`) may call core services; core never calls legacy.
+- Legacy code (`src/book`) may call core services; core never calls legacy.
 
 ## 3. Database — SeaORM
 - ORM: **SeaORM** (`sea-orm`, `sea-orm-migration`). Entities are the models. Supports SQLite (app)
