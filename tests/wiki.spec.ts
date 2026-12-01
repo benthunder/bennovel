@@ -193,6 +193,15 @@ async function nativeApp(page: Page) {
           case 'plugin:dialog|message': return 'Yes';
           case 'wiki_apply_to_text': return 7;
           case 'wiki_merge_skip': return null;
+          case 'wiki_entry_passages':
+            return args.uid === 's2' ? [] : [{ chapter: 4, raw: 'Seol-Hwi drew his sword.', translated: 'Tuyết Huy rút kiếm.' }];
+          case 'wiki_merge_junk': {
+            const by = (u: string) => wiki.entries.find(e => e.uid === u)!;
+            return [
+              { entry: entry('t', 'character', 'Saint', 'thánh nhân', '', 2), reason: 'common_noun' },
+              { entry: by('e'), reason: 'unmentioned' }
+            ];
+          }
           case 'replace_rules_get':
             return args.lang === 'vi' ? [{ find: 'Hắc Ma Chiến Quân', replace: 'Cố Đại Diễm' }, { find: 'Cổ Đại Viêm', replace: 'Cố Đại Diễm' }, { find: 'Lâm Đống', replace: 'Lâm Động' }] : null;
           case 'ai_marks': case 'ai_progress': case 'ai_versions': return [];
@@ -627,6 +636,33 @@ test('a smart merge suggestion that is already right is skipped for good', async
   await sheet.locator('[data-merge-skip]').click();
   await expect(sheet.locator('[data-merge-pair]')).toHaveCount(0);
   expect((await calls(page)).filter(c => c.cmd === 'wiki_merge_skip').at(-1)?.args).toMatchObject({ uids: ['s2', 's1'] });
+});
+
+test('a smart merge card shows its passages, and junk entries are removed from the sheet', async ({ page }, info) => {
+  await nativeApp(page);
+  await page.goto('/');
+  await page.getByText('Võ Động Càn Khôn').filter({ visible: true }).first().click();
+  await page.getByRole('button', { name: /Wiki truyện/ }).filter({ visible: true }).first().click();
+  await page.getByRole('button', { name: 'Gộp thông minh' }).click();
+  const sheet = page.locator('[data-wiki-smart-merge-sheet]');
+  const pair = sheet.locator('[data-merge-pair]').first();
+  // The original beside its translation, per entry, to check before merging.
+  await pair.locator('[data-merge-passages-toggle]').click();
+  await expect(pair.locator('[data-merge-passage]')).toHaveCount(1);
+  await expect(pair.getByText('Seol-Hwi drew his sword.')).toBeVisible();
+  await expect(pair.getByText('Tuyết Huy rút kiếm.')).toBeVisible();
+  await expect(pair.getByText('Không tìm thấy đoạn nào nhắc tới.')).toBeVisible();
+  // Junk: a title is ticked, an entry no chapter mentions waits for the user.
+  await sheet.locator('[data-wiki-junk-find]').click();
+  const junk = sheet.locator('[data-wiki-junk-entry]');
+  await expect(junk).toHaveCount(2);
+  await expect(junk.nth(0).locator('input[type=checkbox]')).toBeChecked();
+  await expect(junk.nth(1).locator('input[type=checkbox]')).not.toBeChecked();
+  await page.screenshot({ path: `test-results/wiki-${info.project.name}-smart-merge-junk.png` });
+  await sheet.locator('[data-wiki-junk-remove]').click();
+  await expect(page.getByText('Đã xoá 1 mục khỏi wiki.')).toBeVisible();
+  await expect(junk).toHaveCount(1);
+  expect((await calls(page)).find(c => c.cmd === 'wiki_remove_many')?.args).toMatchObject({ uids: ['t'] });
 });
 
 test('opening an entry looks for its name in the book and merges only when allowed, many into one', async ({ page }, info) => {

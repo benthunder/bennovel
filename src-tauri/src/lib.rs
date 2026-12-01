@@ -192,6 +192,8 @@ pub fn run() {
             modules::wiki::tauri_commands::wiki_merge_ai_control,
             modules::wiki::tauri_commands::wiki_merge_entry_ai,
             modules::wiki::tauri_commands::wiki_retranslate_ask,
+            modules::wiki::tauri_commands::wiki_entry_passages,
+            modules::wiki::tauri_commands::wiki_merge_junk,
             modules::wiki::tauri_commands::wiki_retranslate_apply,
             modules::wiki::tauri_commands::wiki_levels_set,
             modules::wiki::tauri_commands::wiki_levels_ai,

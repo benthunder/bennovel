@@ -4,6 +4,7 @@ mod dto;
 pub mod entry_kind;
 pub mod flows;
 mod found_names;
+pub mod junk_entries;
 mod learn_input;
 mod learn_service;
 mod load_entry_merge;
@@ -40,12 +41,13 @@ mod vi_names;
 mod wiki_upgrade_service;
 
 pub use dto::{
-    AiAnswer, AiEntry, AiRelation, AllowedMerge, BookWiki, EntryFields, EntryMerge, KeptFacts,
-    Ladder, MergeAnswer, MergeApplied, MergeBlock, MergeGroup, MergeGroupPick, MergePick,
-    MergeReason, MergeRun, MergeSuggestion, NearName, NearRelation, NewRelation, Paragraph,
-    Passage, RawName, RetranslateKeep, RetranslateKept, RetranslateProposal, RetranslateTarget,
-    TranslatedEntry, TranslatedRelation, WikiEntry, WikiEntryInput, WikiMeta, WikiNote, WikiRecall,
-    WikiRelation, WikiTranslated, RAW, SHORT_ID, WIKI_LANG,
+    AiAnswer, AiEntry, AiRelation, AllowedMerge, BookWiki, EntryFields, EntryMerge, JunkEntry,
+    JunkReason, KeptFacts, Ladder, MergeAnswer, MergeApplied, MergeBlock, MergeGroup,
+    MergeGroupPick, MergePick, MergeReason, MergeRun, MergeSuggestion, NearName, NearRelation,
+    NewRelation, Paragraph, Passage, RawName, RetranslateKeep, RetranslateKept,
+    RetranslateProposal, RetranslateTarget, TranslatedEntry, TranslatedRelation, WikiEntry,
+    WikiEntryInput, WikiMeta, WikiNote, WikiRecall, WikiRelation, WikiTranslated, RAW, SHORT_ID,
+    WIKI_LANG,
 };
 pub use found_names::found_names;
 pub use learn_input::CONTEXT_ENTRIES;
