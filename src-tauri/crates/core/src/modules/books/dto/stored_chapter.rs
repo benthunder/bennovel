@@ -1,10 +1,12 @@
+use super::ChapterNo;
+
 /// A chapter of a library book, without its text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredChapter {
     pub id: i64,
     /// Empty when the book gave none.
     pub title: String,
-    pub number: Option<f64>,
+    pub number: Option<ChapterNo>,
     pub pages: Option<[u32; 2]>,
 }
 

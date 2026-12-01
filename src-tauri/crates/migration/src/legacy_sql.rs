@@ -1,5 +1,5 @@
 /// The library schema's steps, in order (the legacy `PRAGMA user_version` counts them).
-pub const LEGACY_SQL: [&str; 28] = [
+pub const LEGACY_SQL: [&str; 29] = [
     include_str!("../sql/0001.sql"),
     include_str!("../sql/0002.sql"),
     include_str!("../sql/0003.sql"),
@@ -28,4 +28,5 @@ pub const LEGACY_SQL: [&str; 28] = [
     include_str!("../sql/0026.sql"),
     include_str!("../sql/0027.sql"),
     include_str!("../sql/0028.sql"),
+    include_str!("../sql/0029.sql"),
 ];

@@ -10,7 +10,8 @@ pub async fn seed_chapters(db: &DatabaseConnection, novel_id: i64, count: i64) {
         published_at: Set(None),
         created_at: Set(String::new()),
         updated_at: Set(String::new()),
-        display_number: Set(None),
+        number_major: Set(None),
+        number_minor: Set(0),
         page_from: Set(None),
         page_to: Set(None),
         ..Default::default()

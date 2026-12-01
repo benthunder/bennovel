@@ -1,11 +1,13 @@
 //! Inbound adapter: Tauri commands that import library books and open them in the reader.
 
 use super::tauri_commands::books_service;
-use super::{folder_files, import_file, import_files, library_picture, open_original, DbBook};
+use super::{add_chapter_file, folder_files, import_file, import_files, library_picture};
+use super::{open_original, DbBook};
 use super::{FsOriginalFiles, ImportProgress, LibraryDetail, OpenedLibraryBook};
 use crate::modules::reader::open_picked;
 use bennovel_book_files::{open_source, BookError, BookSource, OpenBooks, Reopen};
-use bennovel_core::modules::books::{LastRead, LibraryBook, COVER_KEY};
+use bennovel_core::modules::books::{ChapterNo, LastRead, LibraryBook, COVER_KEY};
+use bennovel_core::shared::AppError;
 use std::path::PathBuf;
 use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_fs::FilePath;
@@ -82,6 +84,29 @@ pub async fn library_import<R: Runtime>(
     })
     .await?;
     listed(&app, &user, id).await
+}
+
+/// Adds a picked file to a library book as one chapter numbered `number` ("12", "1.2"),
+/// placed after the chapters numbered below it; `title` falls back to the file's own.
+#[tauri::command]
+pub async fn library_add_chapter<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    number: String,
+    title: Option<String>,
+    path: FilePath,
+) -> Result<LibraryBook, BookError> {
+    let number =
+        ChapterNo::parse(&number).ok_or_else(|| AppError::Invalid("chapter-number-bad".into()))?;
+    let db_file = db_path(&app, &user)?;
+    let (file, ctx) = open_picked(&app, path)?;
+    blocking(move || {
+        let (_, source) = open_source(file, &ctx)?;
+        Ok(add_chapter_file(&db_file, novel_id, number, title, source)?)
+    })
+    .await?;
+    listed(&app, &user, novel_id).await
 }
 
 /// Imports a folder of chapter files as one book, a file per chapter, ordered by the

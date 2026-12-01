@@ -1,4 +1,5 @@
 mod book_edit;
+mod chapter_no;
 mod import_chapter;
 mod import_section;
 mod last_read;
@@ -10,6 +11,7 @@ mod stored_book;
 mod stored_chapter;
 
 pub use book_edit::BookEdit;
+pub use chapter_no::ChapterNo;
 pub use import_chapter::ImportChapter;
 pub use import_section::ImportSection;
 pub use last_read::LastRead;

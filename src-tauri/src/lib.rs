@@ -145,6 +145,7 @@ pub fn run() {
             modules::reader::tauri_commands::book_close,
             modules::books::tauri_commands::library_list,
             modules::books::library_commands::library_import,
+            modules::books::library_commands::library_add_chapter,
             modules::books::library_commands::library_import_folder,
             modules::books::library_commands::library_import_android_folder,
             modules::books::library_commands::library_open,

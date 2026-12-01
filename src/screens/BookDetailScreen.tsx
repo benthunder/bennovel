@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useState } from 'react';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { AiTag, ChapterSheet, useSectionName } from '../components/ChapterSheet';
+import { AddChapterDialog } from '../components/AddChapterDialog';
 import { AiPrefsFields } from '../components/AiPrefsFields';
 import { EditBookDialog } from '../components/EditBookDialog';
-import { BookOpenIcon, ChevronLeftIcon, ChevronRightIcon, PencilIcon, PlayIcon, SparklesIcon, XIcon } from '../components/Icons';
+import { BookOpenIcon, ChevronLeftIcon, ChevronRightIcon, PencilIcon, FilePlusIcon, PlayIcon, SparklesIcon, XIcon } from '../components/Icons';
 import { NovelCover } from '../components/NovelCover';
 import { TranslateFields, defaultTranslation, type Translation } from '../components/ReaderTools';
 import { Spinner } from '../components/ui';
@@ -41,6 +42,7 @@ export function BookDetailScreen({ novelId }: { novelId: number }) {
   const marks = marksQ.status === 'ready' ? marksQ.data : undefined;
   const live = useAiLive(user, novelId);
   const [editing, setEditing] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [toc, setToc] = useState(false);
   const [opening, setOpening] = useState(false);
 
@@ -147,7 +149,12 @@ export function BookDetailScreen({ novelId }: { novelId: number }) {
           </div>
 
           <div>
-            <h5 className="section-title" style={{ marginBottom: 8 }}>{t('bookDetail.chapters')}</h5>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+              <h5 className="section-title" style={{ margin: 0 }}>{t('bookDetail.chapters')}</h5>
+              <button className="btn btn-ghost" style={{ height: 32, padding: '0 12px', fontSize: 13, gap: 6 }} onClick={() => setAdding(true)}>
+                <FilePlusIcon size={14} />{t('addChapter.open')}
+              </button>
+            </div>
             <div style={{ display: 'grid', gridTemplateColumns: lay.chCols, gap: '2px 12px' }}>
               {shown.map((s, i) => {
                 const done = last != null && i <= last;
@@ -177,6 +184,10 @@ export function BookDetailScreen({ novelId }: { novelId: number }) {
       </div>
 
       {toc && <ChapterSheet sections={sections} current={last ?? 0} marks={marks} onPick={i => read(i)} onClose={() => setToc(false)} />}
+      {adding && (
+        <AddChapterDialog novelId={novelId} taken={sections.flatMap(s => (s.number != null ? [s.number] : []))}
+          onClose={() => setAdding(false)} onAdded={() => { setAdding(false); setRev(n => n + 1); }} />
+      )}
       {editing && (
         <EditBookDialog book={b} onClose={() => setEditing(false)} onSave={async details => {
           await updateLibraryBook(user, novelId, details);

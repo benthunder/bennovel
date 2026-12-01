@@ -1,4 +1,4 @@
-use crate::modules::books::{ImportChapter, ImportRepo, NewBook};
+use crate::modules::books::{ChapterNo, ImportChapter, ImportRepo, NewBook};
 use crate::shared::AppError;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -67,6 +67,35 @@ impl ImportRepo for FakeImportRepo {
         let book = books.get_mut(&novel_id).expect("book");
         book.batches.push(chapters.to_vec());
         Ok(())
+    }
+
+    async fn book_lang(&self, novel_id: i64) -> Result<Option<String>, AppError> {
+        let books = self.books.lock().unwrap();
+        Ok(books
+            .get(&novel_id)
+            .and_then(|b| b.book.as_ref())
+            .map(|b| b.lang.clone()))
+    }
+
+    async fn chapter_numbers(&self, novel_id: i64) -> Result<Vec<Option<ChapterNo>>, AppError> {
+        Ok(self.chapters(novel_id).iter().map(|c| c.number).collect())
+    }
+
+    async fn insert_chapter(
+        &self,
+        novel_id: i64,
+        _lang: &str,
+        chapter: &ImportChapter,
+    ) -> Result<i64, AppError> {
+        let mut books = self.books.lock().unwrap();
+        let book = books.get_mut(&novel_id).expect("book");
+        let mut all = book.batches.concat();
+        all.insert(chapter.index.min(all.len()), chapter.clone());
+        for (i, c) in all.iter_mut().enumerate() {
+            c.index = i;
+        }
+        book.batches = vec![all];
+        Ok(chapter.index as i64 + 1)
     }
 
     async fn finish(
