@@ -23,7 +23,7 @@ pub fn save_llm(conn: &Connection, config: &LlmConfig) {
 }
 
 /// The library's saved LLM.
-pub fn saved_llm(conn: &Connection) -> Option<LlmConfig> {
+fn saved_llm(conn: &Connection) -> Option<LlmConfig> {
     let path = Path::new(conn.path().unwrap());
     crate::shared::block_on_library(path, |db| async move {
         SeaOrmLlmConfigRepo::new(db).load().await

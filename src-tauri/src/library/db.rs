@@ -719,15 +719,6 @@ pub fn schema_version() -> i64 {
     MIGRATIONS.len() as i64
 }
 
-pub fn set_state(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "insert into sync_state (key, value) values (?1, ?2)
-         on conflict (key) do update set value = excluded.value",
-        [key, value],
-    )?;
-    Ok(())
-}
-
 /// Builds sqlite-vec (`vec_distance_cosine`…) into every connection opened from here
 /// on; it is compiled into the app, so it works on Android too.
 fn load_vec() {

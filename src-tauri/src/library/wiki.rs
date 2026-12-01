@@ -1305,71 +1305,6 @@ pub fn book_lang(conn: &Connection, novel_id: i64) -> rusqlite::Result<String> {
     )
 }
 
-/// Takes what stays on this device out of a copy about to be synced.
-pub fn strip(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "delete from wiki_books; delete from wiki_chapters; delete from wiki_names;
-         delete from ai_book_prefs;
-         delete from chapter_wiki_facts; delete from cast_people;
-         delete from cast_address_raw; delete from cast_address;",
-    )
-}
-
-/// Brings the other device's wiki entries and relations for the books both have: per
-/// uid, the newer one wins (removals included). An entry whose name is already taken
-/// here by another entry is left out.
-pub fn merge_attached(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
-    tx.execute_batch(
-        "
-        insert into main.wiki_entries (uid, novel_id, kind, name, names, aliases, summaries,
-            rank, first_chapter, source, deleted, updated_at, lang_source)
-          select e.uid, m.id, e.kind, e.name, e.names, e.aliases, e.summaries,
-            e.rank, e.first_chapter, e.source, e.deleted, e.updated_at, e.lang_source
-          from r.wiki_entries e join r.novels rn on rn.id = e.novel_id
-          join main.novels m on m.book_key = rn.book_key
-          where not exists (select 1 from main.wiki_entries x
-                            where x.novel_id = m.id and x.name = e.name and x.uid <> e.uid)
-          on conflict (uid) do update set kind = excluded.kind, name = excluded.name,
-            names = excluded.names, aliases = excluded.aliases, summaries = excluded.summaries,
-            rank = excluded.rank, source = excluded.source, deleted = excluded.deleted, updated_at = excluded.updated_at,
-            lang_source = excluded.lang_source
-          where excluded.updated_at > wiki_entries.updated_at;
-
-        insert into main.global_wiki (uid, source, dest, lang_source, lang_dest, type, extra_info,
-            deleted, updated_at)
-          select g.uid, g.source, g.dest, g.lang_source, g.lang_dest, g.type, g.extra_info,
-            g.deleted, g.updated_at from r.global_wiki g
-          where not exists (select 1 from main.global_wiki x where x.source = g.source
-                            and x.lang_source = g.lang_source and x.lang_dest = g.lang_dest
-                            and x.uid <> g.uid)
-          on conflict (uid) do update set source = excluded.source, dest = excluded.dest,
-            lang_source = excluded.lang_source, lang_dest = excluded.lang_dest, type = excluded.type,
-            extra_info = excluded.extra_info, deleted = excluded.deleted,
-            updated_at = excluded.updated_at, embedding = null, model = null
-          where excluded.updated_at > global_wiki.updated_at;
-
-        insert into main.wiki_relations (uid, novel_id, from_uid, to_uid, kind, labels, note,
-            first_chapter, deleted, updated_at)
-          select w.uid, m.id, w.from_uid, w.to_uid, w.kind, w.labels, w.note, w.first_chapter,
-            w.deleted, w.updated_at
-          from r.wiki_relations w join r.novels rn on rn.id = w.novel_id
-          join main.novels m on m.book_key = rn.book_key
-          where exists (select 1 from main.wiki_entries a where a.uid = w.from_uid)
-            and exists (select 1 from main.wiki_entries b where b.uid = w.to_uid)
-            and not exists (select 1 from main.wiki_relations x
-                            where x.from_uid = w.from_uid and x.to_uid = w.to_uid
-                              and x.kind = w.kind and x.uid <> w.uid)
-          on conflict (uid) do update set kind = excluded.kind, labels = excluded.labels,
-            note = excluded.note, deleted = excluded.deleted, updated_at = excluded.updated_at
-          where excluded.updated_at > wiki_relations.updated_at;
-
-        insert or ignore into main.wiki_notes (entry_uid, lang, chapter, summary)
-          select n.entry_uid, n.lang, n.chapter, n.summary from r.wiki_notes n
-          where exists (select 1 from main.wiki_entries e where e.uid = n.entry_uid);
-        ",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2135,59 +2070,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(back.uid, e.uid);
-    }
-
-    #[test]
-    fn syncs_entries_and_removals_between_devices() {
-        let (a, novel) = book("sync-a");
-        let path = std::path::PathBuf::from(a.path().unwrap());
-        let (mut b, _) = book("sync-b");
-        // Same book on both devices.
-        b.execute("update novels set book_key = 'k'", []).unwrap();
-        let e = save(
-            &a,
-            novel,
-            EntryInput {
-                uid: None,
-                kind: "place".into(),
-                name: "炎城".into(),
-                names: BTreeMap::new(),
-                aliases: vec![],
-                summaries: BTreeMap::from([("vi".into(), "Thành.".into())]),
-                rank: None,
-                meta: Default::default(),
-            },
-        )
-        .unwrap();
-        let f = save(
-            &a,
-            novel,
-            EntryInput {
-                uid: None,
-                kind: "character".into(),
-                name: "林动".into(),
-                names: BTreeMap::new(),
-                aliases: vec![],
-                summaries: BTreeMap::new(),
-                rank: None,
-                meta: Default::default(),
-            },
-        )
-        .unwrap();
-        add_relation(&a, novel, &f.uid, &e.uid, "located_in", "vi", "").unwrap();
-        let snap = crate::library::sync::export(&a, &path.with_extension("tmp")).unwrap();
-        crate::library::sync::merge(&mut b, &snap, &path.with_extension("in")).unwrap();
-        assert_eq!(entries(&b, 1).unwrap().len(), 2);
-        assert_eq!(relations(&b, 1).unwrap().len(), 1);
-        // Removed on B, then synced back to A.
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        remove(&b, &e.uid).unwrap();
-        let bpath = std::path::PathBuf::from(b.path().unwrap());
-        let snap = crate::library::sync::export(&b, &bpath.with_extension("tmp")).unwrap();
-        let mut a = a;
-        crate::library::sync::merge(&mut a, &snap, &path.with_extension("in2")).unwrap();
-        assert_eq!(entries(&a, novel).unwrap().len(), 1);
-        assert!(relations(&a, novel).unwrap().is_empty());
     }
 
     #[test]
