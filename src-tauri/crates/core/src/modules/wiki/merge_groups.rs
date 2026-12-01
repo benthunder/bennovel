@@ -3,6 +3,7 @@
 
 use super::merge_records::MergeRecords;
 use super::merge_rules::key;
+use super::noun_rules::common_noun;
 use super::{EntryMerge, MergeAnswer, MergeGroup, MergeReason, MergeSuggestion, WikiEntry};
 use crate::shared::{cosine_distance, embed, fold};
 use std::collections::{BTreeMap, HashMap};
@@ -22,6 +23,15 @@ pub fn build(rec: &MergeRecords, a: &MergeAnswer) -> Option<MergeGroup> {
         return None;
     }
     if entries.iter().any(|e| e.kind != entries[0].kind) {
+        return None;
+    }
+    // A title ("thánh nhân", "hòa thượng") can stand for several people: never renamed
+    // to one of them, nor merged into one.
+    if common_noun(&name)
+        || entries
+            .iter()
+            .any(|e| common_noun(e.shown()) || common_noun(&e.name))
+    {
         return None;
     }
     let users: Vec<&&WikiEntry> = entries.iter().filter(|e| e.source == "user").collect();
@@ -284,15 +294,15 @@ mod tests {
 
     #[test]
     fn the_users_entry_is_kept_and_two_of_theirs_never_merge() {
-        let mut a = wiki_entry("a", "character", "A", "A");
-        let mut b = wiki_entry("b", "character", "B", "B");
+        let mut a = wiki_entry("a", "character", "Ahn", "An");
+        let mut b = wiki_entry("b", "character", "Baek", "Bạch");
         b.source = "user".into();
         let rec = records(vec![a.clone(), b.clone()], &[], "ko");
-        let g = build(&rec, &answer(&["a", "b"], Some("a"), "C", "")).unwrap();
+        let g = build(&rec, &answer(&["a", "b"], Some("a"), "Chân", "")).unwrap();
         assert_eq!(g.into.uid, "b");
         a.source = "user".into();
         let rec = records(vec![a, b], &[], "ko");
-        assert!(build(&rec, &answer(&["a", "b"], None, "C", "")).is_none());
+        assert!(build(&rec, &answer(&["a", "b"], None, "Chân", "")).is_none());
     }
 
     #[test]
@@ -306,6 +316,39 @@ mod tests {
             "ko",
         );
         assert!(build(&rec, &answer(&["a", "b"], None, "Hoa Sơn", "")).is_none());
+    }
+
+    #[test]
+    fn a_title_is_never_renamed_to_a_name_nor_merged() {
+        let rec = records(
+            vec![
+                wiki_entry(
+                    "saint",
+                    "character",
+                    "Tông sư Quan Hồ Thư Viện",
+                    "thánh nhân",
+                ),
+                wiki_entry(
+                    "monk",
+                    "character",
+                    "Vân Nê hòa thượng",
+                    "Vân Nê hòa thượng",
+                ),
+                wiki_entry("van", "character", "Vân Nê", "Vân Nê"),
+                wiki_entry("master", "character", "Shifu", "sư phụ"),
+            ],
+            &[],
+            "zh",
+        );
+        // A title alone is not renamed to one person's name.
+        assert!(build(&rec, &answer(&["saint"], None, "Đồng Thanh Thanh", "")).is_none());
+        // Nor merged with a person.
+        assert!(build(&rec, &answer(&["master", "van"], None, "Vân Nê", "")).is_none());
+        // Nor is a person renamed to a title.
+        assert!(build(&rec, &answer(&["van"], None, "hòa thượng", "")).is_none());
+        // The same name with its title is still one person.
+        let g = build(&rec, &answer(&["monk", "van"], None, "Vân Nê", "")).unwrap();
+        assert_eq!(g.members.len(), 1);
     }
 
     #[test]
