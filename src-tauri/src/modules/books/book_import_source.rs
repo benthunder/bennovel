@@ -3,7 +3,7 @@ use bennovel_core::modules::books::{ImportSection, ImportSource, Picture};
 use bennovel_core::shared::AppError;
 
 /// `ImportSource` over an opened book file.
-pub struct BookImportSource<'a>(pub &'a mut dyn BookSource);
+pub struct BookImportSource<'a>(pub Box<dyn BookSource + 'a>);
 
 fn picture(img: Image) -> Picture {
     Picture {
@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn reads_the_books_sections_and_pages() {
         let mut book = ScannedBook;
-        let mut source = BookImportSource(&mut book);
+        let mut source = BookImportSource(Box::new(&mut book));
         let sections = source.sections();
         assert_eq!(sections[1].pages, Some([3, 4]));
         assert!(source.load(0).unwrap().is_empty());

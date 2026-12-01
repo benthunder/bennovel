@@ -84,6 +84,14 @@ pub fn common_title(names: &[String]) -> String {
     }
 }
 
+/// The title of a book made of `names`: the picked folder's name, else the folder the
+/// names share, else the title the names share.
+pub fn folder_title(folder: Option<String>, names: &[String]) -> String {
+    folder
+        .or_else(|| common_parent(names))
+        .unwrap_or_else(|| common_title(names))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +141,12 @@ mod tests {
             common_title(&names(&["/Chapter 1.txt", "/Chapter 2.txt"])),
             "Chapter 1"
         );
+    }
+
+    #[test]
+    fn a_folders_title_is_its_name_then_the_shared_folder() {
+        let names = vec!["/a/Truyen/1.txt".to_string(), "/a/Truyen/2.txt".to_string()];
+        assert_eq!(folder_title(Some("Picked".into()), &names), "Picked");
+        assert_eq!(folder_title(None, &names), "Truyen");
     }
 }

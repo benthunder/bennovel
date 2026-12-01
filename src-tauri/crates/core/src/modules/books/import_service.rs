@@ -1,4 +1,4 @@
-use super::{ImportChapter, ImportRepo, ImportSource, NewBook};
+use super::{ImportChapter, ImportRepo, ImportSource, NewBook, OriginalFiles, StagedOriginal};
 use crate::shared::{detect_lang, file_stem, image_key, word_count, AppError};
 use std::collections::HashSet;
 
@@ -83,6 +83,34 @@ impl<R: ImportRepo> ImportService<R> {
         Ok(novel_id)
     }
 
+    /// `import`, then `staged` (the copy `source` reads) becomes the book's original;
+    /// a failed import drops it.
+    pub async fn import_keeping(
+        &self,
+        files: &impl OriginalFiles,
+        mut source: Box<dyn ImportSource + '_>,
+        staged: Option<StagedOriginal>,
+        format: Option<String>,
+        file_name: &str,
+        on_progress: &mut (dyn FnMut(usize, usize) + Send),
+    ) -> Result<i64, AppError> {
+        let imported = self
+            .import(source.as_mut(), format, file_name, on_progress)
+            .await;
+        // why: the copy is open through `source`; it moves only once closed (Windows).
+        drop(source);
+        let Some(staged) = staged else {
+            return imported;
+        };
+        match imported {
+            Ok(novel_id) => files.keep(&staged, novel_id).map(|_| novel_id),
+            Err(e) => {
+                files.discard(&staged);
+                Err(e)
+            }
+        }
+    }
+
     /// The chapters, in batches; `first` are those already read.
     async fn copy(
         &self,
@@ -152,7 +180,7 @@ impl<R: ImportRepo> ImportService<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{FakeImportRepo, FakeImportSource};
+    use crate::testing::{FakeImportRepo, FakeImportSource, FakeOriginalFiles};
 
     #[tokio::test]
     async fn imports_chapters_in_batches_and_reports_each() {
@@ -207,5 +235,39 @@ mod tests {
         assert_eq!(chapters[0].pictures.len(), 1);
         assert!(chapters[1].pictures.is_empty());
         assert_eq!((chapters[0].words, chapters[1].title.as_str()), (2, "Hai"));
+    }
+
+    fn staged() -> Option<StagedOriginal> {
+        Some(StagedOriginal {
+            path: "importing-1.pdf".into(),
+            ext: "pdf".into(),
+        })
+    }
+
+    #[tokio::test]
+    async fn keeps_the_staged_copy_as_the_new_books_original() {
+        let service = ImportService::new(FakeImportRepo::default());
+        let files = FakeOriginalFiles::default();
+        let source = Box::new(FakeImportSource::new(&[(None, &["Một."])]));
+        let id = service
+            .import_keeping(&files, source, staged(), None, "a.pdf", &mut |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(files.kept(), vec![("importing-1.pdf".to_string(), id)]);
+        assert!(files.discarded().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_import_drops_the_staged_copy() {
+        let service = ImportService::new(FakeImportRepo::default());
+        let files = FakeOriginalFiles::default();
+        let source =
+            Box::new(FakeImportSource::new(&[(None, &["a"]), (None, &["b"])]).failing_at(1));
+        let got = service
+            .import_keeping(&files, source, staged(), None, "a.pdf", &mut |_, _| {})
+            .await;
+        assert!(got.is_err());
+        assert_eq!(files.discarded(), vec!["importing-1.pdf".to_string()]);
+        assert!(files.kept().is_empty());
     }
 }
