@@ -66,7 +66,7 @@ pub use retranslate_proposal::RetranslateProposal;
 pub use retranslate_target::RetranslateTarget;
 pub use translated_entry::TranslatedEntry;
 pub use translated_relation::TranslatedRelation;
-pub use wiki_entry::{WikiEntry, RAW, WIKI_LANG};
+pub use wiki_entry::{WikiEntry, RAW, SHORT_ID, WIKI_LANG};
 pub use wiki_entry_input::WikiEntryInput;
 pub use wiki_meta::WikiMeta;
 pub use wiki_note::WikiNote;

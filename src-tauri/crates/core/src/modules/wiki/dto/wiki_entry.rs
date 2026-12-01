@@ -8,6 +8,8 @@ pub const RAW: &str = "raw";
 /// are Vietnamese, whatever language a chapter is translated into. The original name
 /// (`name`, `aliases`) stays as the text writes it, for finding it in the raw text.
 pub const WIKI_LANG: &str = "vi";
+/// Characters of a uid shown to the AI as an entry's id (`short_id`).
+pub const SHORT_ID: usize = 8;
 
 /// One thing the wiki knows: a character, place, faction, item, level, skill or term.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -47,6 +49,16 @@ impl WikiEntry {
             .unwrap_or("")
     }
 
+    /// A short id for prompts: the start of its uid, which the AI hands back as `id`.
+    pub fn short_id(&self) -> &str {
+        let end = self
+            .uid
+            .char_indices()
+            .nth(SHORT_ID)
+            .map_or(self.uid.len(), |(i, _)| i);
+        &self.uid[..end]
+    }
+
     /// The name the wiki shows: the Vietnamese one, else the original.
     pub fn shown(&self) -> &str {
         self.names
@@ -80,6 +92,14 @@ mod tests {
             source: "ai".into(),
             updated_at: 0,
         }
+    }
+
+    #[test]
+    fn short_id_is_the_start_of_the_uid() {
+        let mut e = entry(&[]);
+        assert_eq!(e.short_id(), "e");
+        e.uid = "0123456789abcdef".into();
+        assert_eq!(e.short_id(), "01234567");
     }
 
     #[test]

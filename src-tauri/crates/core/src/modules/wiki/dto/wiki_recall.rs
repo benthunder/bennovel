@@ -132,9 +132,9 @@ impl WikiRecall {
         hits.sort_by_key(|(h, _)| std::cmp::Reverse(*h));
         hits.truncate(CONTEXT_ENTRIES);
         let mut s = String::from(if self.vi {
-            "\nDANH SÁCH TÊN RIÊNG trong đoạn này (tên gốc → tên viết trong bản tiếng Việt, loại). Chỗ nào văn bản viết đúng tên gốc thì viết tên tiếng Việt đúng như vậy. Đây không phải danh sách từ cần thay: không đưa tên riêng vào chỗ văn bản không viết tên; biệt danh, danh xưng và cách gọi chung (ông lão, sư phụ, cô gái…) dịch theo nghĩa thường, không đổi thành tên:\n"
+            "\nDANH SÁCH TÊN RIÊNG trong đoạn này (tên gốc → tên viết trong bản tiếng Việt, loại). Chỗ nào văn bản viết đúng tên gốc thì viết tên tiếng Việt đúng như vậy. Đây không phải danh sách từ cần thay: không đưa tên riêng vào chỗ văn bản không viết tên; biệt danh, danh xưng và cách gọi chung (ông lão, sư phụ, cô gái…) dịch theo nghĩa thường, không đổi thành tên. Mã #… cuối dòng là mã của mục, ghi vào trường id khi ghi wiki về đúng mục đó:\n"
         } else {
-            "\nProper nouns in this text (original → as this translation writes it, kind). Where the text writes one of these names exactly, write it this way. This is not a list of words to replace: never put a name where the text has none; nicknames, titles and ways of calling someone (the old man, master, the girl…) are translated with their ordinary meaning, never turned into a name:\n"
+            "\nProper nouns in this text (original → as this translation writes it, kind). Where the text writes one of these names exactly, write it this way. This is not a list of words to replace: never put a name where the text has none; nicknames, titles and ways of calling someone (the old man, master, the girl…) are translated with their ordinary meaning, never turned into a name. The #… code at the end of a line is the entry's id, for the id field when recording facts about that very entry:\n"
         });
         for (_, i) in &hits {
             s.push_str(&i.line);
@@ -285,7 +285,7 @@ fn recalled(e: &WikiEntry, other: Vec<String>, lang: &str, vi: bool) -> Recalled
     Recalled {
         uid: e.uid.clone(),
         terms,
-        line: format!("{}\n", entry_line(e, &shown, vi)),
+        line: format!("{} #{}\n", entry_line(e, &shown, vi), e.short_id()),
         translated: translated.to_string(),
     }
 }
@@ -353,7 +353,7 @@ mod tests {
         let text = "林动 看着 林琅天。";
         let ctx = WikiRecall::find(&entries, &rels, text, "vi").prompt(text);
         // Names only, no descriptions: raw → translated (kind).
-        assert!(ctx.contains("- 林动 → Lâm Động (nhân vật)\n"), "{ctx}");
+        assert!(ctx.contains("- 林动 → Lâm Động (nhân vật) #a\n"), "{ctx}");
         assert!(!ctx.contains("Nhân vật chính"));
         assert!(
             ctx.contains("林琅天 là kẻ thù của Lâm Động (Tranh ngôi gia chủ.)"),
@@ -383,10 +383,10 @@ mod tests {
         assert_eq!(ctx("Elder Baek nodded."), "");
         // Its own name written another way is found by vector, and the line says how the
         // text writes it; a merely near name (another letter) is another one.
-        assert!(ctx("Baek-ho nodded.").contains("- Baek Ho / Baek-ho → Bạch Hổ (nhân vật)\n"));
+        assert!(ctx("Baek-ho nodded.").contains("- Baek Ho / Baek-ho → Bạch Hổ (nhân vật) #a\n"));
         assert_eq!(ctx("Baek Hu nodded."), "");
         let named = ctx("Baek Ho nodded at the old man.");
-        assert!(named.contains("- Baek Ho → Bạch Hổ (nhân vật)\n"));
+        assert!(named.contains("- Baek Ho → Bạch Hổ (nhân vật) #a\n"));
         assert!(!named.contains("Elder Baek"));
         assert!(named.contains("không đưa tên riêng vào chỗ văn bản không viết tên"));
     }
@@ -404,7 +404,7 @@ mod tests {
             all.contains("- Vương thành / Vương Thành → Vương thành"),
             "{all}"
         );
-        assert!(all.contains("- Lâm Động → Lâm Động (nhân vật)\n"));
+        assert!(all.contains("- Lâm Động → Lâm Động (nhân vật) #b\n"));
         assert!(!all.contains("Động thiếu"));
         assert_eq!(r.prompt("Động thiếu ngồi xuống."), "");
         assert_eq!(r.prompt("Không ai cả."), "");

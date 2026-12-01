@@ -45,7 +45,7 @@ pub use dto::{
     MergeReason, MergeRun, MergeSuggestion, NearName, NearRelation, NewRelation, Paragraph,
     Passage, RawName, RetranslateKeep, RetranslateKept, RetranslateProposal, RetranslateTarget,
     TranslatedEntry, TranslatedRelation, WikiEntry, WikiEntryInput, WikiMeta, WikiNote, WikiRecall,
-    WikiRelation, WikiTranslated, RAW, WIKI_LANG,
+    WikiRelation, WikiTranslated, RAW, SHORT_ID, WIKI_LANG,
 };
 pub use found_names::found_names;
 pub use learn_input::CONTEXT_ENTRIES;

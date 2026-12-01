@@ -8,7 +8,7 @@ use super::relate::relate;
 use super::tools::LearnAt;
 use super::{
     names_in_vi, AiAnswer, AiEntry, AiRelation, ChapterFactsRepo, EntryFields, NewRelation,
-    WikiEntry, WikiNote, WikiRepo, WIKI_LANG,
+    WikiEntry, WikiNote, WikiRepo, SHORT_ID, WIKI_LANG,
 };
 use crate::ai_kit::{Agent, AiError, Chat, FlowCtx};
 use crate::shared::{now_ms, AppError};
@@ -129,13 +129,40 @@ impl<R: WikiRepo, F: ChapterFactsRepo> WikiLearnService<R, F> {
         }
         let known = match self.repo.entry_by_name(novel_id, &name).await? {
             Some(found) => Some(found),
-            None => self.same_entry(novel_id, &item).await?,
+            None => match self.entry_by_id(novel_id, &item).await? {
+                Some(e) => Some((e, false)),
+                None => self.same_entry(novel_id, &item).await?,
+            },
         };
         match known {
             Some((_, true)) => Ok(None),
             Some((e, false)) => self.update_known(e, lang, &name, item).await.map(Some),
             None => self.insert_new(novel_id, lang, chapter, name, item).await,
         }
+    }
+
+    /// The live entry whose `#id` the AI gave, when exactly one has it and its kind
+    /// agrees: the AI, not the spelling, says a new name is that entry.
+    async fn entry_by_id(
+        &self,
+        novel_id: i64,
+        item: &AiEntry,
+    ) -> Result<Option<WikiEntry>, AppError> {
+        let id = item.short_id();
+        if id.chars().count() < SHORT_ID {
+            return Ok(None);
+        }
+        let mut found = self
+            .repo
+            .entries(novel_id)
+            .await?
+            .into_iter()
+            .filter(|e| e.uid.starts_with(id));
+        let (Some(e), None) = (found.next(), found.next()) else {
+            return Ok(None);
+        };
+        let kind_agrees = item.kind.trim().is_empty() || kind_of(&item.kind) == e.kind;
+        Ok(kind_agrees.then_some(e))
     }
 
     /// The live entry an item stands for when its own name is new: one with any of its
@@ -385,6 +412,42 @@ pub(super) mod tests {
             s.upsert(1, "vi", None, sect).await.unwrap(),
             Some("Lin".into())
         );
+    }
+
+    #[tokio::test]
+    async fn the_id_the_ai_gives_links_a_new_name_to_that_entry() {
+        use crate::testing::wiki_entry;
+        let s = service(
+            FakeWikiRepo::default()
+                .with(wiki_entry("aaaa1111x", "character", "林东", "Lâm Đông"))
+                .with(wiki_entry("bbbb2222x", "character", "林冬", "Lâm Đông")),
+        );
+        let with_id = |name: &str, kind: &str, id: &str| AiEntry {
+            id: id.into(),
+            ..ai(name, kind, "", &[])
+        };
+        // The AI says "东哥" is #bbbb2222: it joins that one, not the other "Lâm Đông".
+        let got = s
+            .upsert(1, "vi", None, with_id("东哥", "character", "#bbbb2222"))
+            .await;
+        assert_eq!(got.unwrap(), Some("bbbb2222x".into()));
+        let (_, e) = s.repo.entry("bbbb2222x").await.unwrap().unwrap();
+        assert!(e.aliases.contains(&"东哥".to_string()));
+        // A short, unknown or other-kind id is a new entry.
+        for (name, kind, id) in [
+            ("甲", "character", "bbbb"),
+            ("乙", "character", "cccc3333"),
+            ("丙", "place", "aaaa1111"),
+        ] {
+            let uid = s
+                .upsert(1, "vi", None, with_id(name, kind, id))
+                .await
+                .unwrap();
+            assert!(
+                !matches!(uid.as_deref(), Some("aaaa1111x" | "bbbb2222x")),
+                "{name}"
+            );
+        }
     }
 
     #[tokio::test]

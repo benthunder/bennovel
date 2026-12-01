@@ -1,12 +1,13 @@
 //! The wiki's own queue: the translation keeps each chapter's wiki facts and goes on,
 //! while this task reads the kept facts into the wiki (`WikiLearnService::learn_pending`,
-//! no LLM request), then sends `wiki-updated`.
+//! no LLM request), then sends `wiki-updated` and queues the new name clashes for smart
+//! merge's AI step (`MergeQueue::check`).
 
-use super::learn_service;
 use super::wiki_updated_event::WikiUpdatedEvent;
+use super::{learn_service, MergeQueue};
 use crate::shared::open_library;
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::mpsc;
 
 struct Wake {
@@ -50,6 +51,15 @@ async fn learn<R: Runtime>(app: &AppHandle<R>, wake: &Wake) {
     };
     match done {
         Ok(done) => {
+            // why: the chapter's parts may already have put their names in, so every
+            // book learnt is checked, not only those with changes here.
+            if let Some(merge) = app.try_state::<MergeQueue>() {
+                for (novel_id, _) in &done {
+                    merge
+                        .check(wake.db.clone(), wake.user.clone(), *novel_id)
+                        .await;
+                }
+            }
             for (novel_id, changes) in done.into_iter().filter(|d| d.1 > 0) {
                 let user = wake.user.clone();
                 let event = WikiUpdatedEvent {

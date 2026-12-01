@@ -72,6 +72,10 @@ const NOUN_VI: &str = "proper nếu tên là danh từ riêng (tên riêng của
 
 const NOUN_EN: &str = "proper when the name is a proper noun (the own name of one specific person, place, faction, item, level or technique); common for a common noun, pronoun or way of calling someone (road, mountain, sword, this guy, he, master, the old man). Only record proper ones; a common one is dropped.";
 
+const ID_VI: &str = "Mã #… của mục trong danh sách tên riêng nếu đây đúng là mục đó (kể cả khi văn bản gọi bằng tên riêng khác của nó); để trống nếu là tên mới hoặc không chắc. Hai mục cùng tên dịch là hai mục khác nhau: chọn đúng mã theo tên gốc.";
+
+const ID_EN: &str = "The #… code of the entry in the names list when this is that very entry (also when the text calls it by another proper name of its own); empty for a new name or when unsure. Two entries written the same way are two entries: pick the code by the original name.";
+
 const ALIASES_VI: &str = "Tên riêng khác của cùng người hay vật này trong văn bản gốc (tên tự, biệt hiệu, danh hiệu riêng), viết hoa như tên riêng. Không ghi đại từ, danh từ chung hay cách gọi chung (tên này, hắn, nàng, sư phụ, ông lão, đường).";
 
 const ALIASES_EN: &str = "Other proper names the original uses for this same one (courtesy names, nicknames, titles of its own), capitalised as names. Never a pronoun, a common noun or a generic way of calling someone (this guy, he, she, master, the old man, the road).";
@@ -88,6 +92,7 @@ pub fn part_tools(lang: &str) -> Value {
         "type": "object",
         "properties": {
             "name": s(t("Tên đúng như văn bản gốc viết.", "The name exactly as the original writes it.".into())),
+            "id": s(t(ID_VI, ID_EN.into())),
             "noun": { "type": "string", "enum": ["proper", "common"], "description": t(NOUN_VI, NOUN_EN.into()) },
             "kind": { "type": "string", "enum": KINDS },
             "translated": s(t("Tên dùng trong bản tiếng Việt, viết hoa như tên riêng.", format!("The name as the {l} text writes it, capitalised as a name."))),

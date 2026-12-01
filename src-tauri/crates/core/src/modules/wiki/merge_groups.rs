@@ -133,7 +133,12 @@ pub fn entry_block<'a>(rec: &'a MergeRecords, uid: &str, local: &EntryMerge) -> 
 
 /// The whole wiki cut in blocks, as entry uids: what the merge queue stores.
 pub fn wiki_blocks(rec: &MergeRecords, pairs: &[MergeSuggestion]) -> Vec<Vec<String>> {
-    blocks(rec, &units(rec, pairs))
+    uid_blocks(rec, &units(rec, pairs))
+}
+
+/// `units` packed in blocks (`blocks`), as entry uids.
+pub fn uid_blocks(rec: &MergeRecords, units: &[Vec<usize>]) -> Vec<Vec<String>> {
+    blocks(rec, units)
         .into_iter()
         .map(|b| b.into_iter().map(|i| rec.all[i].uid.clone()).collect())
         .collect()

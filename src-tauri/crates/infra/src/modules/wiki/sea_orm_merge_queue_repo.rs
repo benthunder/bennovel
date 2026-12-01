@@ -45,6 +45,36 @@ async fn set_status(
     Ok(done.rows_affected as usize)
 }
 
+/// Inserts `blocks` queued, numbered from `first`.
+async fn insert_queued(
+    db: &impl ConnectionTrait,
+    novel_id: i64,
+    first: i64,
+    blocks: &[Vec<String>],
+    at: i64,
+) -> Result<(), AppError> {
+    if blocks.is_empty() {
+        return Ok(());
+    }
+    let rows = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, uids)| wiki_merge_block::ActiveModel {
+            novel_id: Set(novel_id),
+            idx: Set(first + i as i64),
+            uids: Set(uids_json(uids)),
+            status: Set("queued".into()),
+            groups: Set(None),
+            error: Set(None),
+            created_at: Set(at),
+        });
+    wiki_merge_block::Entity::insert_many(rows)
+        .exec_without_returning(db)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
 fn of_book(novel_id: i64) -> sea_orm::Condition {
     sea_orm::Condition::all().add(C::NovelId.eq(novel_id))
 }
@@ -72,25 +102,39 @@ impl MergeQueueRepo for SeaOrmMergeQueueRepo {
             .exec(&tx)
             .await
             .map_err(db_err)?;
-        let rows = blocks
-            .iter()
-            .enumerate()
-            .map(|(i, uids)| wiki_merge_block::ActiveModel {
-                novel_id: Set(novel_id),
-                idx: Set(i as i64),
-                uids: Set(uids_json(uids)),
-                status: Set("queued".into()),
-                groups: Set(None),
-                error: Set(None),
-                created_at: Set(at),
-            });
-        if !blocks.is_empty() {
-            wiki_merge_block::Entity::insert_many(rows)
-                .exec_without_returning(&tx)
-                .await
-                .map_err(db_err)?;
-        }
+        insert_queued(&tx, novel_id, 0, blocks, at).await?;
         tx.commit().await.map_err(db_err)
+    }
+
+    async fn add(&self, novel_id: i64, blocks: &[Vec<String>], at: i64) -> Result<(), AppError> {
+        let tx = begin_write(&self.db).await?;
+        let last: Option<i64> = wiki_merge_block::Entity::find()
+            .select_only()
+            .column_as(C::Idx.max(), "idx")
+            .filter(C::NovelId.eq(novel_id))
+            .into_tuple::<Option<i64>>()
+            .one(&tx)
+            .await
+            .map_err(db_err)?
+            .flatten();
+        insert_queued(&tx, novel_id, last.map_or(0, |i| i + 1), blocks, at).await?;
+        tx.commit().await.map_err(db_err)
+    }
+
+    async fn blocks(&self, novel_id: i64) -> Result<Vec<Vec<String>>, AppError> {
+        let rows: Vec<String> = wiki_merge_block::Entity::find()
+            .select_only()
+            .column(C::Uids)
+            .filter(C::NovelId.eq(novel_id))
+            .order_by_asc(C::Idx)
+            .into_tuple()
+            .all(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|u| serde_json::from_str(u).unwrap_or_default())
+            .collect())
     }
 
     async fn requeue(&self, novel_id: i64, states: &[&str]) -> Result<usize, AppError> {
@@ -287,6 +331,23 @@ mod tests {
             raw: String::new(),
             why: String::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn added_blocks_follow_the_run_and_every_block_is_listed() {
+        let q = repo().await;
+        q.add(1, &[vec!["a".into(), "b".into()]], 1).await.unwrap();
+        q.replace(2, &[vec!["z".into()]], 1).await.unwrap();
+        q.add(1, &[vec!["c".into()]], 2).await.unwrap();
+        assert_eq!(
+            q.blocks(1).await.unwrap(),
+            vec![vec!["a".to_string(), "b".into()], vec!["c".to_string()]]
+        );
+        let first = q.claim().await.unwrap().unwrap();
+        q.finish(&first, Ok(&[])).await.unwrap();
+        // A done block is still listed, so it is not asked again.
+        assert_eq!(q.blocks(1).await.unwrap().len(), 2);
+        assert_eq!(q.left(1).await.unwrap(), 1);
     }
 
     #[tokio::test]
