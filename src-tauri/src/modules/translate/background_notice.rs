@@ -1,11 +1,11 @@
 //! Android: keeps the AI translation running with the screen off, with its progress on
-//! a notification, the way a video keeps playing. While the queue (queue.rs) or a
+//! a notification, the way a video keeps playing. While the queue (queue_runner.rs) or a
 //! chapter from the reader is being translated, the background-work plugin runs a
 //! foreground service whose notification says which book, which chapter and node, and
 //! how far the request is; once nothing is left, the service stops.
 //!
 //! The queue and the reader's translation call `changed` whenever they move. A thread
-//! of its own reads `Queue::running`, builds the notification and hands it to the
+//! of its own reads `RunBoard::running`, builds the notification and hands it to the
 //! plugin, at most a few times a second (Android drops faster updates anyway). Between
 //! two chapters the worker is idle for a moment, so the service stops only once nothing
 //! ran for a few seconds. On other systems `changed` does nothing.
@@ -13,8 +13,7 @@
 // The notification is built on Android only; tests build it everywhere.
 #![cfg_attr(not(target_os = "android"), allow(dead_code, unused_imports))]
 
-use super::queue::{self, Progress, Queue, Running};
-use bennovel_core::modules::translate::Stage;
+use bennovel_core::modules::translate::{QueueProgress as Progress, RunBoard, Running, Stage};
 use std::path::PathBuf;
 #[cfg(target_os = "android")]
 use std::sync::{mpsc, OnceLock};
@@ -48,10 +47,10 @@ pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
         return;
     }
     std::thread::spawn(move || {
-        let mut cache = Cache::default();
+        let mut cache = NoticeCache::default();
         let mut shown: Option<Notice> = None;
-        let current = |cache: &mut Cache| -> Option<Notice> {
-            let q = app.try_state::<Queue>()?;
+        let current = |cache: &mut NoticeCache| -> Option<Notice> {
+            let q = app.try_state::<RunBoard>()?;
             let running = q.running();
             let first = running.first()?;
             let vi = q.ui_lang(&first.db) == "vi";
@@ -81,7 +80,7 @@ pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                                     eprintln!("background notification: {e}");
                                 }
                                 shown = None;
-                                cache = Cache::default();
+                                cache = NoticeCache::default();
                             } else {
                                 continue;
                             }
@@ -101,13 +100,13 @@ pub fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
 /// The request's progress and the book's title, read from the library file once per
 /// chapter instead of on every part.
 #[derive(Default)]
-struct Cache {
+struct NoticeCache {
     key: Option<(PathBuf, i64, String, String, i64)>,
     title: String,
     progress: Option<Progress>,
 }
 
-impl Cache {
+impl NoticeCache {
     fn notice(&mut self, r: &Running, vi: bool) -> Notice {
         if let Some(title) = &r.manual_title {
             return notice(r, title, None, vi);
@@ -131,7 +130,7 @@ impl Cache {
 fn read(r: &Running) -> Option<(String, Option<Progress>)> {
     let l = &r.live;
     let read = crate::shared::block_on_library(&r.db, |db| async move {
-        let q = crate::modules::translate::queue_service(db);
+        let q = super::queue_service(db);
         let Some(title) = q.book_title(l.novel_id).await? else {
             return Ok(None);
         };
@@ -212,7 +211,7 @@ fn notice(r: &Running, title: &str, progress: Option<&Progress>, vi: bool) -> No
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::queue::Live;
+    use bennovel_core::modules::translate::Live;
 
     fn running(manual: Option<&str>) -> Running {
         Running {
@@ -264,7 +263,7 @@ mod tests {
         let mut r = running(Some("Book"));
         r.live.stage = Stage::Detect;
         (r.live.parts_done, r.live.parts_total) = (0, 0);
-        let n = Cache::default().notice(&r, false);
+        let n = NoticeCache::default().notice(&r, false);
         assert_eq!(n.title, "Translating: Book");
         assert_eq!(n.text, "Chapter 5 · Detect");
         assert_eq!(n.sub_text, "");

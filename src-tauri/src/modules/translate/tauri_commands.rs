@@ -3,13 +3,13 @@
 use super::{
     chapter_service, passage_service, queue_service, settings_service, translation_service,
 };
-use crate::library::queue::{Live, Manual, Queue};
+use super::{StatusEvent, TranslationQueue};
 use crate::shared::{block_on_library, open_library, user_db, user_db_path, user_llm};
 use bennovel_core::ai_kit::{AiError, Chat};
 use bennovel_core::modules::translate::parts::Progress;
 use bennovel_core::modules::translate::{
-    AiDraft, AiParallel, BookProgress, ChapterHooks, ChapterRequest, Mark, Mode, OnStage, Passage,
-    PassageRequest, Prefs, QueueProgress, Stage, Translated, Version,
+    AiDraft, AiParallel, BookProgress, ChapterHooks, ChapterRequest, Live, Manual, Mark, Mode,
+    OnStage, Passage, PassageRequest, Prefs, QueueProgress, RunBoard, Stage, Translated, Version,
 };
 use bennovel_core::shared::AppError;
 use serde::Serialize;
@@ -184,9 +184,9 @@ pub async fn ai_translate_chapter<R: Runtime>(
             return Ok(t);
         }
         let model = llm_for(&db_file)?;
-        let queue = app.state::<Queue>();
+        let board = app.state::<RunBoard>();
         // Listed in the pipeline panel while it runs, and after it if it fails or is stopped.
-        let stop = queue.manual_begin(
+        let stop = board.manual_begin(
             &db_file,
             Manual {
                 live: Live {
@@ -205,14 +205,15 @@ pub async fn ai_translate_chapter<R: Runtime>(
             },
         );
         let _ = flag_tx.send(stop.clone());
-        Queue::manual_changed(&app, &user);
+        StatusEvent::send(&app, &user);
         let progress: Progress = {
             let (app, user, db) = (app.clone(), user.clone(), db_file.clone());
             Arc::new(move |done, total| {
-                app.state::<Queue>().manual_update(&db, novel_id, at, |l| {
-                    (l.parts_done, l.parts_total) = (done, total);
-                });
-                Queue::manual_changed(&app, &user);
+                app.state::<RunBoard>()
+                    .manual_update(&db, novel_id, at, |l| {
+                        (l.parts_done, l.parts_total) = (done, total);
+                    });
+                StatusEvent::send(&app, &user);
                 let _ = app.emit(
                     "ai-chapter-progress",
                     ChapterProgress {
@@ -227,10 +228,11 @@ pub async fn ai_translate_chapter<R: Runtime>(
         let stage: OnStage = {
             let (app, user, db) = (app.clone(), user.clone(), db_file.clone());
             Arc::new(move |stage| {
-                app.state::<Queue>().manual_update(&db, novel_id, at, |l| {
-                    (l.stage, l.parts_done, l.parts_total) = (stage, 0, 0);
-                });
-                Queue::manual_changed(&app, &user);
+                app.state::<RunBoard>()
+                    .manual_update(&db, novel_id, at, |l| {
+                        (l.stage, l.parts_done, l.parts_total) = (stage, 0, 0);
+                    });
+                StatusEvent::send(&app, &user);
             })
         };
         let req = ChapterRequest {
@@ -274,10 +276,10 @@ pub async fn ai_translate_chapter<R: Runtime>(
             Err(AiError::Stopped) => (None, true),
             Err(e) => (Some(e.to_string()), false),
         };
-        app2.state::<Queue>()
+        app2.state::<RunBoard>()
             .manual_end(&path, novel_id, at, flag, error, stopped);
     }
-    Queue::manual_changed(&app2, &user2);
+    StatusEvent::send(&app2, &user2);
     result
 }
 
@@ -333,7 +335,7 @@ pub struct AiStatus {
 #[tauri::command]
 pub async fn ai_status<R: Runtime>(
     app: AppHandle<R>,
-    queue: State<'_, Queue>,
+    board: State<'_, RunBoard>,
     user: String,
 ) -> Result<AiStatus, AiError> {
     let path = user_db_path(&app, &user)?;
@@ -342,8 +344,8 @@ pub async fn ai_status<R: Runtime>(
         .await?;
     Ok(AiStatus {
         books,
-        live: queue.live(&path),
-        chapters: queue.manual(&path),
+        live: board.live(&path),
+        chapters: board.manual(&path),
     })
 }
 
@@ -352,13 +354,13 @@ pub async fn ai_status<R: Runtime>(
 #[tauri::command]
 pub fn ai_chapter_stop<R: Runtime>(
     app: AppHandle<R>,
-    queue: State<'_, Queue>,
+    board: State<'_, RunBoard>,
     user: String,
     novel_id: i64,
     index: i64,
 ) -> Result<bool, AiError> {
-    let found = queue.manual_stop(&user_db_path(&app, &user)?, novel_id, index);
-    Queue::manual_changed(&app, &user);
+    let found = board.manual_stop(&user_db_path(&app, &user)?, novel_id, index);
+    StatusEvent::send(&app, &user);
     Ok(found)
 }
 
@@ -367,13 +369,13 @@ pub fn ai_chapter_stop<R: Runtime>(
 #[tauri::command]
 pub fn ai_chapter_remove<R: Runtime>(
     app: AppHandle<R>,
-    queue: State<'_, Queue>,
+    board: State<'_, RunBoard>,
     user: String,
     novel_id: i64,
     index: i64,
 ) -> Result<bool, AiError> {
-    let found = queue.manual_remove(&user_db_path(&app, &user)?, novel_id, index);
-    Queue::manual_changed(&app, &user);
+    let found = board.manual_remove(&user_db_path(&app, &user)?, novel_id, index);
+    StatusEvent::send(&app, &user);
     Ok(found)
 }
 
@@ -382,7 +384,7 @@ pub fn ai_chapter_remove<R: Runtime>(
 #[tauri::command]
 pub async fn ai_clear<R: Runtime>(
     app: AppHandle<R>,
-    queue: State<'_, Queue>,
+    board: State<'_, RunBoard>,
     user: String,
     novel_id: i64,
 ) -> Result<usize, AiError> {
@@ -390,8 +392,8 @@ pub async fn ai_clear<R: Runtime>(
     let n = queue_service(open_library(&path).await?)
         .clear(novel_id)
         .await?;
-    queue.stop(&path, novel_id);
-    Queue::manual_changed(&app, &user);
+    board.stop(&path, novel_id);
+    StatusEvent::send(&app, &user);
     Ok(n)
 }
 
@@ -408,7 +410,7 @@ pub struct Queued {
 #[allow(clippy::too_many_arguments)]
 pub async fn ai_translate_book<R: Runtime>(
     app: AppHandle<R>,
-    queue: State<'_, Queue>,
+    queue: State<'_, TranslationQueue>,
     user: String,
     novel_id: i64,
     from_index: usize,
@@ -451,10 +453,10 @@ pub async fn ai_progress<R: Runtime>(
 #[tauri::command]
 pub fn ai_live<R: Runtime>(
     app: AppHandle<R>,
-    queue: State<'_, Queue>,
+    board: State<'_, RunBoard>,
     user: String,
 ) -> Result<Option<Live>, AiError> {
-    Ok(queue.live(&user_db_path(&app, &user)?))
+    Ok(board.live(&user_db_path(&app, &user)?))
 }
 
 /// Stops a book's background translation: the chapter being translated stops at the
@@ -462,7 +464,7 @@ pub fn ai_live<R: Runtime>(
 #[tauri::command]
 pub async fn ai_cancel<R: Runtime>(
     app: AppHandle<R>,
-    queue: State<'_, Queue>,
+    board: State<'_, RunBoard>,
     user: String,
     novel_id: i64,
 ) -> Result<usize, AiError> {
@@ -470,7 +472,7 @@ pub async fn ai_cancel<R: Runtime>(
     let n = queue_service(open_library(&path).await?)
         .cancel(novel_id)
         .await?;
-    queue.stop(&path, novel_id);
+    board.stop(&path, novel_id);
     Ok(n)
 }
 
@@ -479,7 +481,7 @@ pub async fn ai_cancel<R: Runtime>(
 #[tauri::command]
 pub async fn ai_pause<R: Runtime>(
     app: AppHandle<R>,
-    queue: State<'_, Queue>,
+    board: State<'_, RunBoard>,
     user: String,
     novel_id: i64,
 ) -> Result<usize, AiError> {
@@ -487,7 +489,7 @@ pub async fn ai_pause<R: Runtime>(
     let n = queue_service(open_library(&path).await?)
         .pause(novel_id)
         .await?;
-    Ok(n + queue.stop(&path, novel_id) as usize)
+    Ok(n + board.stop(&path, novel_id) as usize)
 }
 
 /// Carries on a book's paused translation (paused by the user or by an LLM error) and,
@@ -495,7 +497,7 @@ pub async fn ai_pause<R: Runtime>(
 #[tauri::command]
 pub async fn ai_resume_book<R: Runtime>(
     app: AppHandle<R>,
-    queue: State<'_, Queue>,
+    queue: State<'_, TranslationQueue>,
     user: String,
     novel_id: i64,
     failed: bool,
@@ -518,7 +520,7 @@ pub async fn ai_resume_book<R: Runtime>(
 #[tauri::command]
 pub async fn ai_resume<R: Runtime>(
     app: AppHandle<R>,
-    queue: State<'_, Queue>,
+    queue: State<'_, TranslationQueue>,
     user: String,
     ui_lang: Option<String>,
 ) -> Result<(), AiError> {

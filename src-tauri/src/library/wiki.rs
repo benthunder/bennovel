@@ -1143,7 +1143,7 @@ fn relate_ai(
 /* ---------- Learning from a chapter ---------- */
 
 #[cfg(test)]
-/// The wiki queue's turn (queue.rs): every book whose wiki learns gets the facts kept
+/// The wiki queue's turn (learn_queue.rs): every book whose wiki learns gets the facts kept
 /// for its chapters not read in yet. Returns (book, changes) for each book done; a
 /// book's failure is kept for its wiki screen.
 pub fn learn_pending(conn: &Connection) -> rusqlite::Result<Vec<(i64, usize)>> {

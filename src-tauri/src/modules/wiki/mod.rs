@@ -1,3 +1,4 @@
+mod learn_queue;
 mod learn_service;
 pub mod merge_queue;
 mod merge_queue_service;
@@ -5,7 +6,9 @@ mod merge_service;
 mod recall_service;
 mod sqlite_name_index;
 pub mod tauri_commands;
+mod wiki_updated_event;
 
+pub use learn_queue::LearnQueue;
 pub use learn_service::learn_service;
 pub use merge_queue::MergeQueue;
 pub use merge_queue_service::merge_queue_service;
