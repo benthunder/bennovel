@@ -16,3 +16,8 @@ pub use library_migration::migrate_library;
 pub use migrator::Migrator;
 pub use sea_orm_migration::MigratorTrait;
 pub use sql_step::SqlStep;
+
+/// How many steps this app's schema has (`PRAGMA user_version` of a migrated file).
+pub fn schema_version() -> usize {
+    LEGACY_SQL.len()
+}

@@ -8,7 +8,7 @@ pub fn book(name: &str) -> (Connection, i64) {
         .unwrap()
         .as_nanos();
     let dir = std::env::temp_dir().join(format!("bennovel-ai-{name}-{nanos}"));
-    let conn = crate::library::db::open(&dir.join("lib.sqlite3")).unwrap();
+    let conn = crate::testing::library_conn(&dir.join("lib.sqlite3"));
     conn.execute_batch(
         "insert into authors (id, slug, name) values (1, 'a', 'A');
          insert into novels (id, slug, author_id, original_lang, chapter_count, book_key) values (1, 'b', 1, 'en', 2, 'k');

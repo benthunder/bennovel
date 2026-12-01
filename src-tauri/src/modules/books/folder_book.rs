@@ -189,7 +189,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("folder-{}.sqlite3", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let conn = crate::library::db::open(&path).unwrap();
+        let conn = crate::testing::library_conn(&path);
         let id = crate::testing::import(&conn, format, &mut book, "Truyện");
         let saved = crate::library::get(&conn, id).unwrap().unwrap();
         assert_eq!(
