@@ -3,7 +3,7 @@ use crate::entities::{
     author, chapter, chapter_image, novel, novel_translation, reading_history, rule_list, tombstone,
 };
 use crate::{begin_write, db_err};
-use bennovel_core::modules::books::{BookEdit, BooksRepo, LibraryBook};
+use bennovel_core::modules::books::{BookEdit, BooksRepo, LibraryBook, COVER_KEY};
 use bennovel_core::shared::{unique_slug, AppError};
 use sea_orm::sea_query::{Expr, ExprTrait, Func, OnConflict, Query};
 use sea_orm::ActiveValue::Set;
@@ -12,8 +12,6 @@ use sea_orm::{
     QueryOrder, QuerySelect, RelationTrait, Select,
 };
 
-/// Key of a book's cover in `chapter_images` (not a path any book uses).
-pub(super) const COVER_KEY: &str = ":cover";
 const UNKNOWN_SLUG: &str = "unknown";
 
 /// `BooksRepo` on the library file through SeaORM.

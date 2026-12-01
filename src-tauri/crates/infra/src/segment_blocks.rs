@@ -1,11 +1,11 @@
 use crate::db_err;
 use crate::entities::segment;
 use bennovel_core::modules::translate::ChapterVersion;
-use bennovel_core::shared::block::segment_of;
+use bennovel_core::shared::block::{paragraphs, segment_of, segment_paragraph};
 use bennovel_core::shared::AppError;
 use sea_orm::sea_query::OnConflict;
 use sea_orm::ActiveValue::Set;
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 /// The segments of one version of a chapter.
 fn segments_of(at: &ChapterVersion) -> sea_orm::DeleteMany<segment::Entity> {
@@ -70,6 +70,48 @@ pub async fn write_blocks(
     put_blocks(db, at, 0, blocks).await
 }
 
+/// A chapter's blocks in `lang` and `style`, with their positions.
+pub async fn placed_blocks(
+    db: &impl ConnectionTrait,
+    chapter_id: i64,
+    lang: &str,
+    style: &str,
+) -> Result<Vec<(i64, String)>, AppError> {
+    let rows: Vec<(i64, String, String)> = segment::Entity::find()
+        .select_only()
+        .columns([
+            segment::Column::Position,
+            segment::Column::Type,
+            segment::Column::Content,
+        ])
+        .filter(segment::Column::ChapterId.eq(chapter_id))
+        .filter(segment::Column::Lang.eq(lang))
+        .filter(segment::Column::Style.eq(style))
+        .order_by_asc(segment::Column::Position)
+        .into_tuple()
+        .all(db)
+        .await
+        .map_err(db_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|(position, kind, content)| (position, segment_paragraph(&kind, &content)))
+        .collect())
+}
+
+/// A version's paragraphs, or those of `content` for a row whose text is still kept
+/// there (from before segments).
+pub async fn version_paragraphs(
+    db: &impl ConnectionTrait,
+    at: &ChapterVersion,
+    content: &str,
+) -> Result<Vec<String>, AppError> {
+    let placed = placed_blocks(db, at.chapter_id, &at.lang, &at.style).await?;
+    if placed.is_empty() {
+        return Ok(paragraphs(content));
+    }
+    Ok(placed.into_iter().map(|(_, p)| p).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +140,15 @@ mod tests {
             .map(|r| (r.position, r.content.as_str()))
             .collect();
         assert_eq!(got, vec![(0, r#"["X."]"#), (2, r#"["Z."]"#)]);
+        assert_eq!(
+            version_paragraphs(&db, &at, "").await.unwrap(),
+            ["X.", "Z."]
+        );
+        let other = ChapterVersion {
+            lang: "vi".into(),
+            ..at
+        };
+        let old = version_paragraphs(&db, &other, "A.\n\nB.").await.unwrap();
+        assert_eq!(old, ["A.", "B."]);
     }
 }

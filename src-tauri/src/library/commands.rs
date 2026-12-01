@@ -1,11 +1,12 @@
 use super::folder::{self, FolderBook, Opener};
-use super::{DbBook, LibraryBook};
+use super::LibraryBook;
 use crate::book::commands::{open_picked, pdfium_dirs, Books, Reopen};
 use crate::book::{
     detect, open_source, BookError, BookFormat, BookInfo, BookSource, OpenCtx, SectionMeta,
 };
-use crate::modules::books::import_book;
 use crate::modules::books::tauri_commands::books_service;
+use crate::modules::books::{import_book, library_picture, DbBook};
+use bennovel_core::modules::books::COVER_KEY;
 use bennovel_core::shared::AppError;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -25,11 +26,12 @@ pub fn serve_cover<R: Runtime>(app: &AppHandle<R>, path: &str) -> tauri::http::R
         let rest = path.strip_prefix("cover/").unwrap_or_default();
         let (id, user) = rest.split_once('/').unwrap_or((rest, ""));
         let id: i64 = id.parse().map_err(|_| BookError::NoImage(path.clone()))?;
-        let conn = rusqlite::Connection::open_with_flags(
-            db_path(app, user)?,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        super::cover(&conn, id)
+        let library = db_path(app, user)?;
+        // A user without a library has no cover; the file is not made here.
+        if !library.is_file() {
+            return Err(BookError::NoImage(path.clone()));
+        }
+        library_picture(&library, id, COVER_KEY)
     })();
     let builder = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "*");
     match result {

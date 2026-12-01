@@ -1,7 +1,7 @@
 //! Books the user imported into their on-device library (`db.rs`). Importing reads
 //! the file one section at a time and stores each one as a chapter, so the file is
 //! never held in memory whole; reading then loads chapters from SQLite on demand
-//! through the same windowed reader as a book file (`DbBook`).
+//! through the same windowed reader as a book file (`modules::books::DbBook`).
 
 pub mod background;
 pub mod blocks;
@@ -13,8 +13,7 @@ pub mod segments;
 pub mod sync;
 pub mod wiki;
 
-use crate::book::image::Image;
-use crate::book::{BookError, BookFormat, BookSource, Section, SectionMeta};
+#[cfg(test)]
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
@@ -99,20 +98,6 @@ pub fn save_progress(
         params![novel_id, index as i64 + 1, progress.clamp(0.0, 1.0)],
     )?;
     Ok(())
-}
-
-/// Key of a book's cover in `chapter_images` (not a path any book uses).
-pub const COVER_KEY: &str = ":cover";
-
-/// The cover picture of library book `novel_id`.
-pub fn cover(conn: &Connection, novel_id: i64) -> Result<Image, BookError> {
-    conn.query_row(
-        "select data from chapter_images where novel_id = ?1 and key = ?2",
-        params![novel_id, COVER_KEY],
-        |r| Ok(Image::sniff(r.get::<_, Vec<u8>>(0)?)),
-    )
-    .optional()?
-    .ok_or_else(|| BookError::NoImage(COVER_KEY.into()))
 }
 
 #[cfg(test)]
@@ -209,21 +194,6 @@ pub fn delete(conn: &Connection, novel_id: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// A stored chapter: id, title, number shown, first and last page.
-type DbChapter = (i64, String, Option<f64>, Option<[u32; 2]>);
-
-/// A library book opened for reading. Only chapter titles are read up front; each
-/// chapter's text is queried when the reader's window reaches it.
-pub struct DbBook {
-    conn: Connection,
-    novel_id: i64,
-    title: String,
-    lang: String,
-    chapters: Vec<DbChapter>,
-    /// The kept original of a PDF/DjVu book, for drawing its pages.
-    original: Option<Box<dyn BookSource>>,
-}
-
 /// Folder next to the library file holding kept originals (`{novel_id}.pdf`).
 pub fn originals_dir(db_path: &Path) -> std::path::PathBuf {
     db_path.with_extension("files")
@@ -245,148 +215,12 @@ pub fn original_in(dir: &Path, novel_id: i64) -> Option<std::path::PathBuf> {
         .find(|p| p.is_file())
 }
 
-impl DbBook {
-    /// `original` is the kept PDF/DjVu file opened as a book, when there is one.
-    pub fn open(
-        path: &Path,
-        novel_id: i64,
-        original: Option<Box<dyn BookSource>>,
-    ) -> Result<(BookFormat, Self), BookError> {
-        let conn = db::open(path)?;
-        let (title, lang, format): (String, String, Option<String>) = conn
-            .query_row(
-                "select t.title, n.original_lang, n.source_format from novels n
-                 join novel_translations t on t.novel_id = n.id and t.lang = n.original_lang
-                 where n.id = ?1",
-                [novel_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?
-            .ok_or_else(|| BookError::Parse(format!("book {novel_id} is not in the library")))?;
-        let format = format
-            .and_then(|f| serde_json::from_value(serde_json::Value::String(f)).ok())
-            .unwrap_or(BookFormat::Txt);
-        let chapters = {
-            let mut stmt = conn.prepare(
-                "select c.id, coalesce(t.title, ''), c.display_number, c.page_from, c.page_to from chapters c
-                 left join chapter_translations t on t.chapter_id = c.id and t.lang = ?2 and t.source = 'original'
-                 where c.novel_id = ?1 order by c.number",
-            )?;
-            let rows = stmt.query_map(params![novel_id, lang], |r| {
-                let pages = match (r.get(3)?, r.get(4)?) {
-                    (Some(a), Some(b)) => Some([a, b]),
-                    _ => None,
-                };
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, pages))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        let mut chapters = chapters;
-        // Books imported before page ranges were stored take them from the original
-        // once, so a backup carries them.
-        // Those books were cut by page count, so an original now cut by its
-        // bookmarks (named sections) does not match their chapters.
-        if let Some(pages) = original
-            .as_ref()
-            .map(|o| o.sections())
-            .filter(|s| s.len() == chapters.len() && s.iter().all(|s| s.label.is_none()))
-        {
-            if chapters.iter().any(|c| c.3.is_none()) {
-                let mut set =
-                    conn.prepare("update chapters set page_from = ?2, page_to = ?3 where id = ?1")?;
-                for (c, s) in chapters.iter_mut().zip(&pages) {
-                    if let (None, Some(p)) = (c.3, s.pages) {
-                        set.execute(params![c.0, p[0], p[1]])?;
-                        c.3 = Some(p);
-                    }
-                }
-            }
-        }
-        Ok((
-            format,
-            Self {
-                conn,
-                novel_id,
-                title,
-                lang,
-                chapters,
-                original,
-            },
-        ))
-    }
-}
-
-impl BookSource for DbBook {
-    fn title(&self) -> Option<String> {
-        Some(self.title.clone())
-    }
-
-    fn sections(&self) -> Vec<SectionMeta> {
-        self.chapters
-            .iter()
-            .map(|(_, title, number, pages)| SectionMeta {
-                label: (!title.is_empty()).then(|| title.clone()),
-                pages: *pages,
-                number: *number,
-            })
-            .collect()
-    }
-
-    fn image(&mut self, key: &str) -> Result<Image, BookError> {
-        self.conn
-            .query_row(
-                "select mime, data from chapter_images where novel_id = ?1 and key = ?2",
-                params![self.novel_id, key],
-                |r| Ok(Image::sniff(r.get::<_, Vec<u8>>(1)?)),
-            )
-            .optional()?
-            .ok_or_else(|| BookError::NoImage(key.to_string()))
-    }
-
-    fn page_images(&self) -> bool {
-        self.original.as_ref().is_some_and(|o| o.page_images())
-    }
-
-    fn render_page(&mut self, page: u32, width: u32) -> Result<Image, BookError> {
-        match &mut self.original {
-            Some(o) => o.render_page(page, width),
-            None => Err(BookError::NoImage(format!("page {page}"))),
-        }
-    }
-
-    fn load(&mut self, index: usize) -> Result<Section, BookError> {
-        let (chapter_id, _, _, _) = self
-            .chapters
-            .get(index)
-            .ok_or(BookError::NoSection(index))?;
-        // Prefer the original text; otherwise any text in the book language.
-        let row: Option<(String, Option<String>)> = self
-            .conn
-            .query_row(
-                "select content, style from chapter_translations where chapter_id = ?1 and lang = ?2
-                   and (source <> 'ai' or state = 'published')
-                 order by source = 'original' desc, updated_at desc limit 1",
-                params![chapter_id, self.lang],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let (content, style) = row.unwrap_or_default();
-        Ok(Section {
-            index,
-            paragraphs: segments::paragraphs_or(
-                &self.conn,
-                *chapter_id,
-                &self.lang,
-                style.as_deref(),
-                &content,
-            )?,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::book::image::Image;
+    use crate::book::{BookError, BookFormat, BookSource, Section, SectionMeta};
+    use crate::modules::books::DbBook;
 
     /// Chapters the import writes at a time.
     const BATCH: usize = 20;
@@ -685,7 +519,12 @@ mod tests {
         assert_eq!(got.author.as_deref(), Some("Nguyễn Du"));
         assert_eq!(got.description, "Truyện thơ.");
         assert!(got.has_cover);
-        assert_eq!(cover(&conn, a).unwrap().bytes, b"\x89PNG bia");
+        let cover = crate::modules::books::library_picture(
+            &path,
+            a,
+            bennovel_core::modules::books::COVER_KEY,
+        );
+        assert_eq!(cover.unwrap().bytes, b"\x89PNG bia");
         // The cover is not a picture of the text.
         let (_, mut db_book) = DbBook::open(&path, a, None).unwrap();
         assert_eq!(

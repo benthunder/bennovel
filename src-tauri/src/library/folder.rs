@@ -442,7 +442,7 @@ mod tests {
             ),
             ("Truyện", 2, "vi")
         );
-        let (_, mut db_book) = super::super::DbBook::open(&path, id, None).unwrap();
+        let (_, mut db_book) = crate::modules::books::DbBook::open(&path, id, None).unwrap();
         let sections = db_book.sections();
         assert_eq!(
             sections.iter().map(|s| s.number).collect::<Vec<_>>(),
