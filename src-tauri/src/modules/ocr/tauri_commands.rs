@@ -2,7 +2,7 @@
 
 use super::FsScannedBooks;
 use crate::book::BookError;
-use crate::library::commands::open_original;
+use crate::modules::books::library_commands::open_original;
 use crate::shared::{run_ai, user_db, user_db_path};
 use bennovel_core::modules::ocr::{OcrService, OcrTask, OCR_WIDTH};
 use bennovel_core::shared::AppError;

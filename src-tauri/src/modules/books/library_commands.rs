@@ -1,12 +1,14 @@
-use super::folder::{self, FolderBook, Opener};
-use super::LibraryBook;
+//! Inbound adapter: Tauri commands that import library books and open them in the reader.
+
+use super::tauri_commands::books_service;
+use super::{import_book, library_picture, DbBook};
+use super::{original_file, originals_dir};
+use super::{walk_book_files, FolderBook, Opener};
 use crate::book::commands::{open_picked, pdfium_dirs, Books, Reopen};
 use crate::book::{
     detect, open_source, BookError, BookFormat, BookInfo, BookSource, OpenCtx, SectionMeta,
 };
-use crate::modules::books::tauri_commands::books_service;
-use crate::modules::books::{import_book, library_picture, DbBook};
-use bennovel_core::modules::books::COVER_KEY;
+use bennovel_core::modules::books::{common_parent, common_title, LibraryBook, COVER_KEY};
 use bennovel_core::shared::AppError;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -110,10 +112,7 @@ pub async fn library_import<R: Runtime>(
         match (result, kept) {
             (Ok(id), kept) => {
                 if let Some((tmp, ext)) = kept {
-                    std::fs::rename(
-                        &tmp,
-                        super::originals_dir(&db_file).join(format!("{id}.{ext}")),
-                    )?;
+                    std::fs::rename(&tmp, originals_dir(&db_file).join(format!("{id}.{ext}")))?;
                 }
                 Ok(id)
             }
@@ -130,7 +129,7 @@ pub async fn library_import<R: Runtime>(
 }
 
 /// Imports a folder of chapter files as one book, a file per chapter, ordered by the
-/// chapter numbers in their names (`folder.rs`). `paths` is either the picked folder
+/// chapter numbers in their names (`FolderBook`). `paths` is either the picked folder
 /// (desktop; its subfolders are read too) or the picked files (Android, which has
 /// no folder picker).
 #[tauri::command]
@@ -176,7 +175,7 @@ pub async fn library_import_android_folder<R: Runtime>(
             }
             let title = if root.name.is_empty() {
                 let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
-                folder::common_title(&names)
+                common_title(&names)
             } else {
                 root.name.clone()
             };
@@ -214,7 +213,7 @@ fn walk_tree<R: Runtime>(
         let name = format!("{path}/{}", entry.name);
         if entry.dir {
             walk_tree(picker, tree, &entry.id, &name, out)?;
-        } else if folder::is_book_file(&entry.name) {
+        } else if bennovel_core::modules::books::is_book_file(&entry.name) {
             // Parsing a path never fails (its error type is `Infallible`).
             let Ok(uri) = entry.uri.parse::<FilePath>();
             out.push((name, uri));
@@ -260,7 +259,7 @@ fn folder_files(paths: Vec<FilePath>) -> Result<(String, Vec<FilePath>), BookErr
             FilePath::Path(dir) if dir.is_dir() => {
                 title = dir.file_name().map(|n| n.to_string_lossy().into_owned());
                 let mut found = Vec::new();
-                folder::walk(dir, &mut found)?;
+                walk_book_files(dir, &mut found)?;
                 files.extend(found.into_iter().map(FilePath::Path));
             }
             _ => files.push(path),
@@ -271,8 +270,8 @@ fn folder_files(paths: Vec<FilePath>) -> Result<(String, Vec<FilePath>), BookErr
     }
     let names: Vec<String> = files.iter().map(|f| f.to_string()).collect();
     let title = title
-        .or_else(|| folder::common_parent(&names))
-        .unwrap_or_else(|| folder::common_title(&names));
+        .or_else(|| common_parent(&names))
+        .unwrap_or_else(|| common_title(&names));
     Ok((title, files))
 }
 
@@ -294,7 +293,7 @@ fn keep_original(
         BookFormat::Djvu => "djvu",
         _ => return Ok((file, ctx, None)),
     };
-    let dir = super::originals_dir(db_file);
+    let dir = originals_dir(db_file);
     std::fs::create_dir_all(&dir)?;
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -312,7 +311,7 @@ pub(crate) fn open_original<R: Runtime>(
     db_file: &std::path::Path,
     novel_id: i64,
 ) -> Option<Box<dyn BookSource>> {
-    let file = super::original_file(db_file, novel_id)?;
+    let file = original_file(db_file, novel_id)?;
     let ctx = OpenCtx {
         name: file.display().to_string(),
         path: Some(file.clone()),
@@ -401,15 +400,4 @@ pub async fn library_detail<R: Runtime>(
     .await?;
     let book = listed(&app, &user, novel_id).await?;
     Ok(LibraryDetail { book, sections })
-}
-
-impl From<super::sync::SyncError> for BookError {
-    fn from(e: super::sync::SyncError) -> Self {
-        match e {
-            super::sync::SyncError::Db(e) => BookError::Db(e),
-            super::sync::SyncError::Io(e) => BookError::Io(e),
-            // The app looks for this word to ask for an update.
-            super::sync::SyncError::Outdated => BookError::Parse("sync-outdated".into()),
-        }
-    }
 }

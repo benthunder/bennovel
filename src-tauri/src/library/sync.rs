@@ -130,7 +130,7 @@ fn pack_originals(copy: &Connection, dir: &Path) -> Result<(), SyncError> {
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for id in ids {
-        let Some(path) = super::original_in(dir, id) else {
+        let Some(path) = crate::modules::books::original_in(dir, id) else {
             continue;
         };
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("pdf");
@@ -164,7 +164,7 @@ fn unpack_originals(copy: &Connection, dir: &Path) -> Result<(), SyncError> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (id, ext) in files {
-        if !super::ORIGINAL_EXTS.contains(&ext.as_str()) {
+        if !crate::modules::books::ORIGINAL_EXTS.contains(&ext.as_str()) {
             continue;
         }
         let mut blob = copy.blob_open("main", "book_files", "data", id, true)?;

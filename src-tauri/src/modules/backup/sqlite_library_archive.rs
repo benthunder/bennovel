@@ -1,5 +1,6 @@
+use crate::library::db;
 use crate::library::sync::{self, SyncError};
-use crate::library::{db, originals_dir};
+use crate::modules::books::originals_dir;
 use bennovel_core::modules::backup::LibraryArchive;
 use bennovel_core::shared::AppError;
 use std::io::{Read, Write};

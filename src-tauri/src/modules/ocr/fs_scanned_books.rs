@@ -1,6 +1,6 @@
 use super::BookScanSource;
 use crate::book::BookSource;
-use crate::library::originals_dir;
+use crate::modules::books::originals_dir;
 use bennovel_core::modules::ocr::{ScanSource, ScannedBooks};
 use std::path::PathBuf;
 
@@ -37,7 +37,7 @@ impl ScannedBooks for FsScannedBooks {
     }
 
     fn open(&self, novel_id: i64) -> Option<Box<dyn ScanSource>> {
-        crate::library::original_file(&self.db_path, novel_id)?;
+        crate::modules::books::original_file(&self.db_path, novel_id)?;
         let source = (self.open)(novel_id)?;
         Some(Box::new(BookScanSource(source)))
     }
