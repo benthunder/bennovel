@@ -37,6 +37,7 @@ mod translate_batches;
 mod translate_section;
 mod translate_service;
 mod vi_names;
+mod wiki_upgrade_service;
 
 pub use dto::{
     AiAnswer, AiEntry, AiRelation, AllowedMerge, BookWiki, EntryFields, EntryMerge, KeptFacts,
@@ -54,6 +55,7 @@ pub use merge_records::MergeRecords;
 pub use merge_service::WikiMergeService;
 pub use ports::{
     ChapterFactsRepo, MergeQueueRepo, NameIndex, PassageRepo, TranslationRewriter, WikiRepo,
+    WikiUpgradeRepo,
 };
 pub use recall_service::WikiRecallService;
 pub use rename_words::RenameWords;
@@ -63,3 +65,4 @@ pub use skip_key::skip_key;
 pub use translate_section::TranslateSection;
 pub use translate_service::WikiTranslateService;
 pub use vi_names::names_in_vi;
+pub use wiki_upgrade_service::WikiUpgradeService;

@@ -4,6 +4,7 @@ mod sea_orm_merge_queue_repo;
 mod sea_orm_passage_repo;
 mod sea_orm_translation_rewriter;
 mod sea_orm_wiki_repo;
+mod sea_orm_wiki_upgrade_repo;
 mod wiki_entry_row;
 mod wiki_relation_row;
 
