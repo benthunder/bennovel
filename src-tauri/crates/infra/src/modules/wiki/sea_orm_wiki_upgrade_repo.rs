@@ -155,7 +155,7 @@ impl WikiUpgradeRepo for SeaOrmWikiRepo {
 mod tests {
     use super::*;
     use crate::testing::{seed_book, seed_wiki_entry, seed_wiki_relation, test_db};
-    use bennovel_core::modules::wiki::WikiRepo;
+    use bennovel_core::modules::wiki::{WikiEntryStore, WikiReader};
 
     async fn seeded() -> SeaOrmWikiRepo {
         let db = test_db().await;

@@ -1,6 +1,6 @@
 use crate::modules::wiki::{
-    EntryFields, NewRelation, WikiEntry, WikiMeta, WikiNote, WikiRelation, WikiRepo,
-    WikiUpgradeRepo,
+    EntryFields, NewRelation, WikiBookSettings, WikiEntry, WikiEntryStore, WikiMergeStore,
+    WikiMeta, WikiNote, WikiReader, WikiRelation, WikiRelationStore, WikiUpgradeRepo,
 };
 use crate::shared::AppError;
 use std::collections::{BTreeMap, HashSet};
@@ -126,7 +126,7 @@ fn fill(e: &mut WikiEntry, f: &EntryFields, at: i64) {
     e.updated_at = at;
 }
 
-impl WikiRepo for FakeWikiRepo {
+impl WikiReader for FakeWikiRepo {
     async fn entries(&self, _novel_id: i64) -> Result<Vec<WikiEntry>, AppError> {
         let entries = self.entries.lock().unwrap();
         Ok(entries
@@ -156,52 +156,12 @@ impl WikiRepo for FakeWikiRepo {
         Ok(self.notes.lock().unwrap().clone())
     }
 
-    async fn remove_entries(&self, uids: &[String], _at: i64) -> Result<usize, AppError> {
-        let mut n = 0;
-        for (e, removed) in self.entries.lock().unwrap().iter_mut() {
-            if !*removed && uids.contains(&e.uid) {
-                *removed = true;
-                n += 1;
-            }
-        }
-        Ok(n)
-    }
-
-    async fn remove_relation(&self, uid: &str, _at: i64) -> Result<(), AppError> {
-        for (r, removed) in self.relations.lock().unwrap().iter_mut() {
-            if r.uid == uid {
-                *removed = true;
-            }
-        }
-        Ok(())
-    }
-
     async fn entry(&self, uid: &str) -> Result<Option<(i64, WikiEntry)>, AppError> {
         let entries = self.entries.lock().unwrap();
         Ok(entries
             .iter()
             .find(|(e, _)| e.uid == uid)
             .map(|(e, _)| (1, e.clone())))
-    }
-
-    async fn set_aliases(
-        &self,
-        uid: &str,
-        aliases: &[String],
-        blocked: &[String],
-        at: i64,
-    ) -> Result<(), AppError> {
-        self.edit_entry(uid, |e| {
-            e.aliases = aliases.to_vec();
-            e.blocked = blocked.to_vec();
-            e.updated_at = at;
-        });
-        Ok(())
-    }
-
-    async fn set_blocked(&self, uid: &str, blocked: &[String]) -> Result<(), AppError> {
-        self.edit_entry(uid, |e| e.blocked = blocked.to_vec());
-        Ok(())
     }
 
     async fn relation_kind_named(
@@ -235,41 +195,89 @@ impl WikiRepo for FakeWikiRepo {
             .map(|(r, removed)| (r.uid.clone(), *removed)))
     }
 
-    async fn revive_relation(&self, uid: &str, note: &str, _at: i64) -> Result<(), AppError> {
-        for (r, removed) in self.relations.lock().unwrap().iter_mut() {
-            if r.uid == uid {
-                *removed = false;
-                if !note.is_empty() {
-                    r.note = note.into();
-                }
-            }
-        }
-        Ok(())
-    }
-
-    async fn insert_relation(&self, n: &NewRelation, _at: i64) -> Result<String, AppError> {
-        let mut relations = self.relations.lock().unwrap();
-        let uid = format!("r{}", relations.len() + 1);
-        let relation = WikiRelation {
-            uid: uid.clone(),
-            from_uid: n.from_uid.clone(),
-            to_uid: n.to_uid.clone(),
-            kind: n.kind.clone(),
-            labels: n.labels.clone(),
-            note: n.note.clone(),
-            first_chapter: n.first_chapter,
-            first_chapter_shown: None,
-        };
-        relations.push((relation, false));
-        Ok(uid)
-    }
-
     async fn entry_named(&self, _novel_id: i64, name: &str) -> Result<Option<String>, AppError> {
         let entries = self.entries.lock().unwrap();
         Ok(entries
             .iter()
             .find(|(e, _)| e.name == name)
             .map(|(e, _)| e.uid.clone()))
+    }
+
+    async fn name_holder(
+        &self,
+        _novel_id: i64,
+        name: &str,
+        uid: &str,
+    ) -> Result<Option<(String, bool)>, AppError> {
+        let entries = self.entries.lock().unwrap();
+        Ok(entries
+            .iter()
+            .find(|(e, _)| e.name == name && e.uid != uid)
+            .map(|(e, removed)| (e.uid.clone(), *removed)))
+    }
+
+    async fn book_lang(&self, _novel_id: i64) -> Result<String, AppError> {
+        Ok(self.lang.clone().unwrap_or_else(|| "vi".into()))
+    }
+
+    async fn names_lang(&self, novel_id: i64) -> Result<String, AppError> {
+        self.book_lang(novel_id).await
+    }
+
+    async fn entry_by_name(
+        &self,
+        _novel_id: i64,
+        name: &str,
+    ) -> Result<Option<(WikiEntry, bool)>, AppError> {
+        let name = name.trim();
+        let entries = self.entries.lock().unwrap();
+        let mut found: Vec<&(WikiEntry, bool)> = entries
+            .iter()
+            .filter(|(e, _)| e.name == name || e.aliases.iter().any(|a| a == name))
+            .collect();
+        found.sort_by_key(|(e, removed)| (*removed, e.name != name));
+        Ok(found.first().map(|(e, removed)| (e.clone(), *removed)))
+    }
+
+    async fn is_chapter_title(&self, _novel_id: i64, name: &str) -> Result<bool, AppError> {
+        Ok(self.titles.iter().any(|t| t == name.trim()))
+    }
+
+    async fn skips(&self, _novel_id: i64) -> Result<HashSet<String>, AppError> {
+        Ok(self.skips.lock().unwrap().iter().cloned().collect())
+    }
+}
+
+impl WikiEntryStore for FakeWikiRepo {
+    async fn remove_entries(&self, uids: &[String], _at: i64) -> Result<usize, AppError> {
+        let mut n = 0;
+        for (e, removed) in self.entries.lock().unwrap().iter_mut() {
+            if !*removed && uids.contains(&e.uid) {
+                *removed = true;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    async fn set_aliases(
+        &self,
+        uid: &str,
+        aliases: &[String],
+        blocked: &[String],
+        at: i64,
+    ) -> Result<(), AppError> {
+        self.edit_entry(uid, |e| {
+            e.aliases = aliases.to_vec();
+            e.blocked = blocked.to_vec();
+            e.updated_at = at;
+        });
+        Ok(())
+    }
+
+    async fn set_blocked(&self, uid: &str, blocked: &[String]) -> Result<(), AppError> {
+        self.edit_entry(uid, |e| e.blocked = blocked.to_vec());
+        Ok(())
     }
 
     async fn update_entry(&self, uid: &str, f: &EntryFields, at: i64) -> Result<(), AppError> {
@@ -310,19 +318,6 @@ impl WikiRepo for FakeWikiRepo {
         Ok(uid)
     }
 
-    async fn name_holder(
-        &self,
-        _novel_id: i64,
-        name: &str,
-        uid: &str,
-    ) -> Result<Option<(String, bool)>, AppError> {
-        let entries = self.entries.lock().unwrap();
-        Ok(entries
-            .iter()
-            .find(|(e, _)| e.name == name && e.uid != uid)
-            .map(|(e, removed)| (e.uid.clone(), *removed)))
-    }
-
     async fn free_name(&self, uid: &str, at: i64) -> Result<(), AppError> {
         let mut entries = self.entries.lock().unwrap();
         if let Some((e, true)) = entries.iter_mut().find(|(e, _)| e.uid == uid) {
@@ -330,14 +325,6 @@ impl WikiRepo for FakeWikiRepo {
             e.updated_at = at;
         }
         Ok(())
-    }
-
-    async fn book_lang(&self, _novel_id: i64) -> Result<String, AppError> {
-        Ok(self.lang.clone().unwrap_or_else(|| "vi".into()))
-    }
-
-    async fn names_lang(&self, novel_id: i64) -> Result<String, AppError> {
-        self.book_lang(novel_id).await
     }
 
     async fn set_level(
@@ -356,21 +343,6 @@ impl WikiRepo for FakeWikiRepo {
         Ok(())
     }
 
-    async fn entry_by_name(
-        &self,
-        _novel_id: i64,
-        name: &str,
-    ) -> Result<Option<(WikiEntry, bool)>, AppError> {
-        let name = name.trim();
-        let entries = self.entries.lock().unwrap();
-        let mut found: Vec<&(WikiEntry, bool)> = entries
-            .iter()
-            .filter(|(e, _)| e.name == name || e.aliases.iter().any(|a| a == name))
-            .collect();
-        found.sort_by_key(|(e, removed)| (*removed, e.name != name));
-        Ok(found.first().map(|(e, removed)| (e.clone(), *removed)))
-    }
-
     async fn put_note(&self, note: &WikiNote) -> Result<(), AppError> {
         let mut notes = self.notes.lock().unwrap();
         notes.retain(|n| {
@@ -381,10 +353,81 @@ impl WikiRepo for FakeWikiRepo {
         Ok(())
     }
 
-    async fn is_chapter_title(&self, _novel_id: i64, name: &str) -> Result<bool, AppError> {
-        Ok(self.titles.iter().any(|t| t == name.trim()))
+    async fn set_first_chapter(&self, uid: &str, first: Option<i64>) -> Result<(), AppError> {
+        self.edit_entry(uid, |e| e.first_chapter = first);
+        Ok(())
     }
 
+    async fn set_entry_words(
+        &self,
+        uid: &str,
+        names: &BTreeMap<String, String>,
+        summaries: &BTreeMap<String, String>,
+        at: Option<i64>,
+    ) -> Result<(), AppError> {
+        self.edit_entry(uid, |e| {
+            e.names = names.clone();
+            e.summaries = summaries.clone();
+            e.updated_at = at.unwrap_or(e.updated_at);
+        });
+        Ok(())
+    }
+}
+
+impl WikiRelationStore for FakeWikiRepo {
+    async fn remove_relation(&self, uid: &str, _at: i64) -> Result<(), AppError> {
+        for (r, removed) in self.relations.lock().unwrap().iter_mut() {
+            if r.uid == uid {
+                *removed = true;
+            }
+        }
+        Ok(())
+    }
+
+    async fn revive_relation(&self, uid: &str, note: &str, _at: i64) -> Result<(), AppError> {
+        for (r, removed) in self.relations.lock().unwrap().iter_mut() {
+            if r.uid == uid {
+                *removed = false;
+                if !note.is_empty() {
+                    r.note = note.into();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn insert_relation(&self, n: &NewRelation, _at: i64) -> Result<String, AppError> {
+        let mut relations = self.relations.lock().unwrap();
+        let uid = format!("r{}", relations.len() + 1);
+        let relation = WikiRelation {
+            uid: uid.clone(),
+            from_uid: n.from_uid.clone(),
+            to_uid: n.to_uid.clone(),
+            kind: n.kind.clone(),
+            labels: n.labels.clone(),
+            note: n.note.clone(),
+            first_chapter: n.first_chapter,
+            first_chapter_shown: None,
+        };
+        relations.push((relation, false));
+        Ok(uid)
+    }
+
+    async fn set_relation_labels(
+        &self,
+        uid: &str,
+        labels: &BTreeMap<String, String>,
+        _at: Option<i64>,
+    ) -> Result<(), AppError> {
+        let mut rels = self.relations.lock().unwrap();
+        if let Some((r, _)) = rels.iter_mut().find(|(r, _)| r.uid == uid) {
+            r.labels = labels.clone();
+        }
+        Ok(())
+    }
+}
+
+impl WikiMergeStore for FakeWikiRepo {
     async fn move_relations(&self, from: &str, into: &str, _at: i64) -> Result<(), AppError> {
         let mut relations = self.relations.lock().unwrap();
         let has = |rs: &[(WikiRelation, bool)], f: &str, t: &str, k: &str| {
@@ -426,25 +469,6 @@ impl WikiRepo for FakeWikiRepo {
         Ok(())
     }
 
-    async fn set_first_chapter(&self, uid: &str, first: Option<i64>) -> Result<(), AppError> {
-        self.edit_entry(uid, |e| e.first_chapter = first);
-        Ok(())
-    }
-
-    async fn set_auto(&self, _novel_id: i64, auto: bool) -> Result<(), AppError> {
-        *self.off.lock().unwrap() = !auto;
-        Ok(())
-    }
-
-    async fn set_error(&self, _novel_id: i64, error: Option<&str>) -> Result<(), AppError> {
-        *self.error.lock().unwrap() = error.map(str::to_string);
-        Ok(())
-    }
-
-    async fn skips(&self, _novel_id: i64) -> Result<HashSet<String>, AppError> {
-        Ok(self.skips.lock().unwrap().iter().cloned().collect())
-    }
-
     async fn add_skip(&self, _novel_id: i64, key: &str, _at: i64) -> Result<(), AppError> {
         let mut skips = self.skips.lock().unwrap();
         if !skips.iter().any(|k| k == key) {
@@ -452,32 +476,16 @@ impl WikiRepo for FakeWikiRepo {
         }
         Ok(())
     }
+}
 
-    async fn set_entry_words(
-        &self,
-        uid: &str,
-        names: &BTreeMap<String, String>,
-        summaries: &BTreeMap<String, String>,
-        at: Option<i64>,
-    ) -> Result<(), AppError> {
-        self.edit_entry(uid, |e| {
-            e.names = names.clone();
-            e.summaries = summaries.clone();
-            e.updated_at = at.unwrap_or(e.updated_at);
-        });
+impl WikiBookSettings for FakeWikiRepo {
+    async fn set_auto(&self, _novel_id: i64, auto: bool) -> Result<(), AppError> {
+        *self.off.lock().unwrap() = !auto;
         Ok(())
     }
 
-    async fn set_relation_labels(
-        &self,
-        uid: &str,
-        labels: &BTreeMap<String, String>,
-        _at: Option<i64>,
-    ) -> Result<(), AppError> {
-        let mut rels = self.relations.lock().unwrap();
-        if let Some((r, _)) = rels.iter_mut().find(|(r, _)| r.uid == uid) {
-            r.labels = labels.clone();
-        }
+    async fn set_error(&self, _novel_id: i64, error: Option<&str>) -> Result<(), AppError> {
+        *self.error.lock().unwrap() = error.map(str::to_string);
         Ok(())
     }
 }

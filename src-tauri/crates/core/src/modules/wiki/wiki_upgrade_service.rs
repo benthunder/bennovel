@@ -309,6 +309,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::wiki::WikiReader;
     use crate::modules::wiki::{WikiMeta, WikiRelation};
     use crate::testing::{
         FakeChapterFactsRepo, FakeNameIndex, FakeTranslationRewriter, FakeWikiRepo,

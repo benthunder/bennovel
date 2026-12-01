@@ -1,8 +1,8 @@
-use super::{found_names, ChapterFactsRepo, MergeRecords, WikiRepo, WIKI_LANG};
+use super::{found_names, ChapterFactsRepo, MergeRecords, WikiReader, WIKI_LANG};
 use crate::shared::AppError;
 
 /// What the book knows about its live entries, for the smart merge AI.
-pub(crate) async fn load_records<R: WikiRepo, F: ChapterFactsRepo>(
+pub(crate) async fn load_records<R: WikiReader, F: ChapterFactsRepo>(
     repo: &R,
     facts: &F,
     novel_id: i64,

@@ -530,6 +530,7 @@ impl<R: WikiRepo, F: ChapterFactsRepo> WikiLearnService<R, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::wiki::{WikiBookSettings, WikiEntryStore, WikiReader};
     use crate::testing::{FakeChapterFactsRepo, FakeChat, FakeWikiRepo, FnChat};
     use serde_json::json;
 
