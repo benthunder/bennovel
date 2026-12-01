@@ -1,13 +1,14 @@
-use super::LibraryBook;
+//! Inbound adapter: Tauri commands that import library books and open them in the reader.
+
+use super::tauri_commands::books_service;
+use super::{import_book, library_picture, DbBook};
+use super::{original_file, originals_dir};
+use super::{walk_book_files, FolderBook, Opener};
 use crate::book::commands::{open_picked, pdfium_dirs, Books, Reopen};
 use crate::book::{
     detect, open_source, BookError, BookFormat, BookInfo, BookSource, OpenCtx, SectionMeta,
 };
-use crate::modules::books::tauri_commands::books_service;
-use crate::modules::books::{import_book, library_picture, DbBook};
-use crate::modules::books::{walk_book_files, FolderBook, Opener};
-use bennovel_core::modules::books::COVER_KEY;
-use bennovel_core::modules::books::{common_parent, common_title};
+use bennovel_core::modules::books::{common_parent, common_title, LibraryBook, COVER_KEY};
 use bennovel_core::shared::AppError;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -111,10 +112,7 @@ pub async fn library_import<R: Runtime>(
         match (result, kept) {
             (Ok(id), kept) => {
                 if let Some((tmp, ext)) = kept {
-                    std::fs::rename(
-                        &tmp,
-                        super::originals_dir(&db_file).join(format!("{id}.{ext}")),
-                    )?;
+                    std::fs::rename(&tmp, originals_dir(&db_file).join(format!("{id}.{ext}")))?;
                 }
                 Ok(id)
             }
@@ -131,7 +129,7 @@ pub async fn library_import<R: Runtime>(
 }
 
 /// Imports a folder of chapter files as one book, a file per chapter, ordered by the
-/// chapter numbers in their names (`folder.rs`). `paths` is either the picked folder
+/// chapter numbers in their names (`FolderBook`). `paths` is either the picked folder
 /// (desktop; its subfolders are read too) or the picked files (Android, which has
 /// no folder picker).
 #[tauri::command]
@@ -295,7 +293,7 @@ fn keep_original(
         BookFormat::Djvu => "djvu",
         _ => return Ok((file, ctx, None)),
     };
-    let dir = super::originals_dir(db_file);
+    let dir = originals_dir(db_file);
     std::fs::create_dir_all(&dir)?;
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -313,7 +311,7 @@ pub(crate) fn open_original<R: Runtime>(
     db_file: &std::path::Path,
     novel_id: i64,
 ) -> Option<Box<dyn BookSource>> {
-    let file = super::original_file(db_file, novel_id)?;
+    let file = original_file(db_file, novel_id)?;
     let ctx = OpenCtx {
         name: file.display().to_string(),
         path: Some(file.clone()),
@@ -402,15 +400,4 @@ pub async fn library_detail<R: Runtime>(
     .await?;
     let book = listed(&app, &user, novel_id).await?;
     Ok(LibraryDetail { book, sections })
-}
-
-impl From<super::sync::SyncError> for BookError {
-    fn from(e: super::sync::SyncError) -> Self {
-        match e {
-            super::sync::SyncError::Db(e) => BookError::Db(e),
-            super::sync::SyncError::Io(e) => BookError::Io(e),
-            // The app looks for this word to ask for an update.
-            super::sync::SyncError::Outdated => BookError::Parse("sync-outdated".into()),
-        }
-    }
 }

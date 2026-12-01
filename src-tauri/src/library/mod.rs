@@ -4,7 +4,6 @@
 //! through the same windowed reader as a book file (`modules::books::DbBook`).
 
 pub mod blocks;
-pub mod commands;
 pub mod db;
 pub mod segments;
 pub mod sync;
@@ -12,10 +11,10 @@ pub mod wiki;
 
 #[cfg(test)]
 use rusqlite::{params, Connection, OptionalExtension};
-use std::path::Path;
 
 #[cfg(test)]
 use bennovel_core::modules::books::LastRead;
+#[cfg(test)]
 pub use bennovel_core::modules::books::LibraryBook;
 
 #[cfg(test)]
@@ -191,30 +190,10 @@ pub fn delete(conn: &Connection, novel_id: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Folder next to the library file holding kept originals (`{novel_id}.pdf`).
-pub fn originals_dir(db_path: &Path) -> std::path::PathBuf {
-    db_path.with_extension("files")
-}
-
-/// Extensions of the originals kept next to the library.
-pub const ORIGINAL_EXTS: [&str; 2] = ["pdf", "djvu"];
-
-/// The kept original of a book, if there is one.
-pub fn original_file(db_path: &Path, novel_id: i64) -> Option<std::path::PathBuf> {
-    original_in(&originals_dir(db_path), novel_id)
-}
-
-/// The kept original of a book in the originals folder `dir`, if there is one.
-pub fn original_in(dir: &Path, novel_id: i64) -> Option<std::path::PathBuf> {
-    ORIGINAL_EXTS
-        .iter()
-        .map(|ext| dir.join(format!("{novel_id}.{ext}")))
-        .find(|p| p.is_file())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::book::image::Image;
     use crate::book::{BookError, BookFormat, BookSource, Section, SectionMeta};
     use crate::modules::books::DbBook;

@@ -134,7 +134,7 @@ pub fn run() {
             // Decoding and drawing pages is slow; keep it off the webview's thread.
             std::thread::spawn(move || {
                 let response = if path.starts_with("/cover/") {
-                    library::commands::serve_cover(&app, &path)
+                    modules::books::library_commands::serve_cover(&app, &path)
                 } else {
                     book::commands::serve_image(&app, &path)
                 };
@@ -146,14 +146,14 @@ pub fn run() {
             book::commands::book_section,
             book::commands::book_close,
             modules::books::tauri_commands::library_list,
-            library::commands::library_import,
-            library::commands::library_import_folder,
-            library::commands::library_import_android_folder,
-            library::commands::library_open,
+            modules::books::library_commands::library_import,
+            modules::books::library_commands::library_import_folder,
+            modules::books::library_commands::library_import_android_folder,
+            modules::books::library_commands::library_open,
             modules::ocr::tauri_commands::library_ocr_next,
             modules::ocr::tauri_commands::library_ocr_page,
             modules::ocr::tauri_commands::library_ocr_save,
-            library::commands::library_detail,
+            modules::books::library_commands::library_detail,
             modules::books::tauri_commands::library_save_progress,
             modules::books::tauri_commands::library_update,
             modules::books::tauri_commands::library_delete,
