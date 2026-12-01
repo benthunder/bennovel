@@ -1,5 +1,6 @@
 use crate::modules::wiki::{
     EntryFields, NewRelation, WikiEntry, WikiMeta, WikiNote, WikiRelation, WikiRepo,
+    WikiUpgradeRepo,
 };
 use crate::shared::AppError;
 use std::collections::{BTreeMap, HashSet};
@@ -478,6 +479,75 @@ impl WikiRepo for FakeWikiRepo {
             r.labels = labels.clone();
         }
         Ok(())
+    }
+}
+
+impl WikiUpgradeRepo for FakeWikiRepo {
+    async fn wiki_books(&self) -> Result<Vec<i64>, AppError> {
+        let any = !self.entries.lock().unwrap().is_empty();
+        Ok(if any { vec![1] } else { vec![] })
+    }
+
+    async fn every_entry(&self) -> Result<Vec<(i64, WikiEntry)>, AppError> {
+        let entries = self.entries.lock().unwrap();
+        Ok(entries.iter().map(|(e, _)| (1, e.clone())).collect())
+    }
+
+    async fn chapter_titles(&self, _novel_id: i64) -> Result<HashSet<String>, AppError> {
+        Ok(self
+            .titles
+            .iter()
+            .map(|t| t.trim().to_lowercase())
+            .collect())
+    }
+
+    async fn rename_entry(
+        &self,
+        uid: &str,
+        name: &str,
+        names: &BTreeMap<String, String>,
+        aliases: &[String],
+        at: i64,
+    ) -> Result<bool, AppError> {
+        let taken = self
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(e, _)| e.uid != uid && e.name == name);
+        if !taken {
+            self.edit_entry(uid, |e| {
+                e.name = name.into();
+                e.names = names.clone();
+                e.aliases = aliases.to_vec();
+                e.updated_at = at;
+            });
+        }
+        Ok(!taken)
+    }
+
+    async fn set_relation_words(
+        &self,
+        uid: &str,
+        kind: &str,
+        labels: &BTreeMap<String, String>,
+        note: &str,
+    ) -> Result<bool, AppError> {
+        let mut relations = self.relations.lock().unwrap();
+        let Some(at) = relations.iter().position(|(r, _)| r.uid == uid) else {
+            return Ok(false);
+        };
+        let r = relations[at].0.clone();
+        let same = r.kind == kind && &r.labels == labels && r.note == note;
+        let clash = relations.iter().any(|(o, _)| {
+            o.uid != uid && o.from_uid == r.from_uid && o.to_uid == r.to_uid && o.kind == kind
+        });
+        if same || clash {
+            return Ok(false);
+        }
+        let r = &mut relations[at].0;
+        (r.kind, r.labels, r.note) = (kind.into(), labels.clone(), note.into());
+        Ok(true)
     }
 }
 

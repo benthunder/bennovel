@@ -87,6 +87,14 @@ where
         }
     }
 
+    pub fn repo(&self) -> &R {
+        &self.repo
+    }
+
+    pub fn names(&self) -> &N {
+        &self.names
+    }
+
     /// The book's live entries that look like one, for the user to review.
     pub async fn suggest(&self, novel_id: i64) -> Result<Vec<MergeSuggestion>, AppError> {
         let all = self.repo.entries(novel_id).await?;

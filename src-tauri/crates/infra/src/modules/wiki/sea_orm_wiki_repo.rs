@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashSet};
 
 /// `WikiRepo` on the library file through SeaORM.
 pub struct SeaOrmWikiRepo {
-    db: DatabaseConnection,
+    pub(super) db: DatabaseConnection,
 }
 
 impl SeaOrmWikiRepo {
@@ -40,7 +40,7 @@ fn entry_uids(cond: Condition) -> SelectStatement {
 }
 
 /// Entries with the columns a `WikiEntry` needs and their chapter's shown number.
-fn entry_select() -> Select<wiki_entry::Entity> {
+pub(super) fn entry_select() -> Select<wiki_entry::Entity> {
     use wiki_entry::Column as C;
     wiki_entry::Entity::find()
         .select_only()
@@ -87,12 +87,12 @@ fn written(f: &EntryFields, at: i64) -> wiki_entry::ActiveModel {
 }
 
 /// Words per language as stored in a JSON text column.
-fn map_json(v: &BTreeMap<String, String>) -> String {
+pub(super) fn map_json(v: &BTreeMap<String, String>) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "{}".into())
 }
 
 /// A list as stored in a JSON text column.
-fn json(v: &[String]) -> String {
+pub(super) fn json(v: &[String]) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
 }
 
