@@ -113,6 +113,17 @@ impl MergeRecords {
         out
     }
 
+    /// Whether any translated chapter wrote down names (else nothing can be told unmentioned).
+    pub fn any_found(&self) -> bool {
+        !self.found.is_empty()
+    }
+
+    /// Whether a translated chapter wrote an entry: by its original names, or its
+    /// Vietnamese name given for some original.
+    pub fn mentioned(&self, e: &WikiEntry) -> bool {
+        !self.spellings(e).is_empty() || self.back.contains_key(&key(e.shown()))
+    }
+
     /// One entry's record as the AI reads it, numbered `n`.
     pub fn line(&self, n: usize, e: &WikiEntry) -> String {
         let mut s = format!("[{n}] {} | gốc: {}", e.shown(), e.name.trim());

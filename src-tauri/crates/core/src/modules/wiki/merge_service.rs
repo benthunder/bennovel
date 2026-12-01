@@ -17,6 +17,7 @@ use crate::shared::{now_ms, AppError};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod junk;
 mod merge_near;
 mod review;
 mod smart_merge;

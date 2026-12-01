@@ -127,6 +127,14 @@ export const unblockWikiWords = (user: string, uid: string, words: string[]) => 
 export const applyWikiToText = (user: string, novelId: number) => invoke<number>('wiki_apply_to_text', { user, novelId });
 /** Sets a smart merge suggestion (the entries it holds) aside as already right; it is not suggested again. */
 export const skipWikiMerge = (user: string, novelId: number, uids: string[]) => invoke<void>('wiki_merge_skip', { user, novelId, uids });
+/** Where an entry stands in the book: original beside translation, `max` passages at most. */
+export const entryWikiPassages = (user: string, novelId: number, uid: string, max = 2) =>
+  invoke<RetranslateContext[]>('wiki_entry_passages', { user, novelId, uid, max });
+/** Why an entry looks like it does not belong in the wiki. */
+export type JunkReason = 'common_noun' | 'unmentioned';
+/** Entries smart merge offers to remove: titles, common nouns, entries no chapter wrote. */
+export const wikiMergeJunk = (user: string, novelId: number) =>
+  invoke<{ entry: WikiEntry; reason: JunkReason }[]>('wiki_merge_junk', { user, novelId });
 /** Removes the selected entries at once; returns how many went. */
 export const removeWikiEntries = (user: string, uids: string[]) => invoke<number>('wiki_remove_many', { user, uids });
 /** `kind`: a `RelType`, or free words written in `lang`. */

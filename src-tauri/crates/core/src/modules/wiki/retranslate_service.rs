@@ -244,21 +244,10 @@ Give a different Vietnamese rendering (Hán-Việt for a Korean, Chinese or Japa
         };
         let text = target.text.trim().to_string();
         let (current, mut found) = match &entry {
-            Some(e) => {
-                let raws: Vec<String> = std::iter::once(e.name.clone())
-                    .chain(e.aliases.iter().cloned())
-                    .collect();
-                let mut found = self
-                    .contexts(novel_id, &raws, true, first, CONTEXTS)
-                    .await?;
-                if found.is_empty() {
-                    let shown = [e.shown().to_string()];
-                    found = self
-                        .contexts(novel_id, &shown, false, first, CONTEXTS)
-                        .await?;
-                }
-                (e.shown().to_string(), found)
-            }
+            Some(e) => (
+                e.shown().to_string(),
+                self.entry_contexts(novel_id, e, first, CONTEXTS).await?,
+            ),
             None => {
                 if text.is_empty() {
                     return Err(AiError::Other("retranslate-empty".into()).into());
@@ -299,6 +288,39 @@ Give a different Vietnamese rendering (Hán-Việt for a Korean, Chinese or Japa
         }
         found.truncate(CONTEXTS);
         Ok((entry, current, found))
+    }
+
+    /// Where entry `uid` stands in the book (the original beside its translation), so
+    /// the user can check a smart merge suggestion; `max` passages at most.
+    pub async fn entry_passages(
+        &self,
+        novel_id: i64,
+        uid: &str,
+        max: usize,
+    ) -> Result<Vec<Passage>, AppError> {
+        let Some((_, e)) = self.repo.entry(uid).await? else {
+            return Ok(vec![]);
+        };
+        self.entry_contexts(novel_id, &e, None, max).await
+    }
+
+    /// Where an entry stands: by its original names, else by its Vietnamese one.
+    async fn entry_contexts(
+        &self,
+        novel_id: i64,
+        e: &WikiEntry,
+        first: Option<i64>,
+        max: usize,
+    ) -> Result<Vec<Passage>, AppError> {
+        let raws: Vec<String> = std::iter::once(e.name.clone())
+            .chain(e.aliases.iter().cloned())
+            .collect();
+        let found = self.contexts(novel_id, &raws, true, first, max).await?;
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        let shown = [e.shown().to_string()];
+        self.contexts(novel_id, &shown, false, first, max).await
     }
 
     /// Where `names` stand in the book: in the original (`raw`) or the translation,
@@ -456,6 +478,19 @@ mod tests {
         assert_eq!(s.rewriter.calls()[0].1[0].find, "Tuyết Hui");
         // Back to step 1: the new name is another entry's, so they are offered as one.
         assert_eq!(kept.merge.pairs.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_entrys_passages_pair_the_original_with_its_translation() {
+        let s = service(
+            FakeWikiRepo::default().with(wiki_entry("a", "character", "Seol-Hwi", "Tuyết Hui")),
+            text(),
+        );
+        let found = s.entry_passages(1, "a", 3).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].raw.contains("Seol-Hwi drew his sword."));
+        assert!(found[0].translated.contains("Tuyết Hui rút kiếm."));
+        assert!(s.entry_passages(1, "gone", 3).await.unwrap().is_empty());
     }
 
     #[tokio::test]
