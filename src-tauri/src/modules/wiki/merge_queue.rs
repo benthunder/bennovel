@@ -59,6 +59,20 @@ impl MergeQueue {
     pub fn kick(&self, db: PathBuf, user: String) {
         let _ = self.tx.send(Wake { db, user });
     }
+
+    /// After a chapter: queues the book's new name clashes for the LLM and wakes the
+    /// task when there are any. A failure is only logged.
+    pub async fn check(&self, db: PathBuf, user: String, novel_id: i64) {
+        let added = match open_library(&db).await {
+            Ok(conn) => merge_queue_service(conn).queue_new(novel_id).await,
+            Err(e) => Err(e),
+        };
+        match added {
+            Ok(0) => {}
+            Ok(_) => self.kick(db, user),
+            Err(e) => eprintln!("merge check: {e}"),
+        }
+    }
 }
 
 async fn work<R: Runtime>(

@@ -1265,7 +1265,7 @@ mod tests {
         let text = "林动 看着 林琅天。";
         let p = s.recall(1, text, "vi").await.unwrap().prompt(text);
         assert!(
-            p.contains("- 林动 → Lâm (nhân vật); cảnh giới: Kim Đan\n"),
+            p.contains("- 林动 → Lâm (nhân vật); cảnh giới: Kim Đan #a\n"),
             "{p}"
         );
         assert!(p.contains("Quan hệ:\n"), "{p}");

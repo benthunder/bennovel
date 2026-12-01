@@ -66,6 +66,36 @@ impl MergeQueueRepo for FakeMergeQueueRepo {
         Ok(())
     }
 
+    async fn add(&self, novel_id: i64, blocks: &[Vec<String>], _at: i64) -> Result<(), AppError> {
+        let mut rows = self.rows.lock().unwrap();
+        let next = rows
+            .iter()
+            .filter(|r| r.block.novel_id == novel_id)
+            .map(|r| r.block.idx + 1)
+            .max()
+            .unwrap_or(0);
+        rows.extend(blocks.iter().enumerate().map(|(i, uids)| Row {
+            block: MergeBlock {
+                novel_id,
+                idx: next + i as i64,
+                uids: uids.clone(),
+            },
+            state: "queued".into(),
+            answers: None,
+            error: None,
+        }));
+        Ok(())
+    }
+
+    async fn blocks(&self, novel_id: i64) -> Result<Vec<Vec<String>>, AppError> {
+        let rows = self.rows.lock().unwrap();
+        Ok(rows
+            .iter()
+            .filter(|r| r.block.novel_id == novel_id)
+            .map(|r| r.block.uids.clone())
+            .collect())
+    }
+
     async fn requeue(&self, novel_id: i64, states: &[&str]) -> Result<usize, AppError> {
         Ok(self.edit(
             |r| r.block.novel_id == novel_id && states.contains(&r.state.as_str()),
@@ -219,6 +249,19 @@ impl MergeQueueRepo for FakeMergeQueueRepo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn add_numbers_after_the_run_and_blocks_lists_them() {
+        let q = FakeMergeQueueRepo::default();
+        q.replace(1, &[vec!["a".into()]], 0).await.unwrap();
+        q.add(1, &[vec!["b".into()]], 0).await.unwrap();
+        assert_eq!(
+            q.blocks(1).await.unwrap(),
+            vec![vec!["a".to_string()], vec!["b".into()]]
+        );
+        assert_eq!(q.claim().await.unwrap().unwrap().idx, 0);
+        assert_eq!(q.claim().await.unwrap().unwrap().idx, 1);
+    }
 
     #[tokio::test]
     async fn claims_in_order_and_counts_by_state() {

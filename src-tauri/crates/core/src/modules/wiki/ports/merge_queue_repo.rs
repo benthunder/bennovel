@@ -16,6 +16,20 @@ pub trait MergeQueueRepo: Send + Sync {
         at: i64,
     ) -> impl Future<Output = Result<(), AppError>> + Send;
 
+    /// Adds `blocks` (entry uids) to the book's run, queued, after its blocks.
+    fn add(
+        &self,
+        novel_id: i64,
+        blocks: &[Vec<String>],
+        at: i64,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    /// The entry uids of each of the book's blocks, whatever their state.
+    fn blocks(
+        &self,
+        novel_id: i64,
+    ) -> impl Future<Output = Result<Vec<Vec<String>>, AppError>> + Send;
+
     /// Queues again the book's blocks in one of `states`, without their error.
     fn requeue(
         &self,

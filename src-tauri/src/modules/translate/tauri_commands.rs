@@ -280,6 +280,11 @@ pub async fn ai_translate_chapter<R: Runtime>(
             .manual_end(&path, novel_id, at, flag, error, stopped);
     }
     StatusEvent::send(&app2, &user2);
+    if result.is_ok() {
+        app2.state::<crate::modules::wiki::MergeQueue>()
+            .check(path, user2, novel_id)
+            .await;
+    }
     result
 }
 

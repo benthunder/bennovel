@@ -72,6 +72,40 @@ where
         self.queue.counts(novel_id).await
     }
 
+    /// After a chapter: the groups of entries the device finds alike that no block of
+    /// the book's run has asked about yet are queued for the LLM, so it decides on new
+    /// name clashes without a whole-wiki run. Only for a book whose wiki learns; returns
+    /// the blocks added.
+    pub async fn queue_new(&self, novel_id: i64) -> Result<usize, AppError> {
+        if !self.repo.state(novel_id).await?.0 {
+            return Ok(0);
+        }
+        let rec = load_records(&self.repo, &self.facts, novel_id).await?;
+        let skips = self.repo.skips(novel_id).await?;
+        let pairs = merge_sets::suggest(&rec.all, &skips);
+        let asked: Vec<HashSet<String>> = self
+            .queue
+            .blocks(novel_id)
+            .await?
+            .into_iter()
+            .map(|b| b.into_iter().collect())
+            .collect();
+        let new: Vec<Vec<usize>> = merge_groups::units(&rec, &pairs)
+            .into_iter()
+            .filter(|u| u.len() > 1)
+            .filter(|u| {
+                !asked
+                    .iter()
+                    .any(|b| u.iter().all(|&i| b.contains(&rec.all[i].uid)))
+            })
+            .collect();
+        let blocks = merge_groups::uid_blocks(&rec, &new);
+        if !blocks.is_empty() {
+            self.queue.add(novel_id, &blocks, now_ms()).await?;
+        }
+        Ok(blocks.len())
+    }
+
     /// What the user can do with a book's run: pause, resume, retry or clear.
     pub async fn control(&self, novel_id: i64, action: &str) -> Result<MergeRun, AppError> {
         match action {
@@ -211,7 +245,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::wiki::WikiMergeStore;
+    use crate::modules::wiki::{WikiBookSettings, WikiMergeStore};
     use crate::testing::{
         wiki_entry, FakeChapterFactsRepo, FakeChat, FakeMergeQueueRepo, FakeWikiRepo,
     };
@@ -260,6 +294,29 @@ mod tests {
         // A group set aside is not shown again.
         s.repo.add_skip(1, &run.groups[0].key(), 1).await.unwrap();
         assert!(s.status(1).await.unwrap().groups.is_empty());
+    }
+
+    #[tokio::test]
+    async fn after_a_chapter_only_new_clashes_are_queued_once() {
+        let s = service();
+        // Seol-Hwi / Seol Hwi look alike; the place stands alone and is not asked.
+        assert_eq!(s.queue_new(1).await.unwrap(), 1);
+        assert_eq!(
+            s.queue.blocks(1).await.unwrap(),
+            vec![vec!["a".to_string(), "b".into()]]
+        );
+        assert_eq!(s.queue_new(1).await.unwrap(), 0);
+        // Asked and answered: still not asked again.
+        run_all(&s, llm(vec![json!(GROUP)])).await;
+        assert_eq!(s.queue_new(1).await.unwrap(), 0);
+        assert_eq!(s.status(1).await.unwrap().groups.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_book_whose_wiki_does_not_learn_is_not_checked() {
+        let s = service();
+        s.repo.set_auto(1, false).await.unwrap();
+        assert_eq!(s.queue_new(1).await.unwrap(), 0);
     }
 
     #[tokio::test]

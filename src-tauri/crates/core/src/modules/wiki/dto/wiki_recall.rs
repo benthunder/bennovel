@@ -31,6 +31,9 @@ struct Recalled {
     /// What finds the entry in a text: its own name and its translated name.
     terms: Vec<String>,
     line: String,
+    /// Its name in the translation's language, to tell apart two entries that share it.
+    #[serde(default)]
+    translated: String,
 }
 
 impl WikiRecall {
@@ -129,13 +132,14 @@ impl WikiRecall {
         hits.sort_by_key(|(h, _)| std::cmp::Reverse(*h));
         hits.truncate(CONTEXT_ENTRIES);
         let mut s = String::from(if self.vi {
-            "\nDANH SÁCH TÊN RIÊNG trong đoạn này (tên gốc → tên viết trong bản tiếng Việt, loại). Chỗ nào văn bản viết đúng tên gốc thì viết tên tiếng Việt đúng như vậy. Đây không phải danh sách từ cần thay: không đưa tên riêng vào chỗ văn bản không viết tên; biệt danh, danh xưng và cách gọi chung (ông lão, sư phụ, cô gái…) dịch theo nghĩa thường, không đổi thành tên:\n"
+            "\nDANH SÁCH TÊN RIÊNG trong đoạn này (tên gốc → tên viết trong bản tiếng Việt, loại). Chỗ nào văn bản viết đúng tên gốc thì viết tên tiếng Việt đúng như vậy. Đây không phải danh sách từ cần thay: không đưa tên riêng vào chỗ văn bản không viết tên; biệt danh, danh xưng và cách gọi chung (ông lão, sư phụ, cô gái…) dịch theo nghĩa thường, không đổi thành tên. Mã #… cuối dòng là mã của mục, ghi vào trường id khi ghi wiki về đúng mục đó:\n"
         } else {
-            "\nProper nouns in this text (original → as this translation writes it, kind). Where the text writes one of these names exactly, write it this way. This is not a list of words to replace: never put a name where the text has none; nicknames, titles and ways of calling someone (the old man, master, the girl…) are translated with their ordinary meaning, never turned into a name:\n"
+            "\nProper nouns in this text (original → as this translation writes it, kind). Where the text writes one of these names exactly, write it this way. This is not a list of words to replace: never put a name where the text has none; nicknames, titles and ways of calling someone (the old man, master, the girl…) are translated with their ordinary meaning, never turned into a name. The #… code at the end of a line is the entry's id, for the id field when recording facts about that very entry:\n"
         });
         for (_, i) in &hits {
             s.push_str(&i.line);
         }
+        s.push_str(&shared_names(&hits, self.vi));
         let here = |uid: &str| hits.iter().any(|(_, i)| i.uid == uid);
         let rels: Vec<&str> = self
             .rels
@@ -154,6 +158,40 @@ impl WikiRecall {
         }
         s
     }
+}
+
+/// A warning for the entries of a part that share one translated name ("林东" and "林冬",
+/// both "Lâm Đông"): two people, never written as one. Empty when none do.
+fn shared_names(hits: &[(usize, &Recalled)], vi: bool) -> String {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (_, i) in hits {
+        let t = i.translated.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let raw = i.terms.first().map(String::as_str).unwrap_or_default();
+        match groups
+            .iter_mut()
+            .find(|(name, _)| name.eq_ignore_ascii_case(t))
+        {
+            Some((_, raws)) => raws.push(raw),
+            None => groups.push((t, vec![raw])),
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|(_, raws)| raws.len() > 1)
+        .map(|(name, raws)| match vi {
+            true => format!(
+                "Lưu ý: {} là những nhân vật/mục khác nhau dù cùng viết là \"{name}\"; viết mỗi chỗ theo đúng tên gốc ở đó, khi cùng xuất hiện thì thêm chi tiết để người đọc phân biệt, không gộp làm một.\n",
+                raws.join(", ")
+            ),
+            false => format!(
+                "Note: {} are different entries though all are written \"{name}\"; follow the original name at each place, and when they meet add a detail so the reader can tell them apart, never make them one.\n",
+                raws.join(", ")
+            ),
+        })
+        .collect()
 }
 
 /// The names and aliases of the entries `text` has as whole words, the most mentioned
@@ -247,7 +285,8 @@ fn recalled(e: &WikiEntry, other: Vec<String>, lang: &str, vi: bool) -> Recalled
     Recalled {
         uid: e.uid.clone(),
         terms,
-        line: format!("{}\n", entry_line(e, &shown, vi)),
+        line: format!("{} #{}\n", entry_line(e, &shown, vi), e.short_id()),
+        translated: translated.to_string(),
     }
 }
 
@@ -314,7 +353,7 @@ mod tests {
         let text = "林动 看着 林琅天。";
         let ctx = WikiRecall::find(&entries, &rels, text, "vi").prompt(text);
         // Names only, no descriptions: raw → translated (kind).
-        assert!(ctx.contains("- 林动 → Lâm Động (nhân vật)\n"), "{ctx}");
+        assert!(ctx.contains("- 林动 → Lâm Động (nhân vật) #a\n"), "{ctx}");
         assert!(!ctx.contains("Nhân vật chính"));
         assert!(
             ctx.contains("林琅天 là kẻ thù của Lâm Động (Tranh ngôi gia chủ.)"),
@@ -344,10 +383,10 @@ mod tests {
         assert_eq!(ctx("Elder Baek nodded."), "");
         // Its own name written another way is found by vector, and the line says how the
         // text writes it; a merely near name (another letter) is another one.
-        assert!(ctx("Baek-ho nodded.").contains("- Baek Ho / Baek-ho → Bạch Hổ (nhân vật)\n"));
+        assert!(ctx("Baek-ho nodded.").contains("- Baek Ho / Baek-ho → Bạch Hổ (nhân vật) #a\n"));
         assert_eq!(ctx("Baek Hu nodded."), "");
         let named = ctx("Baek Ho nodded at the old man.");
-        assert!(named.contains("- Baek Ho → Bạch Hổ (nhân vật)\n"));
+        assert!(named.contains("- Baek Ho → Bạch Hổ (nhân vật) #a\n"));
         assert!(!named.contains("Elder Baek"));
         assert!(named.contains("không đưa tên riêng vào chỗ văn bản không viết tên"));
     }
@@ -365,10 +404,31 @@ mod tests {
             all.contains("- Vương thành / Vương Thành → Vương thành"),
             "{all}"
         );
-        assert!(all.contains("- Lâm Động → Lâm Động (nhân vật)\n"));
+        assert!(all.contains("- Lâm Động → Lâm Động (nhân vật) #b\n"));
         assert!(!all.contains("Động thiếu"));
         assert_eq!(r.prompt("Động thiếu ngồi xuống."), "");
         assert_eq!(r.prompt("Không ai cả."), "");
+    }
+
+    #[test]
+    fn entries_sharing_a_translated_name_are_told_apart() {
+        let entries = [
+            entry("a", "character", "林东", "Lâm Đông", &[]),
+            entry("b", "character", "林冬", "Lâm Đông", &[]),
+            entry("c", "character", "林动", "Lâm Động", &[]),
+        ];
+        let text = "林东看着林冬，林动笑了。";
+        let ctx = WikiRecall::find(&entries, &[], text, "vi").prompt(text);
+        assert!(
+            ctx.contains(
+                "Lưu ý: 林东, 林冬 là những nhân vật/mục khác nhau dù cùng viết là \"Lâm Đông\""
+            ),
+            "{ctx}"
+        );
+        assert!(!ctx.contains("林动, "));
+        // Only one of them in the part: nothing to tell apart.
+        let one = WikiRecall::find(&entries, &[], "林东走了。", "vi").prompt("林东走了。");
+        assert!(!one.contains("Lưu ý"), "{one}");
     }
 
     #[test]
