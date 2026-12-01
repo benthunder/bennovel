@@ -866,7 +866,7 @@ mod tests {
     }
 
     fn pages_of(path: &Path, id: i64) -> Vec<Option<[u32; 2]>> {
-        let (_, book) = crate::library::DbBook::open(path, id, None).unwrap();
+        let (_, book) = crate::modules::books::DbBook::open(path, id, None).unwrap();
         book.sections().into_iter().map(|s| s.pages).collect()
     }
 
@@ -934,7 +934,7 @@ mod tests {
         a.execute("update chapters set page_from = null, page_to = null", [])
             .unwrap();
         assert_eq!(pages_of(&pa, id), vec![None, None, None]);
-        crate::library::DbBook::open(&pa, id, Some(Box::new(Pdf))).unwrap();
+        crate::modules::books::DbBook::open(&pa, id, Some(Box::new(Pdf))).unwrap();
         assert_eq!(
             pages_of(&pa, id),
             vec![Some([1, 2]), Some([3, 4]), Some([5, 5])]

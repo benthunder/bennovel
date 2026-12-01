@@ -1,9 +1,9 @@
-use super::sea_orm_books_repo::{SeaOrmBooksRepo, COVER_KEY};
+use super::sea_orm_books_repo::SeaOrmBooksRepo;
 use crate::entities::{
     chapter, chapter_image, chapter_translation as text, novel, novel_translation,
 };
 use crate::{begin_write, db_err, new_uid, write_blocks};
-use bennovel_core::modules::books::{ImportChapter, ImportRepo, NewBook, Picture};
+use bennovel_core::modules::books::{ImportChapter, ImportRepo, NewBook, Picture, COVER_KEY};
 use bennovel_core::modules::translate::ChapterVersion;
 use bennovel_core::shared::{now_iso, unique_slug, AppError};
 use sea_orm::ActiveValue::Set;

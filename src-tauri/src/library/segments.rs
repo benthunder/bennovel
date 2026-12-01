@@ -14,7 +14,9 @@
 //! and position, never by id.
 
 use super::blocks;
-use bennovel_core::shared::block::{segment_of, segment_paragraph};
+use bennovel_core::shared::block::segment_of;
+#[cfg(test)]
+use bennovel_core::shared::block::segment_paragraph;
 use rusqlite::{params, Connection};
 
 /// `style` as the table keeps it: empty for the book's own text.
@@ -82,6 +84,7 @@ pub fn clear(
 }
 
 /// The chapter's paragraphs in `lang` (and `style`), in the original's order.
+#[cfg(test)]
 pub fn paragraphs(
     conn: &Connection,
     chapter_id: i64,
@@ -99,22 +102,6 @@ pub fn paragraphs(
         ))
     })?;
     rows.collect()
-}
-
-/// `paragraphs`, or those of `content` for a row whose text is still kept in
-/// `chapter_translations.content` (from before segments).
-pub fn paragraphs_or(
-    conn: &Connection,
-    chapter_id: i64,
-    lang: &str,
-    style: Option<&str>,
-    content: &str,
-) -> rusqlite::Result<Vec<String>> {
-    let found = paragraphs(conn, chapter_id, lang, style)?;
-    if found.is_empty() {
-        return Ok(blocks::paragraphs(content));
-    }
-    Ok(found)
 }
 
 /// The migration: every `chapter_translations.content` becomes segments (a block's

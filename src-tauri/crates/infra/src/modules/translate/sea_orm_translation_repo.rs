@@ -1,12 +1,12 @@
-use crate::entities::{
-    ai_book, chapter, chapter_translation as text, glossary_entry, novel, segment,
+use crate::entities::{ai_book, chapter, chapter_translation as text, glossary_entry, novel};
+use crate::{
+    begin_write, chapter_at, chapter_ids, db_err, placed_blocks, put_blocks, write_blocks,
 };
-use crate::{begin_write, chapter_at, chapter_ids, db_err, put_blocks, write_blocks};
 use bennovel_core::modules::translate::{
     ChapterVersion, DraftPart, DraftText, Mark, PublishedText, SavedText, SourceText,
     TranslationRepo, Version,
 };
-use bennovel_core::shared::block::{paragraphs, segment_paragraph};
+use bennovel_core::shared::block::paragraphs;
 use bennovel_core::shared::{now_iso, AppError};
 use sea_orm::sea_query::{Expr, ExprTrait, Func, OnConflict};
 use sea_orm::ActiveValue::Set;
@@ -39,34 +39,6 @@ impl SeaOrmTranslationRepo {
             .one(&self.db)
             .await
             .map_err(db_err)
-    }
-
-    /// A chapter's blocks in `lang` and `style`, with their positions.
-    async fn placed(
-        &self,
-        chapter_id: i64,
-        lang: &str,
-        style: &str,
-    ) -> Result<Vec<(i64, String)>, AppError> {
-        let rows: Vec<(i64, String, String)> = segment::Entity::find()
-            .select_only()
-            .columns([
-                segment::Column::Position,
-                segment::Column::Type,
-                segment::Column::Content,
-            ])
-            .filter(segment::Column::ChapterId.eq(chapter_id))
-            .filter(segment::Column::Lang.eq(lang))
-            .filter(segment::Column::Style.eq(style))
-            .order_by_asc(segment::Column::Position)
-            .into_tuple()
-            .all(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(rows
-            .into_iter()
-            .map(|(position, kind, content)| (position, segment_paragraph(&kind, &content)))
-            .collect())
     }
 
     /// The language the book is written in: the one the AI found, else its own.
@@ -140,7 +112,7 @@ impl TranslationRepo for SeaOrmTranslationRepo {
         let Some(row) = self.ai_row(chapter_id, lang, style, "published").await? else {
             return Ok(None);
         };
-        let placed = self.placed(chapter_id, lang, style).await?;
+        let placed = placed_blocks(&self.db, chapter_id, lang, style).await?;
         // why: a row from before segments still keeps its text in `content`.
         let paragraphs = match placed.is_empty() {
             true => paragraphs(&row.content),
@@ -165,7 +137,7 @@ impl TranslationRepo for SeaOrmTranslationRepo {
         };
         Ok(Some((
             row.title,
-            self.placed(chapter_id, lang, style).await?,
+            placed_blocks(&self.db, chapter_id, lang, style).await?,
         )))
     }
 
@@ -175,7 +147,7 @@ impl TranslationRepo for SeaOrmTranslationRepo {
         lang: &str,
         style: &str,
     ) -> Result<Vec<i64>, AppError> {
-        let placed = self.placed(chapter_id, lang, style).await?;
+        let placed = placed_blocks(&self.db, chapter_id, lang, style).await?;
         Ok(placed.into_iter().map(|(at, _)| at).collect())
     }
 
@@ -251,7 +223,7 @@ impl TranslationRepo for SeaOrmTranslationRepo {
         else {
             return Ok(None);
         };
-        let mut blocks = self.placed(chapter_id, &row.lang, "").await?;
+        let mut blocks = placed_blocks(&self.db, chapter_id, &row.lang, "").await?;
         if blocks.is_empty() {
             blocks = paragraphs(&row.content)
                 .into_iter()
