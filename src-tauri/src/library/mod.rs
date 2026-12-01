@@ -6,7 +6,6 @@
 pub mod blocks;
 pub mod db;
 pub mod segments;
-pub mod sync;
 pub mod wiki;
 
 #[cfg(test)]
@@ -193,10 +192,10 @@ pub fn delete(conn: &Connection, novel_id: i64) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use crate::book::image::Image;
     use crate::book::{BookError, BookFormat, BookSource, Section, SectionMeta};
     use crate::modules::books::DbBook;
+    use std::path::Path;
 
     /// Chapters the import writes at a time.
     const BATCH: usize = 20;
