@@ -1,6 +1,6 @@
 [package]
 name = "bennovel"
-version = "0.34.18"
+version = "0.34.19"
 description = "BenNovel — novel reader"
 edition = "2021"
 
