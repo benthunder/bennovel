@@ -3,10 +3,10 @@
 use super::{learn_service, merge_queue_service, AppMergeService, MergeQueue, SqliteNameIndex};
 use crate::shared::{run_ai, user_db, user_db_path, user_llm};
 use bennovel_core::modules::wiki::{
-    AllowedMerge, BookWiki, EntryMerge, Ladder, MergeApplied, MergeGroup, MergeGroupPick,
-    MergePick, MergeRun, MergeSuggestion, RawName, RetranslateKeep, RetranslateKept,
-    RetranslateProposal, RetranslateService, RetranslateTarget, WikiEntry, WikiEntryInput,
-    WikiService, WikiTranslateService,
+    AllowedMerge, BookWiki, EntryMerge, JunkEntry, Ladder, MergeApplied, MergeGroup,
+    MergeGroupPick, MergePick, MergeRun, MergeSuggestion, Passage, RawName, RetranslateKeep,
+    RetranslateKept, RetranslateProposal, RetranslateService, RetranslateTarget, WikiEntry,
+    WikiEntryInput, WikiService, WikiTranslateService,
 };
 use bennovel_core::shared::AppError;
 use bennovel_infra::modules::wiki::{
@@ -227,6 +227,17 @@ pub async fn wiki_merge_suggest<R: Runtime>(
     merge_service(&app, &user).await?.suggest(novel_id).await
 }
 
+/// The entries smart merge offers to remove: titles, common nouns, and entries no
+/// translated chapter wrote.
+#[tauri::command]
+pub async fn wiki_merge_junk<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+) -> Result<Vec<JunkEntry>, AppError> {
+    merge_service(&app, &user).await?.junk(novel_id).await
+}
+
 /// Smart merge for one entry: the original names translated as its name, and the
 /// entries that look like it.
 #[tauri::command]
@@ -412,6 +423,21 @@ pub async fn wiki_retranslate_ask<R: Runtime>(
     let llm = user_llm(user_db_path(&app, &user)?).await?;
     let service = retranslate_service(&app, &user).await?;
     run_ai(async move { service.ask(llm, novel_id, &target).await }).await
+}
+
+/// Where entry `uid` stands in the book, the original beside its translation.
+#[tauri::command]
+pub async fn wiki_entry_passages<R: Runtime>(
+    app: AppHandle<R>,
+    user: String,
+    novel_id: i64,
+    uid: String,
+    max: usize,
+) -> Result<Vec<Passage>, AppError> {
+    retranslate_service(&app, &user)
+        .await?
+        .entry_passages(novel_id, &uid, max)
+        .await
 }
 
 /// Keeps the name the user chose; returns the entry and what smart merge finds now.
