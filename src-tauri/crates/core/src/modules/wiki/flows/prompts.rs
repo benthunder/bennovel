@@ -9,6 +9,7 @@ Nhiệm vụ:\n\
 2. Với mỗi nhóm, chọn mục giữ lại (\"keep\") và TÊN CUỐI CÙNG bản dịch phải dùng (\"name\"): tên tiếng Việt đúng và đầy đủ nhất; truyện bối cảnh Trung Hoa (kể cả võ hiệp Hàn Quốc) dùng tên Hán Việt thay cho phiên âm Latin; chọn cách viết được nhiều chương dùng nhất nếu đều đúng.\n\
 3. Một mục đứng một mình mà tên dịch đang dùng sai hoặc còn để phiên âm Latin thì cũng trả về một nhóm chỉ có mục đó, với tên đúng.\n\
 4. TÊN GỐC: {RAW}\n\
+KHÔNG đổi tên và KHÔNG gộp mục có tên dịch hay tên gốc chỉ là chức danh, danh xưng hay cách gọi chung (thánh nhân, tông sư, hòa thượng, đại sư, sư phụ, trưởng lão, chưởng môn, ông lão...): trong truyện nó có thể chỉ nhiều người khác nhau, đổi thành tên riêng của một người sẽ làm sai nội dung. Được gộp khi tên riêng đi kèm danh xưng là cùng một tên riêng (Vân Nê hòa thượng và Vân Nê).\n\
 KHÔNG gộp: người thân cùng họ, thầy trò, hai người khác nhau có tên gần giống, một môn phái và chưởng môn của nó, một nơi và nơi nằm trong nó, hai mục khác loại. Không chắc thì bỏ qua.\n\
 Chỉ trả về đúng một JSON, không giải thích thêm: {\"groups\":[{\"ids\":[số,...],\"keep\":số,\"name\":\"tên cuối cùng\",\"raw\":\"tên gốc đúng, để trống nếu gốc đã đúng\",\"why\":\"lý do ngắn bằng tiếng Việt\"}]}. Không có gì thì trả {\"groups\":[]}.",
     );
@@ -83,6 +84,11 @@ mod tests {
         assert!(p.contains("bản convert"));
         assert!(!p.contains("{RAW}"));
         assert!(!p.contains("Chỉ trả về nhóm có mục số [1]"));
+    }
+
+    #[test]
+    fn the_merge_prompt_forbids_renaming_titles() {
+        assert!(merge_prompt(false, "Chinese").contains("chức danh"));
     }
 
     #[test]
