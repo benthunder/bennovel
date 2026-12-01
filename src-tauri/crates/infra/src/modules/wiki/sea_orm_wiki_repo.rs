@@ -8,7 +8,8 @@ use crate::entities::{
 use crate::{begin_write, db_err, new_uid};
 use bennovel_core::modules::wiki::noun_rules::heading_paragraph;
 use bennovel_core::modules::wiki::{
-    EntryFields, NewRelation, WikiEntry, WikiMeta, WikiNote, WikiRelation, WikiRepo,
+    EntryFields, NewRelation, WikiBookSettings, WikiEntry, WikiEntryStore, WikiMergeStore,
+    WikiMeta, WikiNote, WikiReader, WikiRelation, WikiRelationStore,
 };
 use bennovel_core::shared::AppError;
 use sea_orm::sea_query::{Expr, OnConflict, Query, SelectStatement};
@@ -96,7 +97,7 @@ pub(super) fn json(v: &[String]) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
 }
 
-impl WikiRepo for SeaOrmWikiRepo {
+impl WikiReader for SeaOrmWikiRepo {
     async fn entries(&self, novel_id: i64) -> Result<Vec<WikiEntry>, AppError> {
         use wiki_entry::Column as C;
         let rows = entry_select()
@@ -171,53 +172,6 @@ impl WikiRepo for SeaOrmWikiRepo {
             .collect())
     }
 
-    async fn remove_entries(&self, uids: &[String], at: i64) -> Result<usize, AppError> {
-        let tx = begin_write(&self.db).await?;
-        let live: Vec<String> = wiki_entry::Entity::find()
-            .select_only()
-            .column(wiki_entry::Column::Uid)
-            .filter(wiki_entry::Column::Uid.is_in(uids))
-            .filter(wiki_entry::Column::Deleted.eq(false))
-            .into_tuple()
-            .all(&tx)
-            .await
-            .map_err(db_err)?;
-        if live.is_empty() {
-            return Ok(0);
-        }
-        wiki_entry::Entity::update_many()
-            .col_expr(wiki_entry::Column::Deleted, Expr::value(true))
-            .col_expr(wiki_entry::Column::UpdatedAt, Expr::value(at))
-            .filter(wiki_entry::Column::Uid.is_in(&live))
-            .exec(&tx)
-            .await
-            .map_err(db_err)?;
-        wiki_relation::Entity::update_many()
-            .col_expr(wiki_relation::Column::Deleted, Expr::value(true))
-            .col_expr(wiki_relation::Column::UpdatedAt, Expr::value(at))
-            .filter(
-                Condition::any()
-                    .add(wiki_relation::Column::FromUid.is_in(&live))
-                    .add(wiki_relation::Column::ToUid.is_in(&live)),
-            )
-            .exec(&tx)
-            .await
-            .map_err(db_err)?;
-        tx.commit().await.map_err(db_err)?;
-        Ok(live.len())
-    }
-
-    async fn remove_relation(&self, uid: &str, at: i64) -> Result<(), AppError> {
-        wiki_relation::Entity::update_many()
-            .col_expr(wiki_relation::Column::Deleted, Expr::value(true))
-            .col_expr(wiki_relation::Column::UpdatedAt, Expr::value(at))
-            .filter(wiki_relation::Column::Uid.eq(uid))
-            .exec(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(())
-    }
-
     async fn entry(&self, uid: &str) -> Result<Option<(i64, WikiEntry)>, AppError> {
         let row = entry_select()
             .filter(wiki_entry::Column::Uid.eq(uid))
@@ -226,34 +180,6 @@ impl WikiRepo for SeaOrmWikiRepo {
             .await
             .map_err(db_err)?;
         Ok(row.map(|r| (r.novel_id, WikiEntry::from(r))))
-    }
-
-    async fn set_aliases(
-        &self,
-        uid: &str,
-        aliases: &[String],
-        blocked: &[String],
-        at: i64,
-    ) -> Result<(), AppError> {
-        wiki_entry::Entity::update_many()
-            .col_expr(wiki_entry::Column::Aliases, Expr::value(json(aliases)))
-            .col_expr(wiki_entry::Column::Blocked, Expr::value(json(blocked)))
-            .col_expr(wiki_entry::Column::UpdatedAt, Expr::value(at))
-            .filter(wiki_entry::Column::Uid.eq(uid))
-            .exec(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(())
-    }
-
-    async fn set_blocked(&self, uid: &str, blocked: &[String]) -> Result<(), AppError> {
-        wiki_entry::Entity::update_many()
-            .col_expr(wiki_entry::Column::Blocked, Expr::value(json(blocked)))
-            .filter(wiki_entry::Column::Uid.eq(uid))
-            .exec(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(())
     }
 
     async fn relation_kind_named(
@@ -287,45 +213,6 @@ impl WikiRepo for SeaOrmWikiRepo {
             .map(|r| (r.uid, r.deleted)))
     }
 
-    async fn revive_relation(&self, uid: &str, note: &str, at: i64) -> Result<(), AppError> {
-        let mut update = wiki_relation::Entity::update_many()
-            .col_expr(wiki_relation::Column::Deleted, Expr::value(false))
-            .col_expr(wiki_relation::Column::UpdatedAt, Expr::value(at));
-        if !note.is_empty() {
-            update = update.col_expr(wiki_relation::Column::Note, Expr::value(note));
-        }
-        update
-            .filter(wiki_relation::Column::Uid.eq(uid))
-            .exec(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(())
-    }
-
-    async fn insert_relation(&self, n: &NewRelation, at: i64) -> Result<String, AppError> {
-        let uid = new_uid(&self.db).await?;
-        let row = wiki_relation::ActiveModel {
-            uid: Set(uid.clone()),
-            novel_id: Set(n.novel_id),
-            from_uid: Set(n.from_uid.clone()),
-            to_uid: Set(n.to_uid.clone()),
-            kind: Set(n.kind.clone()),
-            note: Set(n.note.clone()),
-            first_chapter: Set(n.first_chapter),
-            deleted: Set(false),
-            updated_at: Set(at),
-            labels: Set(serde_json::to_string(&n.labels).unwrap_or_else(|_| "{}".into())),
-            embedding: Set(None),
-            model: Set(None),
-            ..Default::default()
-        };
-        wiki_relation::Entity::insert(row)
-            .exec_without_returning(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(uid)
-    }
-
     async fn entry_named(&self, novel_id: i64, name: &str) -> Result<Option<String>, AppError> {
         wiki_entry::Entity::find()
             .select_only()
@@ -336,41 +223,6 @@ impl WikiRepo for SeaOrmWikiRepo {
             .one(&self.db)
             .await
             .map_err(db_err)
-    }
-
-    async fn update_entry(&self, uid: &str, f: &EntryFields, at: i64) -> Result<(), AppError> {
-        let mut row = written(f, at);
-        row.deleted = Set(false);
-        wiki_entry::Entity::update_many()
-            .set(row)
-            .filter(wiki_entry::Column::Uid.eq(uid))
-            .exec(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(())
-    }
-
-    async fn insert_entry(
-        &self,
-        novel_id: i64,
-        f: &EntryFields,
-        first_chapter: Option<i64>,
-        at: i64,
-    ) -> Result<String, AppError> {
-        let uid = new_uid(&self.db).await?;
-        let mut row = written(f, at);
-        row.uid = Set(uid.clone());
-        row.novel_id = Set(novel_id);
-        row.summary = Set(String::new());
-        row.first_chapter = Set(first_chapter);
-        row.deleted = Set(false);
-        row.blocked = Set("[]".into());
-        row.lang_source = Set(self.names_lang(novel_id).await?);
-        wiki_entry::Entity::insert(row)
-            .exec_without_returning(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(uid)
     }
 
     async fn book_lang(&self, novel_id: i64) -> Result<String, AppError> {
@@ -395,26 +247,6 @@ impl WikiRepo for SeaOrmWikiRepo {
             return Ok(lang);
         }
         self.original_lang(novel_id).await
-    }
-
-    async fn set_level(
-        &self,
-        uid: &str,
-        rank: i64,
-        meta: &WikiMeta,
-        at: i64,
-    ) -> Result<(), AppError> {
-        let meta = serde_json::to_string(meta).unwrap_or_else(|_| "{}".into());
-        wiki_entry::Entity::update_many()
-            .col_expr(wiki_entry::Column::Rank, Expr::value(rank))
-            .col_expr(wiki_entry::Column::Meta, Expr::value(meta))
-            .col_expr(wiki_entry::Column::Source, Expr::value("user"))
-            .col_expr(wiki_entry::Column::UpdatedAt, Expr::value(at))
-            .filter(wiki_entry::Column::Uid.eq(uid))
-            .exec(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(())
     }
 
     async fn entry_by_name(
@@ -462,26 +294,6 @@ impl WikiRepo for SeaOrmWikiRepo {
         Ok(self.entry(&uid).await?.map(|(_, e)| (e, removed)))
     }
 
-    async fn put_note(&self, note: &WikiNote) -> Result<(), AppError> {
-        use wiki_note::Column as C;
-        let row = wiki_note::ActiveModel {
-            entry_uid: Set(note.entry_uid.clone()),
-            lang: Set(note.lang.clone()),
-            chapter: Set(note.chapter),
-            summary: Set(note.summary.clone()),
-        };
-        wiki_note::Entity::insert(row)
-            .on_conflict(
-                OnConflict::columns([C::EntryUid, C::Lang, C::Chapter])
-                    .update_column(C::Summary)
-                    .to_owned(),
-            )
-            .exec_without_returning(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(())
-    }
-
     async fn is_chapter_title(&self, novel_id: i64, name: &str) -> Result<bool, AppError> {
         use segment::Column as C;
         let text = serde_json::to_string(&[name.trim()]).unwrap_or_default();
@@ -512,6 +324,305 @@ impl WikiRepo for SeaOrmWikiRepo {
         Ok(false)
     }
 
+    async fn name_holder(
+        &self,
+        novel_id: i64,
+        name: &str,
+        uid: &str,
+    ) -> Result<Option<(String, bool)>, AppError> {
+        wiki_entry::Entity::find()
+            .select_only()
+            .column(wiki_entry::Column::Uid)
+            .column(wiki_entry::Column::Deleted)
+            .filter(wiki_entry::Column::NovelId.eq(novel_id))
+            .filter(wiki_entry::Column::Name.eq(name))
+            .filter(wiki_entry::Column::Uid.ne(uid))
+            .into_tuple()
+            .one(&self.db)
+            .await
+            .map_err(db_err)
+    }
+
+    async fn skips(&self, novel_id: i64) -> Result<HashSet<String>, AppError> {
+        let keys: Vec<String> = wiki_merge_skip::Entity::find()
+            .select_only()
+            .column(wiki_merge_skip::Column::Uids)
+            .filter(wiki_merge_skip::Column::NovelId.eq(novel_id))
+            .into_tuple()
+            .all(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(keys.into_iter().collect())
+    }
+}
+
+impl WikiEntryStore for SeaOrmWikiRepo {
+    async fn remove_entries(&self, uids: &[String], at: i64) -> Result<usize, AppError> {
+        let tx = begin_write(&self.db).await?;
+        let live: Vec<String> = wiki_entry::Entity::find()
+            .select_only()
+            .column(wiki_entry::Column::Uid)
+            .filter(wiki_entry::Column::Uid.is_in(uids))
+            .filter(wiki_entry::Column::Deleted.eq(false))
+            .into_tuple()
+            .all(&tx)
+            .await
+            .map_err(db_err)?;
+        if live.is_empty() {
+            return Ok(0);
+        }
+        wiki_entry::Entity::update_many()
+            .col_expr(wiki_entry::Column::Deleted, Expr::value(true))
+            .col_expr(wiki_entry::Column::UpdatedAt, Expr::value(at))
+            .filter(wiki_entry::Column::Uid.is_in(&live))
+            .exec(&tx)
+            .await
+            .map_err(db_err)?;
+        wiki_relation::Entity::update_many()
+            .col_expr(wiki_relation::Column::Deleted, Expr::value(true))
+            .col_expr(wiki_relation::Column::UpdatedAt, Expr::value(at))
+            .filter(
+                Condition::any()
+                    .add(wiki_relation::Column::FromUid.is_in(&live))
+                    .add(wiki_relation::Column::ToUid.is_in(&live)),
+            )
+            .exec(&tx)
+            .await
+            .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(live.len())
+    }
+
+    async fn set_aliases(
+        &self,
+        uid: &str,
+        aliases: &[String],
+        blocked: &[String],
+        at: i64,
+    ) -> Result<(), AppError> {
+        wiki_entry::Entity::update_many()
+            .col_expr(wiki_entry::Column::Aliases, Expr::value(json(aliases)))
+            .col_expr(wiki_entry::Column::Blocked, Expr::value(json(blocked)))
+            .col_expr(wiki_entry::Column::UpdatedAt, Expr::value(at))
+            .filter(wiki_entry::Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn set_blocked(&self, uid: &str, blocked: &[String]) -> Result<(), AppError> {
+        wiki_entry::Entity::update_many()
+            .col_expr(wiki_entry::Column::Blocked, Expr::value(json(blocked)))
+            .filter(wiki_entry::Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn update_entry(&self, uid: &str, f: &EntryFields, at: i64) -> Result<(), AppError> {
+        let mut row = written(f, at);
+        row.deleted = Set(false);
+        wiki_entry::Entity::update_many()
+            .set(row)
+            .filter(wiki_entry::Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn insert_entry(
+        &self,
+        novel_id: i64,
+        f: &EntryFields,
+        first_chapter: Option<i64>,
+        at: i64,
+    ) -> Result<String, AppError> {
+        let uid = new_uid(&self.db).await?;
+        let mut row = written(f, at);
+        row.uid = Set(uid.clone());
+        row.novel_id = Set(novel_id);
+        row.summary = Set(String::new());
+        row.first_chapter = Set(first_chapter);
+        row.deleted = Set(false);
+        row.blocked = Set("[]".into());
+        row.lang_source = Set(self.names_lang(novel_id).await?);
+        wiki_entry::Entity::insert(row)
+            .exec_without_returning(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(uid)
+    }
+
+    async fn set_level(
+        &self,
+        uid: &str,
+        rank: i64,
+        meta: &WikiMeta,
+        at: i64,
+    ) -> Result<(), AppError> {
+        let meta = serde_json::to_string(meta).unwrap_or_else(|_| "{}".into());
+        wiki_entry::Entity::update_many()
+            .col_expr(wiki_entry::Column::Rank, Expr::value(rank))
+            .col_expr(wiki_entry::Column::Meta, Expr::value(meta))
+            .col_expr(wiki_entry::Column::Source, Expr::value("user"))
+            .col_expr(wiki_entry::Column::UpdatedAt, Expr::value(at))
+            .filter(wiki_entry::Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn put_note(&self, note: &WikiNote) -> Result<(), AppError> {
+        use wiki_note::Column as C;
+        let row = wiki_note::ActiveModel {
+            entry_uid: Set(note.entry_uid.clone()),
+            lang: Set(note.lang.clone()),
+            chapter: Set(note.chapter),
+            summary: Set(note.summary.clone()),
+        };
+        wiki_note::Entity::insert(row)
+            .on_conflict(
+                OnConflict::columns([C::EntryUid, C::Lang, C::Chapter])
+                    .update_column(C::Summary)
+                    .to_owned(),
+            )
+            .exec_without_returning(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn free_name(&self, uid: &str, at: i64) -> Result<(), AppError> {
+        let Some(row) = wiki_entry::Entity::find()
+            .filter(wiki_entry::Column::Uid.eq(uid))
+            .filter(wiki_entry::Column::Deleted.eq(true))
+            .one(&self.db)
+            .await
+            .map_err(db_err)?
+        else {
+            return Ok(());
+        };
+        let name = format!("{} #{}", row.name, row.uid);
+        let mut row: wiki_entry::ActiveModel = row.into();
+        row.name = Set(name);
+        row.updated_at = Set(at);
+        wiki_entry::Entity::update(row)
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn set_first_chapter(&self, uid: &str, first: Option<i64>) -> Result<(), AppError> {
+        wiki_entry::Entity::update_many()
+            .col_expr(wiki_entry::Column::FirstChapter, Expr::value(first))
+            .filter(wiki_entry::Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn set_entry_words(
+        &self,
+        uid: &str,
+        names: &BTreeMap<String, String>,
+        summaries: &BTreeMap<String, String>,
+        at: Option<i64>,
+    ) -> Result<(), AppError> {
+        use wiki_entry::Column as C;
+        let mut update = wiki_entry::Entity::update_many()
+            .col_expr(C::Names, Expr::value(map_json(names)))
+            .col_expr(C::Summaries, Expr::value(map_json(summaries)));
+        if let Some(at) = at {
+            update = update.col_expr(C::UpdatedAt, Expr::value(at));
+        }
+        update
+            .filter(C::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+}
+
+impl WikiRelationStore for SeaOrmWikiRepo {
+    async fn remove_relation(&self, uid: &str, at: i64) -> Result<(), AppError> {
+        wiki_relation::Entity::update_many()
+            .col_expr(wiki_relation::Column::Deleted, Expr::value(true))
+            .col_expr(wiki_relation::Column::UpdatedAt, Expr::value(at))
+            .filter(wiki_relation::Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn revive_relation(&self, uid: &str, note: &str, at: i64) -> Result<(), AppError> {
+        let mut update = wiki_relation::Entity::update_many()
+            .col_expr(wiki_relation::Column::Deleted, Expr::value(false))
+            .col_expr(wiki_relation::Column::UpdatedAt, Expr::value(at));
+        if !note.is_empty() {
+            update = update.col_expr(wiki_relation::Column::Note, Expr::value(note));
+        }
+        update
+            .filter(wiki_relation::Column::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn insert_relation(&self, n: &NewRelation, at: i64) -> Result<String, AppError> {
+        let uid = new_uid(&self.db).await?;
+        let row = wiki_relation::ActiveModel {
+            uid: Set(uid.clone()),
+            novel_id: Set(n.novel_id),
+            from_uid: Set(n.from_uid.clone()),
+            to_uid: Set(n.to_uid.clone()),
+            kind: Set(n.kind.clone()),
+            note: Set(n.note.clone()),
+            first_chapter: Set(n.first_chapter),
+            deleted: Set(false),
+            updated_at: Set(at),
+            labels: Set(serde_json::to_string(&n.labels).unwrap_or_else(|_| "{}".into())),
+            embedding: Set(None),
+            model: Set(None),
+            ..Default::default()
+        };
+        wiki_relation::Entity::insert(row)
+            .exec_without_returning(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(uid)
+    }
+
+    async fn set_relation_labels(
+        &self,
+        uid: &str,
+        labels: &BTreeMap<String, String>,
+        at: Option<i64>,
+    ) -> Result<(), AppError> {
+        use wiki_relation::Column as C;
+        let mut update =
+            wiki_relation::Entity::update_many().col_expr(C::Labels, Expr::value(map_json(labels)));
+        if let Some(at) = at {
+            update = update.col_expr(C::UpdatedAt, Expr::value(at));
+        }
+        update
+            .filter(C::Uid.eq(uid))
+            .exec(&self.db)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+}
+
+impl WikiMergeStore for SeaOrmWikiRepo {
     async fn move_relations(&self, from: &str, into: &str, at: i64) -> Result<(), AppError> {
         use wiki_relation::Column as C;
         let tx = begin_write(&self.db).await?;
@@ -583,56 +694,22 @@ impl WikiRepo for SeaOrmWikiRepo {
         tx.commit().await.map_err(db_err)
     }
 
-    async fn name_holder(
-        &self,
-        novel_id: i64,
-        name: &str,
-        uid: &str,
-    ) -> Result<Option<(String, bool)>, AppError> {
-        wiki_entry::Entity::find()
-            .select_only()
-            .column(wiki_entry::Column::Uid)
-            .column(wiki_entry::Column::Deleted)
-            .filter(wiki_entry::Column::NovelId.eq(novel_id))
-            .filter(wiki_entry::Column::Name.eq(name))
-            .filter(wiki_entry::Column::Uid.ne(uid))
-            .into_tuple()
-            .one(&self.db)
-            .await
-            .map_err(db_err)
-    }
-
-    async fn free_name(&self, uid: &str, at: i64) -> Result<(), AppError> {
-        let Some(row) = wiki_entry::Entity::find()
-            .filter(wiki_entry::Column::Uid.eq(uid))
-            .filter(wiki_entry::Column::Deleted.eq(true))
-            .one(&self.db)
-            .await
-            .map_err(db_err)?
-        else {
-            return Ok(());
+    async fn add_skip(&self, novel_id: i64, key: &str, at: i64) -> Result<(), AppError> {
+        let row = wiki_merge_skip::ActiveModel {
+            novel_id: Set(novel_id),
+            uids: Set(key.into()),
+            created_at: Set(at),
         };
-        let name = format!("{} #{}", row.name, row.uid);
-        let mut row: wiki_entry::ActiveModel = row.into();
-        row.name = Set(name);
-        row.updated_at = Set(at);
-        wiki_entry::Entity::update(row)
-            .exec(&self.db)
+        wiki_merge_skip::Entity::insert(row)
+            .on_conflict_do_nothing()
+            .exec_without_returning(&self.db)
             .await
             .map_err(db_err)?;
         Ok(())
     }
+}
 
-    async fn set_first_chapter(&self, uid: &str, first: Option<i64>) -> Result<(), AppError> {
-        wiki_entry::Entity::update_many()
-            .col_expr(wiki_entry::Column::FirstChapter, Expr::value(first))
-            .filter(wiki_entry::Column::Uid.eq(uid))
-            .exec(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(())
-    }
-
+impl WikiBookSettings for SeaOrmWikiRepo {
     async fn set_auto(&self, novel_id: i64, auto: bool) -> Result<(), AppError> {
         let row = wiki_book::ActiveModel {
             novel_id: Set(novel_id),
@@ -664,74 +741,6 @@ impl WikiRepo for SeaOrmWikiRepo {
                     .to_owned(),
             )
             .exec_without_returning(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(())
-    }
-
-    async fn skips(&self, novel_id: i64) -> Result<HashSet<String>, AppError> {
-        let keys: Vec<String> = wiki_merge_skip::Entity::find()
-            .select_only()
-            .column(wiki_merge_skip::Column::Uids)
-            .filter(wiki_merge_skip::Column::NovelId.eq(novel_id))
-            .into_tuple()
-            .all(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(keys.into_iter().collect())
-    }
-
-    async fn add_skip(&self, novel_id: i64, key: &str, at: i64) -> Result<(), AppError> {
-        let row = wiki_merge_skip::ActiveModel {
-            novel_id: Set(novel_id),
-            uids: Set(key.into()),
-            created_at: Set(at),
-        };
-        wiki_merge_skip::Entity::insert(row)
-            .on_conflict_do_nothing()
-            .exec_without_returning(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(())
-    }
-
-    async fn set_entry_words(
-        &self,
-        uid: &str,
-        names: &BTreeMap<String, String>,
-        summaries: &BTreeMap<String, String>,
-        at: Option<i64>,
-    ) -> Result<(), AppError> {
-        use wiki_entry::Column as C;
-        let mut update = wiki_entry::Entity::update_many()
-            .col_expr(C::Names, Expr::value(map_json(names)))
-            .col_expr(C::Summaries, Expr::value(map_json(summaries)));
-        if let Some(at) = at {
-            update = update.col_expr(C::UpdatedAt, Expr::value(at));
-        }
-        update
-            .filter(C::Uid.eq(uid))
-            .exec(&self.db)
-            .await
-            .map_err(db_err)?;
-        Ok(())
-    }
-
-    async fn set_relation_labels(
-        &self,
-        uid: &str,
-        labels: &BTreeMap<String, String>,
-        at: Option<i64>,
-    ) -> Result<(), AppError> {
-        use wiki_relation::Column as C;
-        let mut update =
-            wiki_relation::Entity::update_many().col_expr(C::Labels, Expr::value(map_json(labels)));
-        if let Some(at) = at {
-            update = update.col_expr(C::UpdatedAt, Expr::value(at));
-        }
-        update
-            .filter(C::Uid.eq(uid))
-            .exec(&self.db)
             .await
             .map_err(db_err)?;
         Ok(())

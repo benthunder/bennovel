@@ -54,7 +54,8 @@ pub use merge_queue_service::WikiMergeQueueService;
 pub use merge_records::MergeRecords;
 pub use merge_service::WikiMergeService;
 pub use ports::{
-    ChapterFactsRepo, MergeQueueRepo, NameIndex, PassageRepo, TranslationRewriter, WikiRepo,
+    ChapterFactsRepo, MergeQueueRepo, NameIndex, PassageRepo, TranslationRewriter,
+    WikiBookSettings, WikiEntryStore, WikiMergeStore, WikiReader, WikiRelationStore, WikiRepo,
     WikiUpgradeRepo,
 };
 pub use recall_service::WikiRecallService;

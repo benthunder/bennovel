@@ -1,11 +1,11 @@
 use super::relation_kind::{rel_kind_in, rel_type};
-use super::{NewRelation, WikiRepo};
+use super::{NewRelation, WikiReader, WikiRelationStore};
 use crate::shared::{now_ms, AppError};
 use std::collections::BTreeMap;
 
 /// Adds the relation `ask` (its `kind` is a type code or free words in `lang`), or brings
 /// it back. None when the user removed it and the AI asks again.
-pub(crate) async fn relate<R: WikiRepo>(
+pub(crate) async fn relate<R: WikiReader + WikiRelationStore>(
     repo: &R,
     mut ask: NewRelation,
     lang: &str,
@@ -41,6 +41,7 @@ pub(crate) async fn relate<R: WikiRepo>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::wiki::{WikiReader, WikiRelationStore};
     use crate::testing::FakeWikiRepo;
 
     fn ask(kind: &str) -> NewRelation {

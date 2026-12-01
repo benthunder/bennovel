@@ -171,6 +171,7 @@ fn ask_all(
 mod tests {
     use super::*;
     use crate::modules::wiki::{NewRelation, WikiEntry};
+    use crate::modules::wiki::{WikiReader, WikiRelationStore};
     use crate::testing::{wiki_entry, FakeWikiRepo, FnChat};
     use serde_json::{json, Value};
 

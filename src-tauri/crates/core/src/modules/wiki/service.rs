@@ -255,6 +255,7 @@ fn invalid(code: &str) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::wiki::WikiReader;
     use crate::testing::{FakeNameIndex, FakeTranslationRewriter, FakeWikiRepo};
 
     fn repo() -> FakeWikiRepo {

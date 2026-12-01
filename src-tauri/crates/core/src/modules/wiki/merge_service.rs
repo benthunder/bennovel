@@ -550,6 +550,7 @@ fn invalid(code: &str) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::wiki::{WikiMergeStore, WikiReader};
     use crate::testing::{
         FakeChapterFactsRepo, FakeNameIndex, FakeTranslationRewriter, FakeWikiRepo,
     };

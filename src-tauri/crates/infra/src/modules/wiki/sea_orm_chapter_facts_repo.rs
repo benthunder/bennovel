@@ -158,7 +158,8 @@ mod tests {
     use super::*;
     use crate::modules::wiki::SeaOrmWikiRepo;
     use crate::testing::{seed_book, seed_chapters, test_db};
-    use bennovel_core::modules::wiki::{WikiLearnService, WikiRepo};
+    use bennovel_core::modules::wiki::WikiLearnService;
+    use bennovel_core::modules::wiki::WikiReader;
 
     async fn keep(db: &DatabaseConnection, chapter_id: i64, lang: &str, found: &[&str], at: i64) {
         let found: Vec<String> = found.iter().map(|f| f.to_string()).collect();

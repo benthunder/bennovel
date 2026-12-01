@@ -46,6 +46,7 @@ fn missing() -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::wiki::WikiEntryStore;
     use crate::testing::FakeWikiRepo;
 
     fn input(uid: Option<&str>, name: &str) -> WikiEntryInput {
