@@ -719,14 +719,6 @@ pub fn schema_version() -> i64 {
     MIGRATIONS.len() as i64
 }
 
-pub fn get_state(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
-    use rusqlite::OptionalExtension;
-    conn.query_row("select value from sync_state where key = ?1", [key], |r| {
-        r.get(0)
-    })
-    .optional()
-}
-
 pub fn set_state(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
     conn.execute(
         "insert into sync_state (key, value) values (?1, ?2)

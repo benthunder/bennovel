@@ -8,6 +8,8 @@ mod db_err;
 pub mod entities;
 pub mod modules;
 mod new_uid;
+mod segment_blocks;
+mod state_value;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
@@ -17,3 +19,5 @@ pub use db_connect::{connect, BUSY_TIMEOUT};
 pub use db_err::db_err;
 pub use new_uid::new_uid;
 pub use sea_orm::DatabaseConnection;
+pub use segment_blocks::{put_blocks, write_blocks};
+pub use state_value::{get_state, set_state};

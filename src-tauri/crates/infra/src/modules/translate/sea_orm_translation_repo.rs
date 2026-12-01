@@ -1,19 +1,16 @@
 use crate::entities::{
     ai_book, chapter, chapter_translation as text, glossary_entry, novel, segment,
 };
-use crate::{begin_write, chapter_at, chapter_ids, db_err};
+use crate::{begin_write, chapter_at, chapter_ids, db_err, put_blocks, write_blocks};
 use bennovel_core::modules::translate::{
     ChapterVersion, DraftPart, DraftText, Mark, PublishedText, SavedText, SourceText,
     TranslationRepo, Version,
 };
-use bennovel_core::shared::block::{paragraphs, segment_of, segment_paragraph};
+use bennovel_core::shared::block::{paragraphs, segment_paragraph};
 use bennovel_core::shared::{now_iso, AppError};
 use sea_orm::sea_query::{Expr, ExprTrait, Func, OnConflict};
 use sea_orm::ActiveValue::Set;
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder,
-    QuerySelect,
-};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 /// `TranslationRepo` on the library file through SeaORM.
 pub struct SeaOrmTranslationRepo {
@@ -100,58 +97,6 @@ impl SeaOrmTranslationRepo {
             .filter(text::Column::Style.is_not_null())
             .filter(text::Column::State.eq("published"))
     }
-}
-
-/// The segments of one version of a chapter.
-fn segments_of(at: &ChapterVersion) -> sea_orm::DeleteMany<segment::Entity> {
-    segment::Entity::delete_many()
-        .filter(segment::Column::ChapterId.eq(at.chapter_id))
-        .filter(segment::Column::Lang.eq(&at.lang))
-        .filter(segment::Column::Style.eq(&at.style))
-}
-
-/// Writes `blocks` as the segments at positions `start..`, replacing those there; an
-/// empty block leaves no segment at its position.
-async fn put_blocks(
-    db: &impl ConnectionTrait,
-    at: &ChapterVersion,
-    start: usize,
-    blocks: &[String],
-) -> Result<(), AppError> {
-    for (k, block) in blocks.iter().enumerate() {
-        let position = (start + k) as i64;
-        let Some((kind, content)) = segment_of(block) else {
-            segments_of(at)
-                .filter(segment::Column::Position.eq(position))
-                .exec(db)
-                .await
-                .map_err(db_err)?;
-            continue;
-        };
-        let row = segment::ActiveModel {
-            chapter_id: Set(at.chapter_id),
-            lang: Set(at.lang.clone()),
-            style: Set(at.style.clone()),
-            position: Set(position),
-            r#type: Set(kind.to_string()),
-            content: Set(content),
-            ..Default::default()
-        };
-        let upsert = OnConflict::columns([
-            segment::Column::ChapterId,
-            segment::Column::Lang,
-            segment::Column::Style,
-            segment::Column::Position,
-        ])
-        .update_columns([segment::Column::Type, segment::Column::Content])
-        .to_owned();
-        segment::Entity::insert(row)
-            .on_conflict(upsert)
-            .exec_without_returning(db)
-            .await
-            .map_err(db_err)?;
-    }
-    Ok(())
 }
 
 /// The AI row of a version, for an insert.
@@ -358,8 +303,7 @@ impl TranslationRepo for SeaOrmTranslationRepo {
             .exec_without_returning(&tx)
             .await
             .map_err(db_err)?;
-        segments_of(&saved.at).exec(&tx).await.map_err(db_err)?;
-        put_blocks(&tx, &saved.at, 0, &saved.paragraphs).await?;
+        write_blocks(&tx, &saved.at, &saved.paragraphs).await?;
         tx.commit().await.map_err(db_err)
     }
 
