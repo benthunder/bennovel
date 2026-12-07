@@ -5,6 +5,7 @@ set -euo pipefail
 
 cargo fetch --manifest-path src-tauri/Cargo.toml
 REGISTRY="${CARGO_HOME:-$HOME/.cargo}/registry/src"
+PATCHED=()
 
 # Replaces in every file matching $1; requires at least one match per file.
 patch_files() {
@@ -14,6 +15,7 @@ patch_files() {
   for f in $files; do
     PATCH_EXPR="$expr" perl -0pi -e 'BEGIN { $n = 0 } $n += eval($ENV{PATCH_EXPR}); END { exit($n ? 0 : 1) }' "$f" \
       || { echo "patch did not apply to $f: $expr" >&2; exit 1; }
+    PATCHED+=("$(echo "${f#"$REGISTRY"/*/}" | cut -d/ -f1)")
   done
 }
 
@@ -35,3 +37,9 @@ patch_files '*/wry-*/src/wkwebview/mod.rs' 's/objc2_ui_kit::UIColor::systemBackg
 
 # wry sets private WKPreferences keys by KVC; an unknown key throws on older WebKit.
 patch_files '*/wry-*/src/wkwebview/mod.rs' 's/(_preference\.setValue_forKey\(\s*Some\(&_yes\),\s*ns_string!\("(allowsPictureInPictureMediaPlayback|fullScreenEnabled)"\),?\s*\);)/if NSObject::respondsToSelector(&_preference, objc2::sel!(set\u$2:)) || NSObject::respondsToSelector(&_preference, objc2::sel!(_set\u$2:)) { $1 }/g'
+
+# Cargo never rebuilds registry crates when their source changes, so a cached
+# target dir would keep the unpatched code.
+for pkg in $(printf '%s\n' "${PATCHED[@]}" | sort -u); do
+  cargo clean --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios -p "${pkg%-[0-9]*.[0-9]*.[0-9]*}"
+done
