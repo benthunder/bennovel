@@ -17,7 +17,9 @@ import {
   bookImageUrl, closeLocalBook, getLocalSection, imageKey, importBookPath, openLibraryBook, saveLibraryProgress, trackImport, useImportStatus,
   type LibraryPlace, type LocalBook, type LocalSectionMeta
 } from '../lib/localBook';
+import { mix, withRgbVars } from '../lib/colorMix';
 import { fullscreenWanted, isTauriApp, rememberFullscreen, setFullscreen } from '../lib/fullscreen';
+import { observeResize } from '../lib/observeResize';
 import { runOcr } from '../lib/ocr';
 import { load, save as store } from '../lib/storage';
 import { useAsync } from '../lib/useAsync';
@@ -86,7 +88,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   const p = app.readerPrefs;
   const night = p.theme === 'night';
   const theme = READER_THEMES[p.theme];
-  const line = night ? 'var(--color-neutral-700)' : 'color-mix(in srgb, currentColor 14%, transparent)';
+  const line = night ? 'var(--color-neutral-700)' : mix('currentColor', 14);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // The book reads as one long scroll: `span` holds the parts on screen, `index` the
@@ -370,6 +372,8 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   // Heights of the parts dropped above the view: a spacer of that height takes their place,
   // so dropping them never moves the page (and the browser never has to clamp it).
   const dropped = useRef(new Map<number, number>());
+  // Parts added above the one read: they lay out from their end up (see BookPart `fromEnd`).
+  const above = useRef(new Set<number>());
   const partEl = (i: number) => scrollRef.current?.querySelector<HTMLElement>(`[data-part="${i}"]`) ?? null;
 
   /**
@@ -444,15 +448,16 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
     const [a, b] = spanRef.current;
     let next: [number, number] | null = null;
     const first = partEl(a);
-    if (b < total - 1 && partEl(b)?.dataset.ready && partEl(b)!.offsetTop + partEl(b)!.offsetHeight - el.scrollTop - el.clientHeight < el.clientHeight * NEAR_END) {
+    if (b < total - 1 && partEl(b)?.dataset.ready && nearEnd.current.bottom) {
       next = [Math.max(a, b + 2 - MAX_PARTS), b + 1];
       // The parts dropped above leave their height behind.
       for (let i = a; i < next[0]; i++) {
         const cur = partEl(i), after = partEl(i + 1);
         if (cur && after) dropped.current.set(i, after.offsetTop - cur.offsetTop);
       }
-    } else if (a > 0 && first?.dataset.ready && el.scrollTop < first.offsetTop + el.clientHeight * NEAR_END) {
+    } else if (a > 0 && first?.dataset.ready && nearEnd.current.top) {
       next = [a - 1, Math.min(b, a - 2 + MAX_PARTS)];
+      above.current.add(a - 1);
     }
     if (next) {
       spanRef.current = next;
@@ -477,6 +482,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
     landing.current = { target: i, progress: 0 };
     anchor.current = null;
     dropped.current.clear();
+    above.current.clear();
     spanRef.current = [i, i];
     setSpan([i, i]);
     setIndex(i);
@@ -594,6 +600,10 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   // The markers before the first part and after the last: crossing into NEAR_END screens of
   // the view asks for the next part. A part that comes in moves its marker, and `onPartReady`
   // checks again, so a reader at the end of a short part still gets the one after.
+  // What the observer last said about each marker. Measuring again in `grow` could disagree
+  // with it at the edge (exactly NEAR_END away), and the observer doesn't call again while
+  // the marker stays in: the next part never came and the loader spun for good.
+  const nearEnd = useRef({ top: false, bottom: false });
   const topEnd = useRef<HTMLDivElement>(null);
   const bottomEnd = useRef<HTMLDivElement>(null);
   const growRef = useRef(() => {});
@@ -601,7 +611,10 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   useEffect(() => {
     const root = scrollRef.current;
     if (!root || !topEnd.current || !bottomEnd.current) return;
-    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) growRef.current(); },
+    const io = new IntersectionObserver(es => {
+      for (const e of es) nearEnd.current[e.target === topEnd.current ? 'top' : 'bottom'] = e.isIntersecting;
+      if (es.some(e => e.isIntersecting)) growRef.current();
+    },
       { root, rootMargin: `${NEAR_END * 100}% 0px ${NEAR_END * 100}% 0px` });
     io.observe(topEnd.current);
     io.observe(bottomEnd.current);
@@ -612,9 +625,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   useEffect(() => {
     const content = contentRef.current;
     if (!content) return;
-    const ro = new ResizeObserver(() => onResize.current());
-    ro.observe(content);
-    return () => ro.disconnect();
+    return observeResize(content, () => onResize.current());
   }, []);
 
 
@@ -713,7 +724,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   }), [accent, lay.readerH, p.gap, p.fontSize, p.lineH, p.align]);
 
   return (
-    <div className="screen" style={{ overflow: 'hidden', background: theme.bg, color: theme.fg, ...theme.vars }}>
+    <div className="screen" style={{ overflow: 'hidden', background: theme.bg, color: theme.fg, ...withRgbVars(theme.vars) }}>
       {/* On wide screens the open tools panel sits beside the text instead of over it. */}
       <div style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: lay.wide && tools ? lay.toolsW : 0, display: 'flex', flexDirection: 'column', transition: 'right .28s ease' }}>
       <ReaderChrome hidden={immersive.hidden} theme={theme} readPct={readPct} line={line} onHeight={setChromeH}>
@@ -774,7 +785,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
                 return p && p.tag === passageTag(i) && p.rev === (aiRev[i] ?? 0) && p.at.size ? p.at : undefined;
               })()}
               live={liveOf(i)}
-              wiki={wiki} termsFor={termsFor} eager={landing.current?.target === i}
+              wiki={wiki} termsFor={termsFor} eager={landing.current?.target === i} fromEnd={above.current.has(i)}
               onWiki={onWikiAt}
               onTranslate={place && (versionOf(i) || !rawIsView) ? onTranslateAt : undefined} />
           ))}
@@ -796,7 +807,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
             style={{ position: 'fixed', top: langMenu.bottom + 6, right: Math.max(8, window.innerWidth - langMenu.right), minWidth: 190, padding: 6, borderRadius: 16, background: 'var(--glass-bg-strong)', border: '1px solid var(--glass-edge)', color: 'var(--color-text)', boxShadow: 'var(--glass-shadow)' }}>
             {viewLangs.map(l => (
               <button key={l} role="menuitemradio" aria-checked={l === viewLang} onClick={() => pickView(l)}
-                style={{ display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 12px', border: 'none', borderRadius: 10, background: l === viewLang ? 'color-mix(in srgb, var(--color-accent) 16%, transparent)' : 'none', color: 'inherit', font: 'inherit', fontSize: 14, fontWeight: l === viewLang ? 700 : 500, cursor: 'pointer', textAlign: 'left' }}>
+                style={{ display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 12px', border: 'none', borderRadius: 10, background: l === viewLang ? mix('var(--color-accent)', 16) : 'none', color: 'inherit', font: 'inherit', fontSize: 14, fontWeight: l === viewLang ? 700 : 500, cursor: 'pointer', textAlign: 'left' }}>
                 <span>{l === 'raw' ? t('reader.raw') : langLabel(l)}</span>
                 <span style={{ fontSize: 11, opacity: .6 }}>{l === 'raw' ? t('reader.rawSub') : t('reader.viewAi')}</span>
               </button>
@@ -861,7 +872,7 @@ const BookPart = memo(BookPartView, (a, b) => {
 
 type PartProps = Parameters<typeof BookPartView>[0];
 
-function BookPartView({ bookId, index, meta, name, fix, st, color, onReady, onLayout, lastH, marksReady, lang, rev, viewLang, ai, original, onShowOriginal, onTranslate, wiki, termsFor, eager, onWiki, live, passage }: {
+function BookPartView({ bookId, index, meta, name, fix, st, color, onReady, onLayout, lastH, marksReady, lang, rev, viewLang, ai, original, onShowOriginal, onTranslate, wiki, termsFor, eager, fromEnd, onWiki, live, passage }: {
   bookId: number; index: number; meta: LocalSectionMeta | undefined; name: string;
   fix: (s: string) => string; st: PartStyle; color: string;
   onReady: (index: number) => void;
@@ -890,6 +901,12 @@ function BookPartView({ bookId, index, meta, name, fix, st, color, onReady, onLa
   termsFor: (lang: string) => WikiTerms;
   /** Lay out the whole text at once: the part the reader opens at, to land in it right away. */
   eager: boolean;
+  /**
+   * Added above the part being read: lay out its last paragraphs first, then the ones before.
+   * The page is kept still on the part below, so laid out top-down every new batch pushed
+   * the text already shown up the screen (scrolled up into it, the text jumped).
+   */
+  fromEnd: boolean;
   /** `word`: the word tapped in the text, as it is written there. */
   onWiki: (index: number, wiki: Wiki, entry: WikiEntry, lang: string, word: string) => void;
   /** This chapter is read live while it is translated (`watch`): the raw text, each paragraph replaced as its part comes back. */
@@ -956,15 +973,18 @@ function BookPartView({ bookId, index, meta, name, fix, st, color, onReady, onLa
   // Each paragraph is made once (replace rules, wiki names) and kept while more come in;
   // all are made again when what they show changes.
   const made = useMemo<ReactNode[]>(() => [], [data, rawLeft, heading, name, bookId, st.gap, st.fontSize, st.lineH, st.align, wikiAt, terms, cardLang, fix, passage, t]);
-  const upTo = Math.min(shown, data?.paragraphs.length ?? 0);
-  for (let i = made.length; i < upTo; i++) {
+  const n = data?.paragraphs.length ?? 0;
+  const from = fromEnd ? Math.max(0, n - shown) : 0;
+  const upTo = fromEnd ? n : Math.min(shown, n);
+  for (let i = from; i < upTo; i++) {
+    if (i in made) continue;
     const para = data!.paragraphs[i];
     const key = imageKey(para);
     const over = passage?.get(i);
     const waiting = over === null;
     const text = over ?? para;
     // The chapter's own first line repeating the heading shown above.
-    made.push(i === 0 && repeatsHeading(para, [heading, name]) ? null : key !== null ? (
+    made[i] = (i === 0 && repeatsHeading(para, [heading, name]) ? null : key !== null ? (
       // A picture the book can't provide just disappears.
       <img key={i} src={bookImageUrl(bookId, key)} alt="" loading="lazy" decoding="async"
         onError={e => { e.currentTarget.style.display = 'none'; }}
@@ -978,7 +998,7 @@ function BookPartView({ bookId, index, meta, name, fix, st, color, onReady, onLa
       </p>
     ));
   }
-  const body = useMemo(() => made.slice(0, upTo), [made, upTo]);
+  const body = useMemo(() => made.slice(from, upTo), [made, from, upTo]);
   const link: CSSProperties = { border: 'none', background: 'none', font: 'inherit', fontSize: 12, fontWeight: 700, textDecoration: 'underline', cursor: 'pointer', color: 'inherit', padding: 0 };
 
   return (
@@ -1005,7 +1025,7 @@ function BookPartView({ bookId, index, meta, name, fix, st, color, onReady, onLa
           style={{ display: 'flex', alignItems: 'center', gap: '6px 12px', flexWrap: 'wrap', fontSize: 12, marginBottom: 14 }}>
           <span style={{
             display: 'inline-flex', alignItems: 'center', gap: 5, padding: '4px 10px', borderRadius: 999, fontWeight: 700,
-            background: isAi ? 'color-mix(in srgb, var(--color-accent) 18%, transparent)' : 'color-mix(in srgb, currentColor 8%, transparent)',
+            background: isAi ? mix('var(--color-accent)', 18) : mix('currentColor', 8),
             color: isAi ? st.accent : 'inherit', opacity: isAi ? 1 : .75
           }}>
             {isAi && <SparklesIcon size={12} />}

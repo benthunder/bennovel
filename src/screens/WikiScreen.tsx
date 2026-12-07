@@ -8,6 +8,8 @@ import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, LanguagesIcon, PencilIcon
 import { Checkbox, SearchField, Spinner } from '../components/ui';
 import { useI18n } from '../i18n';
 import { AI_LANGS, AiFailure, aiErrorDetail } from '../lib/ai';
+import { mix } from '../lib/colorMix';
+import { observeResize } from '../lib/observeResize';
 import { useAsync } from '../lib/useAsync';
 import { useLayout } from '../lib/useLayout';
 import { useThrottledValue } from '../lib/useThrottledValue';
@@ -146,7 +148,7 @@ export function WikiScreen({ novelId, title }: { novelId: number; title: string;
     const level = wiki && e.kind === 'character' ? levelOf(wiki, e.uid) : null;
     return (
       <div key={e.uid} data-entry={e.name} role={picking ? 'checkbox' : 'button'} aria-checked={picking ? picked.has(e.uid) : undefined} tabIndex={0} className="novel-row"
-        style={{ alignItems: 'flex-start', gap: 10, padding: '12px 14px', borderRadius: 22, background: picking && picked.has(e.uid) ? 'color-mix(in srgb, var(--color-accent) 14%, var(--color-surface))' : 'var(--frost)', minWidth: 0, textAlign: 'left', width: '100%' }}
+        style={{ alignItems: 'flex-start', gap: 10, padding: '12px 14px', borderRadius: 22, background: picking && picked.has(e.uid) ? mix('var(--color-accent)', 14, 'var(--color-surface)') : 'var(--frost)', minWidth: 0, textAlign: 'left', width: '100%' }}
         onClick={() => (picking ? togglePick(e.uid) : setOpen(e))}
         onKeyDown={ev => { if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); if (picking) togglePick(e.uid); else setOpen(e); } }}>
         {picking && (
@@ -232,7 +234,7 @@ export function WikiScreen({ novelId, title }: { novelId: number; title: string;
         {wiki && (
           <>
             {missing > 0 && (
-              <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '12px 14px', borderRadius: 20, background: 'color-mix(in srgb, var(--color-accent) 10%, var(--color-surface))' }}>
+              <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '12px 14px', borderRadius: 20, background: mix('var(--color-accent)', 10, 'var(--color-surface)') }}>
                 <span style={{ flex: '1 1 200px', fontSize: 13 }}>{t('wiki.missing', { n: missing, lang: langName(lang) })}</span>
                 <button className="btn btn-primary" style={{ height: 38, padding: '0 14px', gap: 6 }} disabled={translating} onClick={() => translate()}>
                   {translating ? <Spinner size={13} /> : <SparklesIcon size={14} />}
@@ -326,9 +328,7 @@ function Summary({ text, children }: { text: string; children?: ReactNode }) {
     if (!el) return;
     const measure = () => { if (!expanded) setLong(el.scrollHeight > el.clientHeight + 1); };
     measure();
-    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
-    ro?.observe(el);
-    return () => ro?.disconnect();
+    return observeResize(el, measure);
   }, [text, expanded]);
   const clamp = expanded ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' as const, overflow: 'hidden' };
   return (

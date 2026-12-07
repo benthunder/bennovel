@@ -25,6 +25,8 @@ import './styles/motion.css';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { I18nProvider } from './i18n';
+import { markColorMixSupport } from './lib/colorMix';
+import { startFlexGapPolyfill } from './lib/flexGapPolyfill';
 import { AppStoreProvider } from './store/AppStore';
 
 // Desktop Linux runs in WebKitGTK, which often paints on the CPU (old GPUs get no
@@ -32,6 +34,10 @@ import { AppStoreProvider } from './store/AppStore';
 if (/Linux/.test(navigator.userAgent) && !/Android|Chrome|Firefox/.test(navigator.userAgent)) {
   document.documentElement.dataset.engine = 'webkitgtk';
 }
+
+// The iOS 12 WebView lacks color-mix() and flex gap; both are no-ops elsewhere.
+markColorMixSupport(document.documentElement);
+startFlexGapPolyfill(document.body);
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { mix } from '../lib/colorMix';
+import { observeResize } from '../lib/observeResize';
 import { useLayout } from '../lib/useLayout';
 import type { ReaderThemeStyle } from '../store/AppStore';
 
@@ -94,9 +96,7 @@ export function ReaderChrome({ hidden, theme, readPct, line, onHeight, children 
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => onHeight(el.offsetHeight));
-    ro.observe(el);
-    return () => ro.disconnect();
+    return observeResize(el, () => onHeight(el.offsetHeight));
   }, []);
 
   return (
@@ -104,7 +104,7 @@ export function ReaderChrome({ hidden, theme, readPct, line, onHeight, children 
     <div ref={ref} data-testid="reader-chrome" data-hidden={hidden} className={theme.still ? undefined : 'reader-chrome--glass'}
       style={{
         position: 'absolute', top: 0, left: 0, right: 0, zIndex: 20,
-        background: theme.still ? theme.bg : `color-mix(in srgb, ${theme.bg} 90%, transparent)`,
+        background: theme.still ? theme.bg : mix(theme.bg, 90),
         transform: hidden ? `translateY(calc(-100% + ${safeTop} + ${BAR_STRIP}px))` : 'none',
         transition: motion ?? 'transform .25s ease'
       }}>
@@ -168,7 +168,7 @@ export function ReaderStatusBar({ theme, children }: { theme: ReaderThemeStyle; 
       style={{
         flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
         padding: `4px ${lay.readerBarPx}px calc(env(safe-area-inset-bottom, 0px) + 6px)`,
-        background: theme.bg, color: `color-mix(in srgb, ${theme.fg} 62%, transparent)`, fontSize: 11, fontWeight: 600, lineHeight: '16px',
+        background: theme.bg, color: mix(theme.fg, 62), fontSize: 11, fontWeight: 600, lineHeight: '16px',
         fontVariantNumeric: 'tabular-nums', userSelect: 'none'
       }}>
       <time dateTime={now.toISOString()} style={{ flex: 'none' }}>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>

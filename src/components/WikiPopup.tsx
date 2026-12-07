@@ -297,8 +297,22 @@ export function wikiTerms(wiki: Wiki | null, lang: string): WikiTerms {
   for (const [t, b] of best) if (b.entries.length === 1) byTerm.set(t, b.entries[0]);
   if (!byTerm.size) return { re: null, byTerm };
   const alts = [...byTerm.keys()].sort((a, b) => b.length - a.length).map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const word = '[\\p{Script=Latin}\\p{Script=Cyrillic}\\p{Script=Greek}\\p{M}\\p{Nd}]';
-  return { re: new RegExp(`(?<!${word})(?:${alts.join('|')})(?!${word})`, 'gu'), byTerm };
+  return { re: new RegExp(`(?:${alts.join('|')})(?!${WORD_CHAR})`, 'gu'), byTerm };
+}
+
+const WORD_CHAR = '[\\p{Script=Latin}\\p{Script=Cyrillic}\\p{Script=Greek}\\p{M}\\p{Nd}]';
+const ENDS_IN_WORD = new RegExp(`${WORD_CHAR}$`, 'u');
+
+/**
+ * Matches of `re` not preceded by a word character. Done by hand rather than with a
+ * lookbehind, which the iOS 12 WebView cannot parse.
+ */
+function* termMatches(text: string, re: RegExp): Generator<RegExpExecArray> {
+  re.lastIndex = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (!ENDS_IN_WORD.test(text.slice(Math.max(0, m.index - 2), m.index))) yield m;
+    else re.lastIndex = m.index + (text.codePointAt(m.index)! > 0xffff ? 2 : 1);
+  }
 }
 
 /** `text` with the wiki's names bold and tappable; `onPick` gets the word as the text writes it. */
@@ -306,9 +320,9 @@ export function markWikiTerms(text: string, terms: WikiTerms, onPick: (e: WikiEn
   if (!terms.re) return text;
   const out: ReactNode[] = [];
   let at = 0;
-  for (const m of text.matchAll(terms.re)) {
+  for (const m of termMatches(text, terms.re)) {
     const e = terms.byTerm.get(m[0]);
-    if (!e || m.index === undefined) continue;
+    if (!e) continue;
     if (m.index > at) out.push(text.slice(at, m.index));
     const word = m[0];
     out.push(
