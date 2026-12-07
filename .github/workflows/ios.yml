@@ -1,7 +1,7 @@
-name: iOS (unsigned IPA)
+name: iOS (iPad IPA)
 
-# Builds an unsigned iPad-only IPA for iOS 12 and later (arm64).
-# Sign and install it yourself, e.g. with Sideloadly and an Apple ID.
+# Builds an ad-hoc signed iPad-only IPA for iOS 12 and later (arm64).
+# Install it with AppSync Unified on a jailbroken device, or re-sign it with Sideloadly.
 # Runs only by hand, and on pull requests that change this build.
 on:
   pull_request:
@@ -21,7 +21,7 @@ env:
 
 jobs:
   ios:
-    name: iOS (unsigned IPA)
+    name: iOS (iPad IPA)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
@@ -71,6 +71,19 @@ jobs:
       - name: Build IPA
         run: npx tauri ios build --no-sign --target aarch64 --ci --config "$IOS_CONFIG"
 
+      # Unsigned binaries are refused even with AppSync Unified on a jailbroken device;
+      # an ad-hoc signature lets it install there. Sideloadly re-signs it anyway.
+      - name: Ad-hoc sign
+        run: |
+          set -euo pipefail
+          IPA="$(find src-tauri/gen/apple/build -name '*.ipa' | head -1)"
+          rm -rf sign && mkdir sign && unzip -q "$IPA" -d sign
+          APP="$(ls -d sign/Payload/*.app)"
+          find "$APP" -name '*.dylib' -exec codesign --force --sign - {} \;
+          codesign --force --sign - "$APP"
+          codesign --verify --verbose "$APP"
+          rm "$IPA" && (cd sign && zip -qry "$OLDPWD/$IPA" Payload)
+
       # Fails the build if anything raised the floor above iOS 12 or added iPhone.
       - name: Check IPA targets
         run: |
@@ -87,10 +100,10 @@ jobs:
           [ "$PLIST_MIN" = "$IOS_MIN" ] && [ "$BIN_MIN" = "$IOS_MIN" ] || { echo "::error::Expected iOS $IOS_MIN"; exit 1; }
           [ "$FAMILY" = "Array{2}" ] || { echo "::error::Expected iPad only"; exit 1; }
           VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-          mkdir -p out && cp "$IPA" "out/BenNovel_${VERSION}_ipad_ios12_unsigned.ipa"
+          mkdir -p out && cp "$IPA" "out/BenNovel_${VERSION}_ipad_ios12_adhoc.ipa"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: ipad-ios12-unsigned-ipa
+          name: ipad-ios12-ipa
           path: out/*.ipa
           if-no-files-found: error
