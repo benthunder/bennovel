@@ -249,6 +249,12 @@ function useAppState() {
   const [localLast, setLocalLast] = useStored<LocalLast | null>('localLast', null);
   /** The wiki shows relations of no known type ("liên quan đến", the AI's own words) too. */
   const [wikiUnknownRels, setWikiUnknownRels] = useStored<boolean>('wikiUnknownRels', false);
+  /** Low-end mode: the reader keeps fewer chapters laid out, and the app drops its see-through surfaces and motion. */
+  const [lowEnd, setLowEnd] = useStored<boolean>('lowEnd', false);
+  useEffect(() => {
+    if (lowEnd) document.documentElement.dataset.lite = '';
+    else delete document.documentElement.dataset.lite;
+  }, [lowEnd]);
 
   // The app opens on the library (books on the device). The very first launch asks to
   // sign in or use offline, and online mode without an account asks to sign in again.
@@ -302,7 +308,7 @@ function useAppState() {
     push, back, switchTab,
     setContentLang, openLangDialog: () => setLangDialogOpen(true), closeLangDialog: () => setLangDialogOpen(false), setReaderPrefs,
     showToast, markLocalRead, forgetLocal, ...account,
-    libraryRev, aiRev, reloadAi, reloadLibrary, textRev, reloadText, wikiUnknownRels, setWikiUnknownRels
+    libraryRev, aiRev, reloadAi, reloadLibrary, textRev, reloadText, wikiUnknownRels, setWikiUnknownRels, lowEnd, setLowEnd
   };
 }
 

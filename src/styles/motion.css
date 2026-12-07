@@ -177,9 +177,25 @@ button, .chip, .btn, .seg-opt, .input, a { touch-action: manipulation; }
 .app[data-device='tablet'] .dialog-backdrop.is-leaving > *, .app[data-device='desktop'] .dialog-backdrop.is-leaving > * { animation-name: pop-out; }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: .01ms !important; animation-iteration-count: 1 !important;
-    transition-duration: .01ms !important; scroll-behavior: auto !important;
-  }
-  .spinner { animation-duration: .8s !important; animation-iteration-count: infinite !important; }
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  .spinner { animation: nxspin .8s linear infinite !important; }
 }
+
+/* Low-end mode (old devices such as an iPad mini 2): no see-through or gradient
+   surfaces, no soft shadows and no motion, so a repaint is as cheap as it gets. */
+:root[data-lite] {
+  --glass-bg: var(--color-surface, #ffffff);
+  --glass-bg-strong: var(--color-surface, #ffffff);
+  --glass-surface: var(--color-surface, #ffffff);
+  --frost: var(--color-surface, #ffffff);
+  --frost-hover: var(--color-surface, #ffffff);
+  --glass-shadow: none;
+  --frost-shadow: none;
+}
+:root[data-lite] .app { background: var(--color-bg); }
+:root[data-lite] *, :root[data-lite] *::before, :root[data-lite] *::after {
+  /* `none`, not a tiny duration: that makes every property (`all` by default) transition, and
+     the reader's spacer for dropped chapters then read 0 px high for a frame, so the text jumped. */
+  animation: none !important; transition: none !important; scroll-behavior: auto !important;
+}
+:root[data-lite] .spinner { animation: nxspin .8s linear infinite !important; }

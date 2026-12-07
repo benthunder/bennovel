@@ -356,6 +356,8 @@ export const vi: Record<MessageKey, string> = {
   'wiki.mergeIntoSub': 'Chọn mục mà “{name}” thật ra là (biệt danh, cách viết khác). Tên của nó thành tên khác của mục đó.',
   'wiki.mergeIntoSearch': 'Tìm mục…',
   'wiki.mergeIntoBtn': 'Gộp vào…',
+  'lowEnd.title': 'Chế độ máy yếu',
+  'lowEnd.hint': 'Cho máy cũ: chỉ giữ chương đang đọc, chương trước và chương sau; tắt nền trong suốt và hiệu ứng chuyển động.',
   'wiki.unknownRels': 'Hiện quan hệ không xác định trong wiki',
   'wiki.unknownRelsHint': 'Quan hệ không thuộc loại đã biết (sư môn, gia đình, bạn, thù…) đang được ẩn.',
   'wiki.relRelated': 'liên quan đến',

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { BookIcon, CloudIcon, GlobeIcon, LanguagesIcon, LogOutIcon, SlidersIcon, SparklesIcon } from '../components/Icons';
+import { LowEndSwitch } from '../components/LowEndSwitch';
 import { Modal } from '../components/Modal';
 import { GlobalWikiDialog } from '../components/GlobalWikiDialog';
 import { listGlobalWiki } from '../lib/globalWiki';
@@ -111,6 +112,7 @@ export function ProfileScreen() {
               <span className={`switch${app.wikiUnknownRels ? ' switch--on' : ''}`} aria-hidden="true"><span className="switch__knob" /></span>
             </button>
           )}
+          <LowEndSwitch />
           <button className="menu-row" role="switch" aria-checked={app.online} onClick={() => (app.online ? setOfflineAsk(true) : app.goOnline())}>
             <CloudIcon style={{ color: 'var(--color-accent-2-700)' }} />
             <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>

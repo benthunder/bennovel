@@ -181,3 +181,47 @@ test('scrolling up into a chapter still coming in, the text on screen stays put'
   await expect(page.locator('[data-part="3"][data-ready]')).toBeAttached();
   expect(jumps).toEqual([]);
 });
+
+test('low-end mode keeps three chapters, and the text stays put as they come and go', async ({ page }, info) => {
+  test.skip(info.project.name !== 'phone', 'one device is enough');
+  await page.addInitScript(() => localStorage.setItem('bennovel.lowEnd', 'true'));
+  await openLongBook(page, { paras: 40 });
+  await expect(page.locator('html')).toHaveAttribute('data-lite', '');
+  await page.waitForTimeout(300);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  // Down through several chapters, then back up to the first; every visible paragraph is
+  // checked to move only by the scroll itself.
+  const run = (dir: number, frames: number) => page.evaluate(async ({ dir, frames }) => {
+    const el = document.querySelector<HTMLElement>('.nx-scroll')!;
+    const jumps: string[] = [];
+    let most = 0;
+    for (let k = 0; k < frames; k++) {
+      const shown = [...el.querySelectorAll<HTMLElement>('p[data-i]')].filter(p => {
+        const b = p.getBoundingClientRect();
+        return b.bottom > 100 && b.top < el.clientHeight;
+      });
+      const before = shown.map(p => p.getBoundingClientRect().top);
+      const was = el.scrollTop;
+      el.scrollTop += dir * 300;
+      const moved = el.scrollTop - was;
+      await new Promise(r => requestAnimationFrame(r));
+      await new Promise(r => setTimeout(r, 0));
+      shown.forEach((p, n) => {
+        const off = Math.round(p.getBoundingClientRect().top - (before[n] - moved));
+        if (p.isConnected && Math.abs(off) > 1) jumps.push(`${k}: ${off}px in part ${p.closest('[data-part]')?.getAttribute('data-part')}`);
+      });
+      most = Math.max(most, el.querySelectorAll('[data-part]').length);
+    }
+    const parts = [...el.querySelectorAll<HTMLElement>('[data-part]')].map(p => Number(p.dataset.part));
+    return { jumps, most, parts };
+  }, { dir, frames });
+  const down = await run(1, 400);
+  expect(down.most).toBeLessThanOrEqual(3);
+  expect(down.parts[0]).toBeGreaterThan(2);
+  expect(down.jumps).toEqual([]);
+  const up = await run(-1, 600);
+  expect(up.most).toBeLessThanOrEqual(3);
+  expect(up.jumps).toEqual([]);
+  await expect(page.locator('[data-part="0"][data-ready]')).toBeAttached();
+});
