@@ -36,6 +36,8 @@ const NO_RULES: ReplaceRule[] = [];
 
 /** Parts kept on screen at once; the reader adds the next one as you near the end. */
 const MAX_PARTS = 6;
+/** Low-end mode: the part read and the ones before and after it. */
+const MAX_PARTS_LOW_END = 3;
 /**
  * The next part is added only once the reader is nearly through the last one: its end
  * within this many screen heights of the view (the previous part, the same at the top).
@@ -448,15 +450,16 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
     const [a, b] = spanRef.current;
     let next: [number, number] | null = null;
     const first = partEl(a);
+    const most = app.lowEnd ? MAX_PARTS_LOW_END : MAX_PARTS;
     if (b < total - 1 && partEl(b)?.dataset.ready && nearEnd.current.bottom) {
-      next = [Math.max(a, b + 2 - MAX_PARTS), b + 1];
+      next = [Math.max(a, b + 2 - most), b + 1];
       // The parts dropped above leave their height behind.
       for (let i = a; i < next[0]; i++) {
         const cur = partEl(i), after = partEl(i + 1);
         if (cur && after) dropped.current.set(i, after.offsetTop - cur.offsetTop);
       }
     } else if (a > 0 && first?.dataset.ready && nearEnd.current.top) {
-      next = [a - 1, Math.min(b, a - 2 + MAX_PARTS)];
+      next = [a - 1, Math.min(b, a - 2 + most)];
       above.current.add(a - 1);
     }
     if (next) {
@@ -727,7 +730,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
     <div className="screen" style={{ overflow: 'hidden', background: theme.bg, color: theme.fg, ...withRgbVars(theme.vars) }}>
       {/* On wide screens the open tools panel sits beside the text instead of over it. */}
       <div style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: lay.wide && tools ? lay.toolsW : 0, display: 'flex', flexDirection: 'column', transition: 'right .28s ease' }}>
-      <ReaderChrome hidden={immersive.hidden} theme={theme} readPct={readPct} line={line} onHeight={setChromeH}>
+      <ReaderChrome hidden={immersive.hidden} theme={app.lowEnd ? { ...theme, still: true } : theme} readPct={readPct} line={line} onHeight={setChromeH}>
         <button className="icon-btn icon-btn--plain" aria-label={t('common.back')} onClick={app.back}><ChevronLeftIcon size={22} /></button>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '.06em', textTransform: 'uppercase', opacity: .65, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{book.title ?? t('book.untitled')}</div>
@@ -769,7 +772,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
         style={{ position: 'relative', flex: 1, overflowY: 'auto', overflowAnchor: 'none', padding: `${chromeH + lay.readerPadTop}px ${MARGIN_PCT[p.margin]}% 40px`, fontFamily: p.font === 'theme' ? theme.font : READER_FONTS[p.font] }}>
         <div ref={contentRef} style={{ maxWidth: lay.readerMax, margin: '0 auto' }}>
           {/* Stands in for the parts dropped above, at their height. */}
-          <div aria-hidden style={{ height: [...dropped.current].reduce((sum, [i, h]) => (i < span[0] ? sum + h : sum), 0) }} />
+          <DroppedParts height={[...dropped.current].reduce((sum, [i, h]) => (i < span[0] ? sum + h : sum), 0)} />
           <div ref={topEnd} aria-hidden data-end="top" />
           {Array.from({ length: span[1] - span[0] + 1 }, (_, k) => span[0] + k).map(i => (
             <BookPart key={`${gen}-${i}`} bookId={book.id} index={i} meta={book.sections[i]} name={sectionName(book.sections[i], i, total)}
@@ -837,6 +840,18 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
           aiBook={place ? { user: place.user, novelId: place.novelId } : undefined}
           picked={place ? (picked ? { text: picked.text, paras: picked.paras.length } : null) : undefined} onPicked={translatePicked} />
       )}
+    </div>
+  );
+}
+
+/**
+ * Stands in for the parts dropped above, at their height. Scrolled into before the part
+ * there comes back, it shows a loader in the middle of the screen.
+ */
+function DroppedParts({ height }: { height: number }) {
+  return (
+    <div aria-hidden style={{ height }}>
+      {height > 0 && <div data-dropped-loading style={{ position: 'sticky', top: '50%', display: 'flex', justifyContent: 'center', opacity: .6 }}><Spinner size={16} /></div>}
     </div>
   );
 }
@@ -1002,7 +1017,10 @@ function BookPartView({ bookId, index, meta, name, fix, st, color, onReady, onLa
   const link: CSSProperties = { border: 'none', background: 'none', font: 'inherit', fontSize: 12, fontWeight: 700, textDecoration: 'underline', cursor: 'pointer', color: 'inherit', padding: 0 };
 
   return (
-    <section data-part={index} data-ready={ready ? 'true' : undefined} style={{ paddingBottom: 28, minHeight: ready ? undefined : lastH }}>
+    // Coming back above the view at its old height: its text sits at the bottom of that
+    // height while it lays out from its end up, so what shows doesn't move down.
+    <section data-part={index} data-ready={ready ? 'true' : undefined}
+      style={{ paddingBottom: 28, minHeight: ready ? undefined : lastH, ...(!ready && lastH && fromEnd ? { display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' } : null) }}>
       {heading !== name && (
         <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '.1em', textTransform: 'uppercase', color: st.accent }}>{name}</div>
       )}

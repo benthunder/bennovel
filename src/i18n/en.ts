@@ -354,6 +354,8 @@ export const en = {
   'wiki.mergeIntoSub': 'Pick the entry that “{name}” really is (a nickname, another spelling). Its names become that entry’s other names.',
   'wiki.mergeIntoSearch': 'Find an entry…',
   'wiki.mergeIntoBtn': 'Merge into…',
+  'lowEnd.title': 'Low-end device mode',
+  'lowEnd.hint': 'For old phones and tablets: keeps only the chapter read and the ones before and after it, with no see-through surfaces or motion.',
   'wiki.unknownRels': 'Show unknown relations in the wiki',
   'wiki.unknownRelsHint': 'Relations of no known type (mentor, family, friend, enemy…) are hidden.',
   'wiki.relRelated': 'related to',

@@ -5,6 +5,7 @@ import { CONTENT_LANG_INFO, CONTENT_LANGS, type ContentLang, type ContentLangInf
 import { useI18n } from '../i18n';
 import { DEFAULT_READER_PREFS, READER_FONTS, READER_THEMES, useApp, type ReaderFont, type ReaderPrefs } from '../store/AppStore';
 import { AiPrefsFields } from './AiPrefsFields';
+import { LowEndSwitch } from './LowEndSwitch';
 import { BookIcon, SparklesIcon, XIcon } from './Icons';
 import { DEFAULT_STYLE, getAiPrefs, setAiPrefs, type AiPrefs } from '../lib/ai';
 import { Checkbox, Segmented, Spinner } from './ui';
@@ -144,6 +145,7 @@ function ReadingTab() {
         <Label>{t('tools.alignment')}</Label>
         <Segmented value={p.align} onChange={align => set({ align })} options={(['left', 'justify'] as const).map(v => ({ label: t(`align.${v}`), value: v }))} />
       </div>
+      <LowEndSwitch />
       <button className="btn btn-ghost" style={{ alignSelf: 'flex-start' }} onClick={() => app.setReaderPrefs(DEFAULT_READER_PREFS)}>{t('tools.reset')}</button>
     </div>
   );
