@@ -1,15 +1,13 @@
 name: iOS (unsigned IPA)
 
-# Builds an unsigned IPA for iPhone that also runs on iOS 12 (iPhone 5s/6).
+# Builds an unsigned iPad-only IPA for iOS 12 and later (arm64).
 # Sign and install it yourself, e.g. with Sideloadly and an Apple ID.
-# Runs on every push to develop, by hand, and on pull requests that touch the iOS build.
+# Runs only by hand, and on pull requests that change this build.
 on:
-  push:
-    branches: [develop]
   pull_request:
     paths:
       - ".github/workflows/ios.yml"
-      - "src-tauri/tauri.ios.conf.json"
+      - "scripts/patch-ios12-plugins.sh"
   workflow_dispatch:
 
 concurrency:
@@ -18,6 +16,8 @@ concurrency:
 
 env:
   IOS_MIN: "12.0"
+  # Passed to the Tauri CLI so desktop/Android builds keep their own settings.
+  IOS_CONFIG: '{"bundle":{"iOS":{"minimumSystemVersion":"12.0"}}}'
 
 jobs:
   ios:
@@ -58,15 +58,21 @@ jobs:
 
       - name: Generate iOS project
         run: |
-          npx tauri ios init --ci
-          grep -q "deploymentTarget:.*$IOS_MIN\|iOS: \"\?$IOS_MIN" src-tauri/gen/apple/project.yml \
-            || { echo "::error::Project does not target iOS $IOS_MIN"; cat src-tauri/gen/apple/project.yml; exit 1; }
+          set -euo pipefail
+          npx tauri ios init --ci --config "$IOS_CONFIG"
+          cd src-tauri/gen/apple
+          grep -q "iOS: \"\?$IOS_MIN" project.yml \
+            || { echo "::error::Project does not target iOS $IOS_MIN"; cat project.yml; exit 1; }
+          # iPad only (device family 2).
+          perl -0pi -e 's/(\n(\s+)ENABLE_BITCODE: false)/$1\n$2TARGETED_DEVICE_FAMILY: "2"/' project.yml
+          grep -q 'TARGETED_DEVICE_FAMILY: "2"' project.yml
+          xcodegen generate --spec project.yml
 
       - name: Build IPA
-        run: npx tauri ios build --no-sign --target aarch64 --ci
+        run: npx tauri ios build --no-sign --target aarch64 --ci --config "$IOS_CONFIG"
 
-      # Fails the build if anything raised the floor above iOS 12.
-      - name: Check minimum iOS
+      # Fails the build if anything raised the floor above iOS 12 or added iPhone.
+      - name: Check IPA targets
         run: |
           set -euo pipefail
           IPA="$(find src-tauri/gen/apple/build -name '*.ipa' | head -1)"
@@ -76,13 +82,15 @@ jobs:
           PLIST_MIN="$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist")"
           BIN="$APP/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
           BIN_MIN="$(otool -l "$BIN" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')"
-          echo "Info.plist MinimumOSVersion=$PLIST_MIN, binary minos=$BIN_MIN"
+          FAMILY="$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "$APP/Info.plist" | tr -d ' \n')"
+          echo "Info.plist MinimumOSVersion=$PLIST_MIN, binary minos=$BIN_MIN, UIDeviceFamily=$FAMILY"
           [ "$PLIST_MIN" = "$IOS_MIN" ] && [ "$BIN_MIN" = "$IOS_MIN" ] || { echo "::error::Expected iOS $IOS_MIN"; exit 1; }
+          [ "$FAMILY" = "Array{2}" ] || { echo "::error::Expected iPad only"; exit 1; }
           VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-          mkdir -p out && cp "$IPA" "out/BenNovel_${VERSION}_ios12_unsigned.ipa"
+          mkdir -p out && cp "$IPA" "out/BenNovel_${VERSION}_ipad_ios12_unsigned.ipa"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: ios-unsigned-ipa
+          name: ipad-ios12-unsigned-ipa
           path: out/*.ipa
           if-no-files-found: error
