@@ -26,6 +26,10 @@ patch_files '*/tauri-plugin-*/ios/Package.swift' 's/\.iOS\(\.v13\)/.iOS(.v12)/g'
 patch_files '*/tauri-plugin-dialog-*/ios/Sources/DialogPlugin.swift' \
   's/if let defaultPath = args\.defaultPath \{/if #available(iOS 13, *), let defaultPath = args.defaultPath {/g'
 
+# The iOS 12 picker's catch-all public.data leaves out files of unknown type (.bnbackup);
+# public.item is what iOS 14+ uses.
+patch_files '*/tauri-plugin-dialog-*/ios/Sources/DialogPlugin.swift' 's/\["public\.data"\]/["public.item"]/g'
+
 # tao calls UIScene APIs (iOS 13+) unconditionally; on iOS 12 there are no scenes.
 TAO='*/tao-*/src/platform_impl/ios'
 patch_files "$TAO/app_state.rs" 's/(pub unsafe fn (?:unitialized_scene|first_window_scene|scene_by_id)\([^)]*\) -> Option<Retained<UI\w+>> \{\n)/$1  if crate::platform::ios::operating_system_version().0 < 13 { return None; }\n/g'
