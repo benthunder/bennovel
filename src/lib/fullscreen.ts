@@ -11,8 +11,8 @@ export const rememberFullscreen = (on: boolean) => save(KEY, on || null);
 
 /**
  * Full-screen reading. In the app: on Android the status and navigation bars hide (a swipe
- * from the edge shows them for a moment), on Linux the window fills the screen. In a
- * browser, the page's own full-screen mode.
+ * from the edge shows them for a moment), on desktop the window fills the screen, on iOS
+ * nothing changes natively. In a browser, the page's own full-screen mode.
  */
 export async function setFullscreen(on: boolean) {
   try {
