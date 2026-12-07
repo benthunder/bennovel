@@ -32,3 +32,6 @@ patch_files "$TAO/window.rs" 's/(\b(?:window|self\s*\.window\(\))\s*)\.windowSce
 
 # wry paints the webview with UIColor.systemBackgroundColor, which is iOS 13+.
 patch_files '*/wry-*/src/wkwebview/mod.rs' 's/objc2_ui_kit::UIColor::systemBackgroundColor\(\)/(if util::operating_system_version().0 >= 13 { objc2_ui_kit::UIColor::systemBackgroundColor() } else { objc2_ui_kit::UIColor::whiteColor() })/g'
+
+# wry sets private WKPreferences keys by KVC; an unknown key throws on older WebKit.
+patch_files '*/wry-*/src/wkwebview/mod.rs' 's/(_preference\.setValue_forKey\(\s*Some\(&_yes\),\s*ns_string!\("(allowsPictureInPictureMediaPlayback|fullScreenEnabled)"\),?\s*\);)/if NSObject::respondsToSelector(&_preference, objc2::sel!(set\u$2:)) || NSObject::respondsToSelector(&_preference, objc2::sel!(_set\u$2:)) { $1 }/g'
