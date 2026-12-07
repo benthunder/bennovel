@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { observeResize } from '../lib/observeResize';
 import { useLayout } from '../lib/useLayout';
 import type { ReaderThemeStyle } from '../store/AppStore';
 
@@ -94,9 +95,7 @@ export function ReaderChrome({ hidden, theme, readPct, line, onHeight, children 
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => onHeight(el.offsetHeight));
-    ro.observe(el);
-    return () => ro.disconnect();
+    return observeResize(el, () => onHeight(el.offsetHeight));
   }, []);
 
   return (

@@ -8,6 +8,7 @@ import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, LanguagesIcon, PencilIcon
 import { Checkbox, SearchField, Spinner } from '../components/ui';
 import { useI18n } from '../i18n';
 import { AI_LANGS, AiFailure, aiErrorDetail } from '../lib/ai';
+import { observeResize } from '../lib/observeResize';
 import { useAsync } from '../lib/useAsync';
 import { useLayout } from '../lib/useLayout';
 import { useThrottledValue } from '../lib/useThrottledValue';
@@ -326,9 +327,7 @@ function Summary({ text, children }: { text: string; children?: ReactNode }) {
     if (!el) return;
     const measure = () => { if (!expanded) setLong(el.scrollHeight > el.clientHeight + 1); };
     measure();
-    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
-    ro?.observe(el);
-    return () => ro?.disconnect();
+    return observeResize(el, measure);
   }, [text, expanded]);
   const clamp = expanded ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' as const, overflow: 'hidden' };
   return (

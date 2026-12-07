@@ -18,6 +18,7 @@ import {
   type LibraryPlace, type LocalBook, type LocalSectionMeta
 } from '../lib/localBook';
 import { fullscreenWanted, isTauriApp, rememberFullscreen, setFullscreen } from '../lib/fullscreen';
+import { observeResize } from '../lib/observeResize';
 import { runOcr } from '../lib/ocr';
 import { load, save as store } from '../lib/storage';
 import { useAsync } from '../lib/useAsync';
@@ -612,9 +613,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   useEffect(() => {
     const content = contentRef.current;
     if (!content) return;
-    const ro = new ResizeObserver(() => onResize.current());
-    ro.observe(content);
-    return () => ro.disconnect();
+    return observeResize(content, () => onResize.current());
   }, []);
 
 
