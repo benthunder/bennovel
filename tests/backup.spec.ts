@@ -102,3 +102,31 @@ test('restoring a backup brings back the app and reading settings', async ({ pag
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('bennovel.readerPrefs')!).theme)).toBe('night');
   expect(await page.evaluate(() => localStorage.getItem('bennovel.defaultLang'))).toBe('"vi"');
 });
+
+// The iOS 12 picker reads extensions as MIME types and greys every file out, so it gets none.
+test.describe('on an iOS 12 iPad', () => {
+  test.use({ userAgent: 'Mozilla/5.0 (iPad; CPU OS 12_5_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148' });
+
+  test('the restore picker shows every file', async ({ page }) => {
+    await boot(page);
+    await nativeApp(page);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Profile' }).filter({ visible: true }).first().click();
+    await page.getByRole('button', { name: 'Restore' }).click();
+    await expect(page.getByText('Backup restored.')).toBeVisible();
+    const open = (await calls(page)).find(c => c.cmd === 'plugin:dialog|open')?.args as { options: { filters?: unknown } };
+    expect(open.options.filters).toBeUndefined();
+  });
+});
+
+test('on desktop the restore picker keeps to .bnbackup files', async ({ page }, info) => {
+  test.skip(info.project.name !== 'desktop', 'the phone project runs as Android, which shows every file');
+  await boot(page);
+  await nativeApp(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Profile' }).filter({ visible: true }).first().click();
+  await page.getByRole('button', { name: 'Restore' }).click();
+  await expect(page.getByText('Backup restored.')).toBeVisible();
+  const open = (await calls(page)).find(c => c.cmd === 'plugin:dialog|open')?.args as { options: { filters?: unknown } };
+  expect(open.options.filters).toEqual([{ name: 'BenNovel backup', extensions: ['bnbackup'] }]);
+});

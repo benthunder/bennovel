@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { ask, open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
+import { pickerFilters } from './filePicker';
 import { load, save } from './storage';
 
 /*
@@ -50,8 +51,7 @@ export async function createBackup(user: string): Promise<boolean> {
  * app's settings changed (the app should start again to use them), true otherwise.
  */
 export async function restoreBackup(user: string, warning: string): Promise<boolean | 'settings'> {
-  const android = /android/i.test(navigator.userAgent);
-  const path = await openDialog({ multiple: false, filters: android ? undefined : [{ name: 'BenNovel backup', extensions: ['bnbackup'] }] });
+  const path = await openDialog({ multiple: false, filters: pickerFilters('BenNovel backup', ['bnbackup']) });
   if (!path) return false;
   if (!(await ask(warning, { kind: 'warning' }))) return false;
   const settings = await invoke<string | null>('library_restore', { user, path });
