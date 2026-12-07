@@ -5,15 +5,15 @@ import { expect, test, type Page } from '@playwright/test';
 // the scroll stopped for it. Now it comes in a few paragraphs at a time, between frames
 // (~30-40 ms at worst), and only once the reader is nearly through the chapter before.
 
-async function openLongBook(page: Page) {
-  await page.addInitScript(() => {
+async function openLongBook(page: Page, { paras = 300, start = 0 } = {}) {
+  await page.addInitScript(({ paras, start }) => {
     localStorage.setItem('bennovel.onboarded', 'true');
     localStorage.setItem('bennovel.uiLang', JSON.stringify('en'));
     Object.defineProperty(Navigator.prototype, 'onLine', { get: () => false });
     const sections = Array.from({ length: 40 }, (_, s) => ({ label: null, pages: [s * 10 + 1, s * 10 + 10] }));
     const imported = {
       novelId: 1, title: 'Long Book', author: null, description: '', lang: 'en', format: 'pdf', sourceName: 'long.pdf', chapterCount: sections.length,
-      createdAt: '2026-10-01T00:00:00.000Z', lastRead: { index: 0, progress: 0, lastReadAt: new Date().toISOString() }
+      createdAt: '2026-10-01T00:00:00.000Z', lastRead: { index: start, progress: 0, lastReadAt: new Date().toISOString() }
     };
     const book = { id: 7, format: 'pdf', title: 'Long Book', sections, pageImages: true };
     const sentence = 'The rain kept falling over the old harbour while the lanterns swung in the wind and nobody spoke. ';
@@ -32,9 +32,9 @@ async function openLongBook(page: Page) {
           case 'take_opened_files': return [];
           case 'library_list': return [imported];
           case 'library_detail': return { book: imported, sections };
-          case 'library_open': return { book, novelId: 1, lang: 'en', index: 0, progress: 0 };
+          case 'library_open': return { book, novelId: 1, lang: 'en', index: start, progress: 0 };
           case 'book_section':
-            return { index: args.index, paragraphs: Array.from({ length: 300 }, (_, i) => `${i + 1}. ${sentence.repeat(4)}`) };
+            return { index: args.index, paragraphs: Array.from({ length: paras }, (_, i) => `${i + 1}. ${sentence.repeat(4)}`) };
           case 'replace_rules_get': return [{ from: 'harbour', to: 'harbor' }, { from: 'lanterns', to: 'lamps' }];
           case 'plugin:event|listen': return 1;
           case 'set_fullscreen': calls.push(args.on); return null;
@@ -42,11 +42,11 @@ async function openLongBook(page: Page) {
         }
       }
     };
-  });
+  }, { paras, start });
   await page.goto('/');
   await page.getByText('Long Book').filter({ visible: true }).first().click();
   await page.getByRole('button', { name: /Continue/ }).filter({ visible: true }).first().click();
-  await expect(page.locator('[data-part="0"] p').first()).toBeVisible();
+  await expect(page.locator(`[data-part="${start}"] p`).first()).toBeVisible();
 
 }
 
@@ -128,4 +128,56 @@ test('the next chapter is added only once the reader is nearly through the curre
   await scrollToEnd(0.5);
   await expect.poll(parts).toEqual([0, 1]);
   await expect(page.locator('[data-part="1"][data-ready]')).toBeAttached();
+});
+
+test('the next chapter comes even when the scroll stops right at the edge where it is asked for', async ({ page }, info) => {
+  test.skip(info.project.name !== 'phone', 'one device is enough');
+  // Short chapters, scrolled down steadily: the end marker can land exactly one screen
+  // below the view. The observer said "in", the measure said "not yet", and the loader spun.
+  await openLongBook(page, { paras: 40 });
+  await page.waitForTimeout(300);
+  await page.evaluate(async () => {
+    const el = document.querySelector<HTMLElement>('.nx-scroll')!;
+    const part = document.querySelector<HTMLElement>('[data-part="0"]')!;
+    el.scrollTop = part.offsetTop + part.offsetHeight - el.clientHeight * 2.3;
+    await new Promise(r => setTimeout(r, 200));
+    // Down to the very end, then a pause there.
+    while (el.scrollTop + el.clientHeight < el.scrollHeight - 1 && !document.querySelector('[data-part="1"]')) {
+      el.scrollTop += 61;
+      await new Promise(r => requestAnimationFrame(r));
+    }
+  });
+  await expect(page.locator('[data-part="1"][data-ready]')).toBeAttached();
+});
+
+test('scrolling up into a chapter still coming in, the text on screen stays put', async ({ page }, info) => {
+  test.skip(info.project.name !== 'phone', 'one device is enough');
+  await openLongBook(page, { paras: 120, start: 5 });
+  await page.waitForTimeout(300);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  const jumps = await page.evaluate(async () => {
+    const el = document.querySelector<HTMLElement>('.nx-scroll')!;
+    const out: string[] = [];
+    for (let k = 0; k < 260; k++) {
+      const shown = [...el.querySelectorAll<HTMLElement>('p[data-i]')].filter(p => {
+        const b = p.getBoundingClientRect();
+        return b.bottom > 100 && b.top < el.clientHeight;
+      });
+      const before = shown.map(p => p.getBoundingClientRect().top);
+      const was = el.scrollTop;
+      el.scrollTop -= 400;
+      const moved = el.scrollTop - was;
+      await new Promise(r => requestAnimationFrame(r));
+      await new Promise(r => setTimeout(r, 0));
+      shown.forEach((p, n) => {
+        const off = Math.round(p.getBoundingClientRect().top - (before[n] - moved));
+        if (p.isConnected && Math.abs(off) > 1) out.push(`${k}: ${off}px in part ${p.closest('[data-part]')?.getAttribute('data-part')}`);
+      });
+    }
+    return out;
+  });
+  // It went up through a few chapters that came in above it.
+  await expect(page.locator('[data-part="3"][data-ready]')).toBeAttached();
+  expect(jumps).toEqual([]);
 });
