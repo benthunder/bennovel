@@ -9,6 +9,7 @@ import {
   type EntryMerge, type RetranslateProposal, type RetranslateTarget, type WikiEntry
 } from '../lib/wiki';
 import { useApp } from '../store/AppStore';
+import { mix } from '../lib/colorMix';
 
 /** The error of an AI call in the user's words. */
 function useFail() {
@@ -97,7 +98,7 @@ export function EntryMergeCheck({ novelId, entry, lang, initial, onMerged }: {
   };
   return (
     <section data-merge-check="found" role="status"
-      style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '10px 12px', borderRadius: 16, background: 'color-mix(in srgb, var(--color-accent) 12%, transparent)' }}>
+      style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '10px 12px', borderRadius: 16, background: mix('var(--color-accent)', 12) }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 14, flex: '1 1 160px', overflowWrap: 'anywhere' }}>
           {t('wiki.checkAsk')} <b data-merge-check-into>{wikiLabel(into, lang)}</b>?
@@ -176,7 +177,7 @@ export function RetranslateSheet({ novelId, target, lang, onClose, onDone }: {
     const w = words.map(s => s.trim()).filter(s => s.length > 1).sort((a, b) => b.length - a.length);
     if (!w.length) return text;
     const re = new RegExp(`(${w.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'g');
-    return text.split(re).map((part, i) => (i % 2 ? <mark key={i} style={{ background: 'color-mix(in srgb, var(--color-accent) 28%, transparent)', color: 'inherit', borderRadius: 4, padding: '0 2px' }}>{part}</mark> : part));
+    return text.split(re).map((part, i) => (i % 2 ? <mark key={i} style={{ background: mix('var(--color-accent)', 28), color: 'inherit', borderRadius: 4, padding: '0 2px' }}>{part}</mark> : part));
   };
   return (
     <Modal onClose={busy ? undefined : onClose}>
