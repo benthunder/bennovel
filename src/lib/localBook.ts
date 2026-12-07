@@ -1,6 +1,5 @@
 import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
-import { pickerFilters } from './filePicker';
 import { useSyncExternalStore } from 'react';
 
 /** Opening local files needs the native app; the web build hides the option. */
@@ -30,20 +29,14 @@ export interface LocalSection {
   paragraphs: string[];
 }
 
-/** File types the reader opens (UMD is listed so the app can say it is not supported yet). */
-export const BOOK_EXTENSIONS = [
-  'epub', 'pdf', 'txt', 'mobi', 'azw3', 'azw', 'prc', 'fb2', 'djvu', 'chm', 'umd',
-  'docx', 'odt', 'rtf', 'html', 'htm', 'xhtml', 'mht', 'mhtml', 'md', 'markdown'
-];
-
-/** Where the picker shows all files (see filePicker.ts), the app tells the format from the file itself. */
+// The open dialogs show every file; the native side tells the format from the file itself.
 export const isAndroid = () => /android/i.test(navigator.userAgent);
 
 /** iPhone and iPad have no folder picker; there the chapter files are selected instead. */
 export const canPickFolder = () => !/iphone|ipad/i.test(navigator.userAgent);
 
 const pickBookFile = () =>
-  open({ multiple: false, filters: pickerFilters('Books', BOOK_EXTENSIONS) });
+  open({ multiple: false });
 
 /** Opens a book file by path or `file:`/`content:` URL, without saving it. */
 export const openBookFile = (path: string) => invoke<LocalBook>('book_open', { path });
@@ -198,7 +191,7 @@ export async function importLocalFolder(user: string, onProgress?: ImportProgres
   }
   let paths: string[];
   if (!canPickFolder()) {
-    paths = (await open({ multiple: true, filters: pickerFilters('Books', BOOK_EXTENSIONS) })) ?? [];
+    paths = (await open({ multiple: true })) ?? [];
   } else {
     const dir = await open({ directory: true, multiple: false });
     paths = dir ? [dir] : [];
