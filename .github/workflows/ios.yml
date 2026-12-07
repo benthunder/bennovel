@@ -53,13 +53,8 @@ jobs:
 
       - run: npm ci
 
-      # The dialog, notification and opener plugins declare iOS 13 in their Swift packages,
-      # though their code checks the OS version itself; lower that floor to ours.
-      - name: Lower plugin iOS floor
-        run: |
-          cargo fetch --manifest-path src-tauri/Cargo.toml
-          find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -path '*/tauri-plugin-*/ios/Package.swift' \
-            -exec sed -i '' 's/\.iOS(\.v13)/.iOS(.v12)/' {} +
+      - name: Patch plugins for iOS 12
+        run: scripts/patch-ios12-plugins.sh
 
       - name: Generate iOS project
         run: |
