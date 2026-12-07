@@ -17,7 +17,7 @@ export function Segmented<T extends string>({ options, value, onChange, style, o
   return (
     <div className="seg" style={{ display: 'flex', ...style }}>
       {options.map(o => (
-        <label key={o.value} className="seg-opt" style={{ flex: 1, justifyContent: 'center', ...optStyle }}>
+        <label key={o.value} className={value === o.value ? 'seg-opt seg-opt--on' : 'seg-opt'} style={{ flex: 1, justifyContent: 'center', ...optStyle }}>
           <input type="radio" name={name} checked={value === o.value} onChange={() => onChange(o.value)} />
           {o.label}
         </label>

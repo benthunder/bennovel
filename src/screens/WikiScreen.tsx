@@ -272,7 +272,7 @@ export function WikiScreen({ novelId, title }: { novelId: number; title: string;
               )}
             </div>
             {picking && (
-              <div data-wiki-pick-bar role="toolbar" style={{ position: 'sticky', top: 8, zIndex: 2, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '10px 12px', borderRadius: 20, background: 'var(--color-surface)', boxShadow: '0 4px 16px rgba(0,0,0,.08)' }}>
+              <div data-wiki-pick-bar role="toolbar" className="is-sticky" style={{ top: 8, zIndex: 2, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '10px 12px', borderRadius: 20, background: 'var(--color-surface)', boxShadow: '0 4px 16px rgba(0,0,0,.08)' }}>
                 <span style={{ flex: '1 1 auto', fontSize: 13, fontWeight: 700 }}>{t('common.picked', { n: picked.size })}</span>
                 <button type="button" className="btn btn-secondary" data-wiki-pick-all style={{ height: 36, padding: '0 12px' }} disabled={!shown?.length} onClick={pickAll}>
                   {t(allPicked ? 'common.unselectAll' : 'common.selectAll')}

@@ -49,7 +49,7 @@ export function layoutFor(w: number, h: number) {
     colFs: v(15, 17, 18),
     colGap: v(14, 18, 20),
 
-    detailCols: isPhone ? 'minmax(0,1fr)' : portrait ? 'minmax(220px,250px) minmax(0,1fr)' : v('', 'minmax(260px,290px) minmax(0,1fr)', 'minmax(280px,320px) minmax(0,1fr)'),
+    detailCols: isPhone ? 'minmax(0,1fr)' : portrait ? 'minmax(260px,280px) minmax(0,1fr)' : v('', 'minmax(260px,290px) minmax(0,1fr)', 'minmax(280px,320px) minmax(0,1fr)'),
     detailGap: v(0, 32, 40),
     dCoverMax: v('none', portrait ? '210px' : '190px', '250px'),
     dCoverFs: v(18, 22, 26),

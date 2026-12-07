@@ -27,12 +27,17 @@ input[type='range'] { accent-color: var(--color-accent); width: 100%; }
 @keyframes nxpulse { 50% { opacity: .25; } }
 @keyframes nxup { from { transform: translateY(40px); opacity: 0; } to { transform: none; opacity: 1; } }
 
+/* Lightning CSS adds -webkit-sticky here; an inline style cannot carry both values. */
+.is-sticky { position: sticky; }
+
 /* — shell — */
 .app {
-  position: relative; width: 100%; max-width: 480px; height: 100dvh; margin: 0 auto;
+  position: relative; width: 100%; max-width: 480px; height: 100%; margin: 0 auto;
   overflow: hidden; background: var(--color-bg); color: var(--color-text);
   font-family: var(--font-body);
 }
+/* Safari before 15.4 has no dvh; without the 100% above the shell collapses to 0 px there. */
+@supports (height: 100dvh) { .app { height: 100dvh; } }
 @media (min-width: 481px) { .app { box-shadow: var(--shadow-lg); } }
 /* Tablet and desktop use the full window, with a rail or sidebar instead of the bottom nav. */
 @media (min-width: 768px) { .app { max-width: none; box-shadow: none; } }
@@ -77,6 +82,13 @@ input[type='range'] { accent-color: var(--color-accent); width: 100%; }
 }
 .cover__deco { position: absolute; width: 78%; aspect-ratio: 1; border-radius: 50%; top: -16%; right: -22%; opacity: .7; }
 .cover__img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* Safari before 15 has no aspect-ratio: a padding spacer gives the height instead. */
+@supports not (aspect-ratio: 1) {
+  .cover__deco { height: 0; padding-top: 78%; }
+  .cover--ratio { padding: 0; }
+  .cover--ratio::before { content: ''; display: block; padding-top: var(--cover-ratio); }
+  .cover--ratio .cover__title { position: absolute; left: 10px; right: 10px; bottom: 10px; }
+}
 .cover__title { position: relative; font-family: var(--font-heading); font-weight: var(--font-heading-weight); line-height: 1.05; text-wrap: balance; }
 
 /* — buttons — */

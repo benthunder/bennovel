@@ -805,7 +805,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
       </div>
 
       {langMenu && (
-        <div onClick={() => setLangMenu(null)} style={{ position: 'fixed', inset: 0, zIndex: 40 }}>
+        <div onClick={() => setLangMenu(null)} style={{ position: 'fixed', top: 0, right: 0, bottom: 0, left: 0, zIndex: 40 }}>
           <div role="menu" aria-label={t('reader.viewLang')} onClick={e => e.stopPropagation()} className="glass"
             style={{ position: 'fixed', top: langMenu.bottom + 6, right: Math.max(8, window.innerWidth - langMenu.right), minWidth: 190, padding: 6, borderRadius: 16, background: 'var(--glass-bg-strong)', border: '1px solid var(--glass-edge)', color: 'var(--color-text)', boxShadow: 'var(--glass-shadow)' }}>
             {viewLangs.map(l => (
@@ -851,7 +851,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
 function DroppedParts({ height }: { height: number }) {
   return (
     <div aria-hidden style={{ height }}>
-      {height > 0 && <div data-dropped-loading style={{ position: 'sticky', top: '50%', display: 'flex', justifyContent: 'center', opacity: .6 }}><Spinner size={16} /></div>}
+      {height > 0 && <div data-dropped-loading className="is-sticky" style={{ top: '50%', display: 'flex', justifyContent: 'center', opacity: .6 }}><Spinner size={16} /></div>}
     </div>
   );
 }

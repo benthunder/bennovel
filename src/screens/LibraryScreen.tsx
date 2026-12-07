@@ -121,7 +121,7 @@ function DeviceBooks({ onOpenFile }: { onOpenFile: () => void }) {
         {books?.map(b => (
           <div key={b.novelId} style={{ position: 'relative', minWidth: 0 }}>
             <button className="shelf-item" style={{ minWidth: 0, width: '100%' }} onClick={() => app.push({ s: 'bookDetail', novelId: b.novelId })}>
-              <NovelCover novel={{ title: b.title, cover: localCover(b.title), image: libraryCoverUrl(user, b) }} w="100%" h="auto" fs={lay.libFs} style={{ aspectRatio: 0.7 }} />
+              <NovelCover novel={{ title: b.title, cover: localCover(b.title), image: libraryCoverUrl(user, b) }} w="100%" h="auto" fs={lay.libFs} ratio={0.7} />
               <div className="shelf-item__title" style={{ fontSize: 12 }}>{b.title}</div>
               <div className="shelf-item__author muted">{b.author ?? [b.format?.toUpperCase(), b.lang.toUpperCase()].filter(Boolean).join(' · ')}</div>
             </button>

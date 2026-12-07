@@ -103,8 +103,8 @@ export function BookDetailScreen({ novelId }: { novelId: number }) {
   return (
     <div className="screen" style={{ paddingBottom: 'calc(var(--nav-h) + 32px)' }}>
       <div style={{ display: 'grid', gridTemplateColumns: lay.detailCols, gap: lay.detailGap, padding: lay.wide ? `${lay.v(0, 44, 32)}px ${lay.px}px 0` : 0, alignItems: 'start' }}>
-        <div style={{
-          position: lay.wide ? 'sticky' : 'relative', top: lay.wide ? lay.v(0, 44, 32) : 'auto', background: 'var(--frost)',
+        <div className={lay.wide ? 'is-sticky' : undefined} style={{
+          position: lay.wide ? undefined : 'relative', top: lay.wide ? lay.v(0, 44, 32) : 'auto', background: 'var(--frost)',
           borderRadius: lay.wide ? 34 : '0 0 44px 44px', padding: lay.wide ? 20 : 'calc(var(--safe-top) + 12px) 20px 24px'
         }}>
           <div style={{ display: 'flex', gap: 8, marginBottom: 18 }}>
@@ -114,7 +114,7 @@ export function BookDetailScreen({ novelId }: { novelId: number }) {
           </div>
           <div style={{ display: 'flex', flexDirection: lay.wide ? 'column' : 'row', gap: 18, alignItems: lay.wide ? 'stretch' : 'flex-end' }}>
             {lay.wide
-              ? <NovelCover novel={{ title: b.title, cover: localCover(b.title), image: libraryCoverUrl(user, b) }} w="100%" h="auto" fs={lay.dCoverFs} style={{ maxWidth: lay.dCoverMax, aspectRatio: 0.7, boxShadow: 'var(--shadow-md)' }} />
+              ? <NovelCover novel={{ title: b.title, cover: localCover(b.title), image: libraryCoverUrl(user, b) }} w="100%" h="auto" fs={lay.dCoverFs} ratio={0.7} style={{ maxWidth: lay.dCoverMax, boxShadow: 'var(--shadow-md)' }} />
               : <NovelCover novel={{ title: b.title, cover: localCover(b.title), image: libraryCoverUrl(user, b) }} w={124} h={178} fs={18} style={{ boxShadow: 'var(--shadow-md)' }} />}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
