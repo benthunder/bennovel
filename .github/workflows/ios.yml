@@ -100,6 +100,8 @@ jobs:
           FAMILY="$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "$APP/Info.plist" | tr -d ' \n')"
           FIRST_RPATH="$(otool -l "$BIN" | awk '/LC_RPATH/{f=1} f&&/ path /{print $2; exit}')"
           [ "$FIRST_RPATH" = "/usr/lib/swift" ] || { echo "::error::First rpath is $FIRST_RPATH, expected /usr/lib/swift"; exit 1; }
+          # Selector only the iOS 12 wry patch adds; missing means a stale cached build.
+          grep -qa "_setFullScreenEnabled:" "$BIN" || { echo "::error::iOS 12 dependency patches are not in the binary"; exit 1; }
           echo "Info.plist MinimumOSVersion=$PLIST_MIN, binary minos=$BIN_MIN, UIDeviceFamily=$FAMILY"
           [ "$PLIST_MIN" = "$IOS_MIN" ] && [ "$BIN_MIN" = "$IOS_MIN" ] || { echo "::error::Expected iOS $IOS_MIN"; exit 1; }
           [ "$FAMILY" = "Array{2}" ] || { echo "::error::Expected iPad only"; exit 1; }

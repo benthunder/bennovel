@@ -41,5 +41,5 @@ patch_files '*/wry-*/src/wkwebview/mod.rs' 's/(_preference\.setValue_forKey\(\s*
 # Cargo never rebuilds registry crates when their source changes, so a cached
 # target dir would keep the unpatched code.
 for pkg in $(printf '%s\n' "${PATCHED[@]}" | sort -u); do
-  cargo clean --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios -p "${pkg%-[0-9]*.[0-9]*.[0-9]*}"
+  cargo clean --manifest-path src-tauri/Cargo.toml --release --target aarch64-apple-ios -p "${pkg%-[0-9]*.[0-9]*.[0-9]*}"
 done
