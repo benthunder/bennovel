@@ -7,7 +7,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/ios.yml"
-      - "scripts/patch-ios12-plugins.sh"
+      - "scripts/patch-ios12-deps.sh"
   workflow_dispatch:
 
 concurrency:
@@ -53,8 +53,8 @@ jobs:
 
       - run: npm ci
 
-      - name: Patch plugins for iOS 12
-        run: scripts/patch-ios12-plugins.sh
+      - name: Patch dependencies for iOS 12
+        run: scripts/patch-ios12-deps.sh
 
       - name: Generate iOS project
         run: |
