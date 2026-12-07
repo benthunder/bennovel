@@ -17,6 +17,7 @@ import {
   bookImageUrl, closeLocalBook, getLocalSection, imageKey, importBookPath, openLibraryBook, saveLibraryProgress, trackImport, useImportStatus,
   type LibraryPlace, type LocalBook, type LocalSectionMeta
 } from '../lib/localBook';
+import { mix, withRgbVars } from '../lib/colorMix';
 import { fullscreenWanted, isTauriApp, rememberFullscreen, setFullscreen } from '../lib/fullscreen';
 import { observeResize } from '../lib/observeResize';
 import { runOcr } from '../lib/ocr';
@@ -87,7 +88,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   const p = app.readerPrefs;
   const night = p.theme === 'night';
   const theme = READER_THEMES[p.theme];
-  const line = night ? 'var(--color-neutral-700)' : 'color-mix(in srgb, currentColor 14%, transparent)';
+  const line = night ? 'var(--color-neutral-700)' : mix('currentColor', 14);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // The book reads as one long scroll: `span` holds the parts on screen, `index` the
@@ -712,7 +713,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
   }), [accent, lay.readerH, p.gap, p.fontSize, p.lineH, p.align]);
 
   return (
-    <div className="screen" style={{ overflow: 'hidden', background: theme.bg, color: theme.fg, ...theme.vars }}>
+    <div className="screen" style={{ overflow: 'hidden', background: theme.bg, color: theme.fg, ...withRgbVars(theme.vars) }}>
       {/* On wide screens the open tools panel sits beside the text instead of over it. */}
       <div style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: lay.wide && tools ? lay.toolsW : 0, display: 'flex', flexDirection: 'column', transition: 'right .28s ease' }}>
       <ReaderChrome hidden={immersive.hidden} theme={theme} readPct={readPct} line={line} onHeight={setChromeH}>
@@ -795,7 +796,7 @@ export function LocalBookScreen({ book, place, path, live: liveStart }: { book: 
             style={{ position: 'fixed', top: langMenu.bottom + 6, right: Math.max(8, window.innerWidth - langMenu.right), minWidth: 190, padding: 6, borderRadius: 16, background: 'var(--glass-bg-strong)', border: '1px solid var(--glass-edge)', color: 'var(--color-text)', boxShadow: 'var(--glass-shadow)' }}>
             {viewLangs.map(l => (
               <button key={l} role="menuitemradio" aria-checked={l === viewLang} onClick={() => pickView(l)}
-                style={{ display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 12px', border: 'none', borderRadius: 10, background: l === viewLang ? 'color-mix(in srgb, var(--color-accent) 16%, transparent)' : 'none', color: 'inherit', font: 'inherit', fontSize: 14, fontWeight: l === viewLang ? 700 : 500, cursor: 'pointer', textAlign: 'left' }}>
+                style={{ display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 12px', border: 'none', borderRadius: 10, background: l === viewLang ? mix('var(--color-accent)', 16) : 'none', color: 'inherit', font: 'inherit', fontSize: 14, fontWeight: l === viewLang ? 700 : 500, cursor: 'pointer', textAlign: 'left' }}>
                 <span>{l === 'raw' ? t('reader.raw') : langLabel(l)}</span>
                 <span style={{ fontSize: 11, opacity: .6 }}>{l === 'raw' ? t('reader.rawSub') : t('reader.viewAi')}</span>
               </button>
@@ -1004,7 +1005,7 @@ function BookPartView({ bookId, index, meta, name, fix, st, color, onReady, onLa
           style={{ display: 'flex', alignItems: 'center', gap: '6px 12px', flexWrap: 'wrap', fontSize: 12, marginBottom: 14 }}>
           <span style={{
             display: 'inline-flex', alignItems: 'center', gap: 5, padding: '4px 10px', borderRadius: 999, fontWeight: 700,
-            background: isAi ? 'color-mix(in srgb, var(--color-accent) 18%, transparent)' : 'color-mix(in srgb, currentColor 8%, transparent)',
+            background: isAi ? mix('var(--color-accent)', 18) : mix('currentColor', 8),
             color: isAi ? st.accent : 'inherit', opacity: isAi ? 1 : .75
           }}>
             {isAi && <SparklesIcon size={12} />}

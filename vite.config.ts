@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { legacyColors } from './scripts/postcssLegacyColors';
 
 // Tauri expects a fixed port and exposes TAURI_DEV_HOST when running on a mobile device.
 const host = process.env.TAURI_DEV_HOST;
@@ -14,6 +15,7 @@ function buildTarget(platform: string | undefined): string {
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  css: { postcss: { plugins: [legacyColors()] } },
   server: {
     port: 1420,
     strictPort: true,

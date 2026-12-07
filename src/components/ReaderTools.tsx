@@ -8,6 +8,7 @@ import { AiPrefsFields } from './AiPrefsFields';
 import { BookIcon, SparklesIcon, XIcon } from './Icons';
 import { DEFAULT_STYLE, getAiPrefs, setAiPrefs, type AiPrefs } from '../lib/ai';
 import { Checkbox, Segmented, Spinner } from './ui';
+import { mix } from '../lib/colorMix';
 import { useLayout } from '../lib/useLayout';
 
 export type ToolsTab = 'reading' | 'replace' | 'ai';
@@ -106,8 +107,8 @@ function ReadingTab() {
             <button key={f} role="radio" aria-checked={p.font === f} data-reader-font={f} onClick={() => set({ font: f })}
               style={{
                 display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, minWidth: 0, padding: '8px 4px', borderRadius: 14, cursor: 'pointer',
-                border: `2px solid ${p.font === f ? 'var(--color-accent)' : 'var(--color-border, color-mix(in srgb, var(--color-text) 14%, transparent))'}`,
-                background: p.font === f ? 'color-mix(in srgb, var(--color-accent) 12%, transparent)' : 'none', color: 'var(--color-text)'
+                border: `2px solid ${p.font === f ? 'var(--color-accent)' : `var(--color-border, ${mix('var(--color-text)', 14)})`}`,
+                background: p.font === f ? mix('var(--color-accent)', 12) : 'none', color: 'var(--color-text)'
               }}>
               <span style={{ fontFamily: f === 'theme' ? READER_THEMES[p.theme].font ?? READER_FONTS.sans : READER_FONTS[f], fontSize: 20, lineHeight: 1.2 }}>Aă</span>
               <span style={{ fontSize: 11, fontWeight: 600 }}>{t(`font.${f}`)}</span>
@@ -225,7 +226,7 @@ function ReplaceTab({ lang, rules, onChange }: { lang: ContentLang; rules: Repla
           );
           return picking ? (
             <Checkbox key={r.find} checked={picked.has(r.find)} onChange={() => togglePick(r.find)} size={22}
-              style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, padding: '8px 12px', borderRadius: 16, background: picked.has(r.find) ? 'color-mix(in srgb, var(--color-accent) 14%, var(--color-bg))' : 'var(--color-bg)' }}>
+              style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, padding: '8px 12px', borderRadius: 16, background: picked.has(r.find) ? mix('var(--color-accent)', 14, 'var(--color-bg)') : 'var(--color-bg)' }}>
               {text}
             </Checkbox>
           ) : (
