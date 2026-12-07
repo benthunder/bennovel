@@ -19,9 +19,15 @@ async fn set_fullscreen<R: tauri::Runtime>(
         _app.state::<tauri_plugin_system_bars::SystemBars<R>>()
             .set_immersive(on)
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(desktop)]
     {
         _window.set_fullscreen(on).map_err(|e| e.to_string())
+    }
+    // iOS has no window full screen; the reader still hides its own bars.
+    #[cfg(target_os = "ios")]
+    {
+        let _ = on;
+        Ok(())
     }
 }
 
